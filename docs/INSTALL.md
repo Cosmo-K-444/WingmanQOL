@@ -5,6 +5,9 @@ Read this fully before the first card test.
 ## Plain warnings first
 
 - This build is a skeleton.
+  - The packaged `libwingmanqol.so` is a real **aarch64** build
+    (Zig cross-compile, glibc 2.31 target), so it can load on
+    the unit — but hooks are unpinned and fail-closed.
   - Stock-facing features are off until pinned on the unit.
   - The harmless test is the overlay badge toggle.
 - Same card, no backup: that is the owner's decision.
@@ -40,6 +43,7 @@ Read this fully before the first card test.
 Copy to the card root:
 
 ```text
+READ-FIRST.md               <- this file, read before copying
 autorun.sh                  <- card entry point
 WingmanQOL/
   libwingmanqol.so          <- mod library (aarch64 build)

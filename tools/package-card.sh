@@ -22,6 +22,7 @@ fi
 
 mkdir -p "$OUT/WingmanQOL/scripts" "$OUT/WingmanQOL/logs"
 cp "$ROOT/mod/scripts/autorun.sh" "$OUT/autorun.sh"
+cp "$ROOT/docs/INSTALL.md" "$OUT/READ-FIRST.md"
 cp "$ROOT/mod/scripts/supervisor.sh" "$ROOT/mod/scripts/supervisor-lib.sh" \
    "$ROOT/mod/scripts/usb-gadget.sh" "$OUT/WingmanQOL/scripts/"
 cp "$BUILD/libwingmanqol.so" "$OUT/WingmanQOL/libwingmanqol.so"
