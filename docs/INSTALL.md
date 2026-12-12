@@ -49,7 +49,7 @@ WingmanQOL/
   libwingmanqol.so          <- mod library (aarch64 build)
   settings.conf             <- from mod/config/settings.conf.example
   supervisor.conf           <- from mod/config/supervisor.conf.example
-  firmware-pins.conf        <- filled in at Step 4
+  firmware-pins.conf        <- 1.4.0.8 identity pinned (Step 4 done)
   mod-pins.conf             <- generated at packaging time
   scripts/
     supervisor.sh
@@ -71,12 +71,17 @@ WingmanQOL/
 - Settings survive updates: replace scripts and library,
   keep `settings.conf` and `token.txt`.
 
-## Step 4: capture the build identity
+## Step 4: build identity — DONE 12 Dec 2026
 
-The mod stays off until the 1.4.0.8 identity is captured
-from the unit itself. Never copy these values from elsewhere.
-No network or developer shell is needed: capture happens
-on the card at boot.
+Captured on the unit (capture v2) and pinned in the package
+defaults: stock binary `/usr/bin/MPC Sample` (128398464
+bytes), service `ac50.service`
+(`ExecStart=/usr/bin/launch-ac50`), firmware 1.4.0.8
+first-4096 hash in `firmware-pins.conf` / `settings.conf`.
+No build-id exposed on the unit; none invented.
+Capture still refreshes `capture.txt` fast on every Yes
+boot (no stock wait), then stock is relaunched.
+Re-capture only if firmware changes:
 
 Primary route — capture-on-boot:
 
@@ -97,15 +102,11 @@ Primary route — capture-on-boot:
      read-only capture (capture v2) and writes only
      `WingmanQOL/logs/capture.txt`. The first line reads
      `=== WingmanQOL capture v2 ===`.
-   - Capture may start before the stock app (boot
-     launcher route: splash only), so it first waits up
-     to 60 seconds for the stock app process to appear
-     and records whether it was seen
-     (`stock-process-seen yes/no`). The screen may sit
-     on the splash during the wait; do not power off.
-     The wait is capped and never blocks boot
-     indefinitely. It can be shortened or skipped with
-     `CAPTURE_WAIT_SECONDS` in `supervisor.conf`.
+   - Card boot stops the stock service, so capture does
+     NOT wait for the stock process (`CAPTURE_WAIT_SECONDS=0`;
+     the old 60s wait blanked the screen). Capture is fast,
+     then the supervisor relaunches stock itself with
+     `systemctl start ac50.service` and exits.
    - Capture covers: date, uname, os-release, stock
      process wait, process list, stock app candidates
      in `/usr/bin` (mpc/sample/akai) with `ls -l`,
@@ -120,10 +121,8 @@ Primary route — capture-on-boot:
      port counts), network addresses, audio cards,
      mounts.
    - Nothing outside `WingmanQOL/` is written, stock is
-     not modified, and a capture failure still boots
-     stock. Until identity is pinned, expect the log to
-     say "unknown firmware" and stock to run unchanged.
-     That is the expected first result, not a failure.
+     not modified, and any failure still relaunches stock.
+     Expect stock UI within seconds of the Yes answer.
 3. Let the stock UI come up, then power off normally
    (power button, push Yes).
 4. Card into the computer. Send back
@@ -157,11 +156,19 @@ Optional route — network/developer shell:
 
 Use a throwaway project. Then:
 
-1. Card in, boot, answer **Yes**.
-   - Expect: `WingmanQOL/logs/capture.txt` refreshed,
-     splash marker written, stock UI unchanged.
-   - Check `WingmanQOL/logs/supervisor.log` and
-     `WingmanQOL/logs/wingman.log` afterwards.
+1. Card in, boot, answer **Yes** (or pick WingmanQOL in
+   the SampleBoot launcher, `autorun/mods/wingman-qol-card/`).
+   - Expect: **stock UI within seconds**. Card boot stops
+     `ac50.service`; the supervisor captures fast, checks
+     the pinned 1.4.0.8 identity, relaunches stock via
+     `systemctl start ac50.service`, verifies the stock
+     process, logs proof, and exits non-blocking.
+   - A blank screen beyond ~30 seconds is a failure:
+     power off, card out, boot stock, send the logs.
+   - Check `WingmanQOL/logs/supervisor.log` afterwards:
+     firmware line, `overlay badge true/false`,
+     `stock relaunch via systemctl`,
+     `stock process seen`.
 2. Toggle the badge:
    - Set `overlay.badge=false` in `settings.conf`, reboot, Yes.
    - Set it back to `true`, reboot, Yes.
@@ -169,9 +176,16 @@ Use a throwaway project. Then:
      until the drawing path is pinned.
 3. Answer **No** at boot: fully stock, no new log lines.
 4. Card out: fully stock.
-5. Crash behaviour: if the app exits twice within
-   120 seconds each time, the supervisor falls back to
-   plain stock. Check `WingmanQOL/logs/last-exit.log`.
+5. Report back `supervisor.log` + `capture.txt` and
+   exactly what the screen showed, and how long stock
+   UI took to appear.
+
+USB audio finding (capture v2): stock gadget `ac50`
+(idVendor 0x09e8, idProduct 0x205c) is MIDI 1/1 ports +
+NCM network (usb0 192.168.155.1/28) + UAC2 audio
+**2 channels** (chmask=3, 44100 Hz). 16 USB outputs
+(F34) therefore need gadget reconfiguration; stock
+does not provide them.
 
 ## Step 6: companion service test (optional, Phase 1)
 

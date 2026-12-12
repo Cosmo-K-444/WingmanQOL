@@ -1,6 +1,6 @@
 # Firmware identification pins for the supervisor.
-# Copy to WingmanQOL/firmware-pins.conf on the card and fill in from
-# the unit (docs/INSTALL.md, "Capture the build identity").
+# Captured on the unit 12 Dec 2026 (capture v2): stock binary
+# "/usr/bin/MPC Sample", 128398464 bytes, firmware 1.4.0.8.
 # Format: <firmware> <sha256-of-first-4096-bytes-of-stock-binary>
 # No line for a firmware = supervisor treats it as unknown = stock.
-# 1.4.0.8 <fill-in-on-unit>
+1.4.0.8 2b1ce171e951c90bf08cf375d7db9065f1782745b07a436bb2d22fdaabba0af0

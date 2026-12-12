@@ -37,6 +37,5 @@ cp "$ROOT/mod/config/hook-points.conf.example" "$OUT/WingmanQOL/hook-points.conf
     > mod-pins.conf )
 
 echo "card layout written to $OUT"
-echo "next: copy to the card, Yes boot writes WingmanQOL/logs/capture.txt"
-echo "(docs/INSTALL.md Step 4, no network needed), send capture.txt back"
-echo "so firmware-pins.conf and settings.conf identity can be filled in."
+echo "next: copy to the card, Yes boot: capture fast, stock relaunched"
+echo "via ac50.service, stock UI within seconds (docs/INSTALL.md Step 5)."

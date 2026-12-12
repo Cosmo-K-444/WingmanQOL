@@ -226,6 +226,45 @@ check "wait loop records not-seen at cap" yes "$r"
 if [ "$elapsed" -lt 10 ]; then r=yes; else r=no; fi
 check "wait loop does not block indefinitely" yes "$r"
 
+# Stock relaunch: stub systemctl records start; ps stub shows stock.
+mkdir -p "$TMP/relmod/logs" "$TMP/stubbin"
+cat > "$TMP/stubbin/systemctl" <<EOF
+#!/bin/sh
+echo "\$@" >> "$TMP/systemctl.log"
+exit 0
+EOF
+printf '#!/bin/sh\necho "  500 root 1000 S /usr/bin/MPC Sample"\n' > "$TMP/stubbin/ps"
+chmod +x "$TMP/stubbin/systemctl" "$TMP/stubbin/ps"
+if PATH="$TMP/stubbin:$PATH" wm_relaunch_stock "$TMP/relmod" ac50.service /nope/launch-ac50 3; then r=ok; else r=bad; fi
+check "relaunch via systemctl succeeds" ok "$r"
+check "systemctl start ac50.service called" "start ac50.service" "$(cat "$TMP/systemctl.log")"
+case "$(cat "$TMP/relmod/logs/supervisor.log")" in
+  *"stock process seen"*) r=yes ;; *) r=no ;;
+esac
+check "relaunch logs stock process proof" yes "$r"
+# Fallback launcher when systemctl fails.
+printf '#!/bin/sh\nexit 1\n' > "$TMP/stubbin/systemctl"
+printf '#!/bin/sh\necho launched >> "%s/launcher.log"\n' "$TMP" > "$TMP/launch-ac50"
+chmod +x "$TMP/stubbin/systemctl" "$TMP/launch-ac50"
+if PATH="$TMP/stubbin:$PATH" wm_relaunch_stock "$TMP/relmod" ac50.service "$TMP/launch-ac50" 3; then r=ok; else r=bad; fi
+check "relaunch fallback launcher succeeds" ok "$r"
+check "fallback launcher ran" "launched" "$(cat "$TMP/launcher.log")"
+# Full supervisor non-dry: unknown firmware still relaunches stock.
+printf '#!/bin/sh\necho "$@" >> "%s/systemctl2.log"\nexit 0\n' "$TMP" > "$TMP/stubbin/systemctl"
+chmod +x "$TMP/stubbin/systemctl"
+mkdir -p "$TMP/card2/WingmanQOL/scripts" "$TMP/card2/WingmanQOL/logs"
+cp "$ROOT/mod/scripts/supervisor.sh" "$ROOT/mod/scripts/supervisor-lib.sh" "$TMP/card2/WingmanQOL/scripts/"
+printf 'STOCK_APP="%s/nope/MPC Sample"\nSTOCK_WAIT_SECONDS=3\nCAPTURE_WAIT_SECONDS=0\n' "$TMP" > "$TMP/card2/WingmanQOL/supervisor.conf"
+printf 'overlay.badge=false\n' > "$TMP/card2/WingmanQOL/settings.conf"
+PATH="$TMP/stubbin:$PATH" WINGMAN_CARD_ROOT="$TMP/card2" WINGMAN_CAPTURE_ROOT="$FAKE" \
+  sh "$TMP/card2/WingmanQOL/scripts/supervisor.sh"
+check "unknown firmware still relaunches stock" "start ac50.service" "$(tail -1 "$TMP/systemctl2.log")"
+case "$(cat "$TMP/card2/WingmanQOL/logs/supervisor.log")" in
+  *"overlay badge false"*"stock process seen"*) r=yes ;; *) r=no ;;
+esac
+check "badge log + stock proof in supervisor log" yes "$r"
+
+
 if [ "$failures" -gt 0 ]; then
   echo "$failures supervisor test failures"
   exit 1

@@ -2,9 +2,10 @@
 # Every stock-facing value here is a config item to verify on the unit
 # before first boot; nothing is assumed beyond this file.
 
-# Stock application binary (verify path on the unit).
+# Stock application binary (captured on unit 12 Dec 2026).
 STOCK_APP="/usr/bin/MPC Sample"
-# Stock application service name, if one manages the app (verify).
+# Stock service: ExecStart=/usr/bin/launch-ac50, stopped when the
+# card script starts, so the supervisor must relaunch it.
 STOCK_SERVICE="ac50.service"
 # Seconds: a run shorter than this counts as a short run.
 SHORT_RUN_SECONDS=120
@@ -16,7 +17,11 @@ MAX_RESTARTS=10
 USB_NET_ADDRESS=192.168.155.1
 USB_NET_PREFIX=24
 MDNS_NAME=wingman.local
-# Capture-on-boot: seconds to wait for the stock app process to
-# appear before capturing (capped; boot delayed by at most this).
-# 0 skips the wait once the build identity is pinned.
-CAPTURE_WAIT_SECONDS=60
+# Capture-on-boot wait for stock process. Identity is pinned and
+# stock is stopped during card boot, so default 0 = capture fast,
+# never hold the screen. Raise only for a fresh identity capture.
+CAPTURE_WAIT_SECONDS=0
+# Fallback launcher if systemctl start fails.
+STOCK_LAUNCHER="/usr/bin/launch-ac50"
+# Seconds to wait verifying stock process after relaunch.
+STOCK_WAIT_SECONDS=30

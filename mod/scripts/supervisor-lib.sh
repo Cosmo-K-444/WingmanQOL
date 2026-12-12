@@ -149,7 +149,7 @@ wm_log() {
 wm_capture_identity() {
   _mod=$1
   _root=${2:-${WINGMAN_CAPTURE_ROOT:-}}
-  _wait=${WINGMAN_CAPTURE_WAIT_SECONDS:-60}
+  _wait=${WINGMAN_CAPTURE_WAIT_SECONDS:-0}
   _poll=${WINGMAN_CAPTURE_POLL_SECONDS:-2}
   case "$_wait" in ''|*[!0-9]*) _wait=60 ;; esac
   case "$_poll" in ''|*[!0-9]*|0) _poll=2 ;; esac
@@ -285,4 +285,41 @@ wm_capture_identity() {
     echo "--- capture done"
   } > "$_mod/logs/capture.txt" 2>/dev/null || return 1
   return 0
+}
+
+# wm_relaunch_stock <mod-dir> <service> <launcher> <wait-seconds>
+# Card boot stops the stock service, so the supervisor MUST hand
+# stock back: systemctl start, fallback launcher in background,
+# then verify the stock process appears. Logs proof. Never blocks
+# beyond wait-seconds. Dry-run only prints the plan.
+wm_relaunch_stock() {
+  _dir=$1; _svc=$2; _launcher=$3; _wait=${4:-30}
+  if [ "${WINGMAN_DRY_RUN:-0}" = "1" ]; then
+    echo "dry-run: would relaunch stock: systemctl start $_svc (fallback $_launcher), verify process, exit non-blocking"
+    wm_log "$_dir" "dry-run: would relaunch stock via $_svc"
+    return 0
+  fi
+  _started=no
+  if command -v systemctl >/dev/null 2>&1; then
+    if systemctl start "$_svc" 2>/dev/null; then _started=systemctl; fi
+  fi
+  if [ "$_started" = "no" ] && [ -x "$_launcher" ]; then
+    nohup "$_launcher" >/dev/null 2>&1 &
+    _started=launcher
+  fi
+  wm_log "$_dir" "stock relaunch via $_started service=$_svc"
+  _elapsed=0
+  while [ "$_elapsed" -lt "$_wait" ]; do
+    if wm_stock_process_seen; then
+      wm_log "$_dir" "stock process seen after ${_elapsed}s; supervisor exiting non-blocking"
+      return 0
+    fi
+    sleep 1; _elapsed=$(( _elapsed + 1 ))
+  done
+  if wm_stock_process_seen; then
+    wm_log "$_dir" "stock process seen; supervisor exiting non-blocking"
+    return 0
+  fi
+  wm_log "$_dir" "WARNING stock process not seen after ${_wait}s (relaunch via $_started)"
+  [ "$_started" != "no" ]
 }
