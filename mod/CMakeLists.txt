@@ -18,6 +18,7 @@ set(WINGMAN_EXPECTED_STOCK_BINARY_HASH "" CACHE STRING "Stock binary sha256 capt
 add_library(wingman_core STATIC
   src/core.cpp
   src/state.cpp
+  src/phase3.cpp
   src/dsp.cpp
   src/server.cpp)
 set_target_properties(wingman_core PROPERTIES POSITION_INDEPENDENT_CODE ON)

@@ -1,18 +1,19 @@
 import { useState } from 'react';
 import { useStore } from '../store';
-import { MCP_TOOLS } from '../types';
 import { fetchScreenshot } from '../api';
 
 const HELPER_HEALTH = 'http://127.0.0.1:47821/health';
-const MCP_ENDPOINT = 'http://127.0.0.1:47822/mcp';
 
-function Mirror() {
+export function MirrorPanel() {
   const state = useStore((s) => s.state); const mode = useStore((s) => s.mode);
   const unitUrl = useStore((s) => s.unitUrl);
   const command = useStore((s) => s.command); const note = useStore((s) => s.note);
   const [shot, setShot] = useState<string | null>(null);
   const tap = (key: string) => { command({ type: 'remote_tap', key }, (s) => s); note(`Remote tap: ${key}`); };
-  return <div className="tab-body mirror">
+  return <section className="panel" aria-label="Mirror">
+    <div className="panel-head"><h2>Mirror</h2>
+      <span className="muted">screen mirror + remote control (placeholder frame until the screen source is pinned)</span></div>
+    <div className="mirror">
     <div className="mirror-screen">
       {shot ? <img src={shot} alt="Unit screen mirror" /> : (
         <div className="mock-screen" role="img" aria-label="Mock unit screen">
@@ -36,10 +37,11 @@ function Mirror() {
         {['back','play','stop','knob_left','knob_right','shift'].map((k) => <button key={k} onClick={() => tap(k)}>{k.replace('_', ' ')}</button>)}
       </div>
     </div>
-  </div>;
+    </div>
+  </section>;
 }
 
-function Audinaut() {
+export function RoutingPanel() {
   const routing = useStore((s) => s.state.routing); const helperStatus = useStore((s) => s.helperStatus);
   const setHelperStatus = useStore((s) => s.setHelperStatus); const setRouting = useStore((s) => s.setRouting);
   const note = useStore((s) => s.note); const mode = useStore((s) => s.mode);
@@ -56,7 +58,10 @@ function Audinaut() {
       setHelperStatus('Helper not found. Install it, then check again. Routing controls stay disabled until it answers and pairing succeeds.', false);
     }
   };
-  return <div className="tab-body">
+  return <section className="panel" aria-label="Routing">
+    <div className="panel-head"><h2>Routing</h2>
+      <span className="muted">audio routing control surface (native helper on this computer)</span></div>
+    <div className="routing-body">
     <p className="muted">Audio routing runs in a small native helper on this computer. This panel is only its control surface — it never installs anything by itself.</p>
     <div className="row wrap">
       <button onClick={detect}>Check for helper</button>
@@ -96,33 +101,6 @@ function Audinaut() {
       </select></label>
     </div>
     {!ready && <p className="muted">Direction, buffer and preset unlock after the helper answers and pairing succeeds.</p>}
-  </div>;
-}
-
-function Mcp() {
-  const mode = useStore((s) => s.mode); const note = useStore((s) => s.note);
-  return <div className="tab-body">
-    <div className="row wrap">
-      <span className="badge ok">MCP server: companion-only v1</span>
-      <span className="muted">{mode === 'mock' ? 'Mock state is served when the server runs with MOCK=1.' : 'Server talks to the connected unit over the USB link.'}</span>
     </div>
-    <div className="row wrap">
-      <code>{MCP_ENDPOINT}</code>
-      <button onClick={() => { void navigator.clipboard?.writeText(MCP_ENDPOINT); note('MCP endpoint copied.'); }}>Copy endpoint</button>
-      <span className="muted">No auth: MCP/unit API reachable only via the USB network link; anyone with USB access to the unit can use it.</span>
-    </div>
-    <p className="muted">{MCP_TOOLS.length} tools. Destructive calls (load/save project, overwriting upload) need <code>confirm: true</code>. Routing refuses loopback combinations.</p>
-    <ul className="tool-list">{MCP_TOOLS.map((t) => <li key={t}><code>{t}</code></li>)}</ul>
-  </div>;
-}
-
-export default function BottomTabs() {
-  const tab = useStore((s) => s.bottomTab); const setTab = useStore((s) => s.setBottomTab);
-  return <section className="panel bottom-panel" aria-label="Bottom panels">
-    <div className="tabs" role="tablist">
-      {([['mirror','Screen Mirror'],['audinaut','Audinaut Routing'],['mcp','MCP']] as const).map(([id, label]) => (
-        <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? 'tab active' : 'tab'} onClick={() => setTab(id)}>{label}</button>))}
-    </div>
-    {tab === 'mirror' && <Mirror />}{tab === 'audinaut' && <Audinaut />}{tab === 'mcp' && <Mcp />}
   </section>;
 }

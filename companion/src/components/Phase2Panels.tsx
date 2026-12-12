@@ -2,6 +2,7 @@ import { Fragment, useEffect, useRef, useState } from 'react';
 import { useStore } from '../store';
 import { auditionSlicePlaceholder, previewPitch } from '../audio';
 import { NOTE_NAMES, PAD_PITCH, pitchName, type Note } from '../types';
+import Knob from './Knob';
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const pct = (v: number) => `${(v * 100).toFixed(1)}%`;
@@ -117,13 +118,11 @@ export function TrackViewPanel() {
               <strong>{t.id}</strong> <span>{t.name}</span>
               <small>{t.notes.length} notes</small>
             </button>
-            <label className="track-vol">
-              <span className="sr-only">{t.name} volume</span>
-              <input type="range" min={0} max={1} step={0.01} value={t.volume}
-                aria-label={`${t.name} volume`}
-                onChange={(e) => setTrack(t.id, { volume: Number(e.target.value) })} />
-              <span>{Math.round(t.volume * 100)}%</span>
-            </label>
+            <Knob label="Vol" size="small" value={t.volume} min={0} max={1}
+              step={0.01} defaultValue={0.8}
+              format={(v) => `${Math.round(v * 100)}%`}
+              ariaLabel={`${t.name} volume`}
+              onChange={(v) => setTrack(t.id, { volume: v })} />
             <div className="row small">
               <button type="button" className={t.mute ? 'toggle on' : 'toggle'}
                 aria-pressed={t.mute} onClick={() => setTrack(t.id, { mute: !t.mute })}>M</button>
@@ -155,11 +154,9 @@ export function TrackViewPanel() {
             {[16, 32, 64, 128].map((n) => <option key={n} value={n}>{n} ({n / 16} bars)</option>)}
           </select>
         </label>
-        <label className="inline">Lane zoom
-          <input type="range" min={0.6} max={2.2} step={0.1} value={zoom}
-            onChange={(e) => setZoom(Number(e.target.value))} aria-label="Note lane zoom" />
-          {zoom.toFixed(1)}×
-        </label>
+        <Knob label="Lane zoom" size="small" value={zoom} min={0.6} max={2.2}
+          step={0.1} defaultValue={1} format={(v) => `${v.toFixed(1)}×`}
+          ariaLabel="Note lane zoom" onChange={setZoom} />
         <span className="muted">
           Sequence is {bars} bars. Drag a note to move it (step and pad lane),
           or tap a note then tap its destination — handy on touch screens.
@@ -298,11 +295,9 @@ export function StepEditPanel() {
             {[16, 32, 64, 128].map((n) => <option key={n} value={n}>{n}</option>)}
           </select>
         </label>
-        <label className="inline">Zoom
-          <input type="range" min={0.6} max={2.4} step={0.1} value={zoom}
-            onChange={(e) => setZoom(Number(e.target.value))} aria-label="Step grid zoom" />
-          {zoom.toFixed(1)}×
-        </label>
+        <Knob label="Zoom" size="small" value={zoom} min={0.6} max={2.4}
+          step={0.1} defaultValue={1} format={(v) => `${v.toFixed(1)}×`}
+          ariaLabel="Step grid zoom" onChange={setZoom} />
       </div>
       <p className="muted">
         {fold
@@ -424,31 +419,28 @@ export function SamplePanel() {
         }} />
       </div>
 
-      <div className="control-grid">
-        <label>Trim start {pct(smp.trimStart)}{dur ? ` · ${sec(smp.trimStart * dur)}` : ''}
-          <input type="range" min={0} max={1000} step={1} value={Math.round(smp.trimStart * 1000)}
-            onChange={(e) => setPadSample(pad.id, { trimStart: Number(e.target.value) / 1000 })} />
-        </label>
-        <label>Trim end {pct(smp.trimEnd)}{dur ? ` · ${sec(smp.trimEnd * dur)}` : ''}
-          <input type="range" min={0} max={1000} step={1} value={Math.round(smp.trimEnd * 1000)}
-            onChange={(e) => setPadSample(pad.id, { trimEnd: Number(e.target.value) / 1000 })} />
-        </label>
-        <label>Gain {smp.gainDb > 0 ? '+' : ''}{smp.gainDb.toFixed(1)} dB
-          <input type="range" min={-24} max={12} step={0.5} value={smp.gainDb}
-            onChange={(e) => setPadSample(pad.id, { gainDb: Number(e.target.value) })} />
-        </label>
-        <label>Pad volume {Math.round(pad.volume * 100)}%
-          <input type="range" min={0} max={1} step={0.01} value={pad.volume}
-            onChange={(e) => setPadVolume(pad.id, Number(e.target.value))} />
-        </label>
-        <label>Tune {smp.tuneSemitones > 0 ? '+' : ''}{smp.tuneSemitones} semitones
-          <input type="range" min={-12} max={12} step={1} value={smp.tuneSemitones}
-            onChange={(e) => setPadSample(pad.id, { tuneSemitones: Number(e.target.value) })} />
-        </label>
-        <label>Fine tune {smp.tuneCents > 0 ? '+' : ''}{smp.tuneCents} cents
-          <input type="range" min={-100} max={100} step={1} value={smp.tuneCents}
-            onChange={(e) => setPadSample(pad.id, { tuneCents: Number(e.target.value) })} />
-        </label>
+      <div className="knob-grid">
+        <Knob label="Trim start" value={smp.trimStart} min={0} max={1} step={0.001}
+          defaultValue={0} format={(v) => pct(v) + (dur ? ` · ${sec(v * dur)}` : '')}
+          onChange={(v) => setPadSample(pad.id, { trimStart: v })} />
+        <Knob label="Trim end" value={smp.trimEnd} min={0} max={1} step={0.001}
+          defaultValue={1} format={(v) => pct(v) + (dur ? ` · ${sec(v * dur)}` : '')}
+          onChange={(v) => setPadSample(pad.id, { trimEnd: v })} />
+        <Knob label="Gain" value={smp.gainDb} min={-24} max={12} step={0.5}
+          bipolar defaultValue={0}
+          format={(v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} dB`}
+          onChange={(v) => setPadSample(pad.id, { gainDb: v })} />
+        <Knob label="Pad volume" value={pad.volume} min={0} max={1} step={0.01}
+          defaultValue={0.8} format={(v) => `${Math.round(v * 100)}%`}
+          onChange={(v) => setPadVolume(pad.id, v)} />
+        <Knob label="Tune" value={smp.tuneSemitones} min={-12} max={12} step={1}
+          bipolar defaultValue={0}
+          format={(v) => `${v > 0 ? '+' : ''}${v} st`}
+          onChange={(v) => setPadSample(pad.id, { tuneSemitones: v })} />
+        <Knob label="Fine tune" value={smp.tuneCents} min={-100} max={100} step={1}
+          bipolar defaultValue={0}
+          format={(v) => `${v > 0 ? '+' : ''}${v}¢`}
+          onChange={(v) => setPadSample(pad.id, { tuneCents: v })} />
       </div>
 
       <div className="row wrap">
@@ -510,14 +502,13 @@ export function ChopPanel() {
             ))}
           </select>
         </label>
-        <label>Sensitivity {Math.round(chop.sensitivity * 100)}%
-          <input type="range" min={0} max={1} step={0.01} value={chop.sensitivity}
-            onChange={(e) => setChop({ sensitivity: Number(e.target.value) })} />
-        </label>
-        <label>Minimum slice {chop.minSliceMs} ms
-          <input type="range" min={20} max={1000} step={10} value={chop.minSliceMs}
-            onChange={(e) => setChop({ minSliceMs: Number(e.target.value) })} />
-        </label>
+        <Knob label="Sensitivity" value={chop.sensitivity} min={0} max={1}
+          step={0.01} defaultValue={0.6}
+          format={(v) => `${Math.round(v * 100)}%`}
+          onChange={(v) => setChop({ sensitivity: v })} />
+        <Knob label="Minimum slice" value={chop.minSliceMs} min={20} max={1000}
+          step={10} defaultValue={120} format={(v) => `${Math.round(v)} ms`}
+          onChange={(v) => setChop({ minSliceMs: Math.round(v) })} />
         <label>Auto-assign from pad
           <select value={chop.autoAssignStartPad}
             onChange={(e) => setChop({ autoAssignStartPad: Number(e.target.value) })}>

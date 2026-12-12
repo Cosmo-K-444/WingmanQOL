@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// WingmanQOL MCP server (companion-only; v1 tools plus Phase 2 tools).
+// WingmanQOL MCP server (companion-only; v1 + Phase 2 + Phase 3 tools).
 // Minimal MCP JSON-RPC implementation: initialize, ping, tools/list, tools/call
 // over stdio (newline-delimited) and HTTP POST /mcp. No external dependencies,
 // so it runs anywhere Node 18+ runs, including offline.
@@ -39,7 +39,7 @@ export const TOOLS = [
   ['set_mute', 'Mute or unmute a track.', obj({ track: int, mute: bool }, ['track', 'mute'])],
   ['set_solo', 'Solo or unsolo a track.', obj({ track: int, solo: bool }, ['track', 'solo'])],
   ['set_knob_fx', 'Set knob FX type and/or amount 0-1.', obj({ type: str, amount: num })],
-  ['set_metronome', 'Metronome on/off, volume 0-1, count-in bars 0-2.', obj({ on: bool, volume: num, countInBars: int })],
+  ['set_metronome', 'Metronome on/off, volume 0-1, count-in bars 0-2, global whenever-playback and per-source (pads/sequence/song) toggles. Click is monitor-only, kept out of recordings.', obj({ on: bool, volume: num, countInBars: int, global: bool, sources: { type: 'object', properties: { pads: bool, sequence: bool, song: bool }, additionalProperties: false } })],
   ['list_files', 'List files under a path (default /).', obj({ path: str })],
   ['upload_sample', 'Upload a sample (base64). Overwriting an existing file needs confirm:true.', obj({ path: str, contentBase64: str, confirm }, ['path'])],
   ['download_file', 'Download a file as base64.', obj({ path: str }, ['path'])],
@@ -77,8 +77,51 @@ export const TOOLS = [
   ['get_sample_trim', 'Sample trim for a pad (1-16): start/end seconds and fades.', obj({ pad: int }, ['pad'])],
   ['set_sample_trim', 'Set sample trim metadata for a pad. Non-destructive until apply_sample_trim.', obj({ pad: int, startSeconds: num, endSeconds: num, fadeInMs: num, fadeOutMs: num }, ['pad', 'startSeconds', 'endSeconds'])],
   ['apply_sample_trim', 'Apply the trim to the pad sample itself. Destructive: needs confirm:true.', obj({ pad: int, confirm }, ['pad'])],
+  // Phase 3 + page sync. Same service-command mapping as Phase 2:
+  // unit mode POSTs /api/command and returns the full envelope, so
+  // applied:false (stock hooks unpinned) is never hidden.
+  ['get_page', 'Shared page state: companionPage, mpcPage, sync applied flag.', obj()],
+  ['set_companion_page', 'Select the companion sidebar page (tracks, step-edit, sample, chop, mixer, browser, tuner-key, metronome, routing, mirror, settings). Unit screen sync is applied:false until pinned.', obj({ page: str }, ['page'])],
+  ['set_mpc_page', 'Record a page change from the unit; the companion follows in the shared model. Input hook unpinned: applied:false.', obj({ page: str }, ['page'])],
+  ['get_track_view', 'F04 Track View selection, loop and fades.', obj()],
+  ['set_track_selection', 'F04 set Track View selection range in ticks (24/step).', obj({ track: int, startTick: int, endTick: int }, ['startTick', 'endTick'])],
+  ['set_selection_loop', 'F04 set selection loop range and enabled flag.', obj({ enabled: bool, startTick: int, endTick: int, useSelection: bool })],
+  ['apply_selection_fades', 'F04 apply fade in/out ticks to notes in the selection. Destructive: needs confirm:true.', obj({ track: int, startTick: int, endTick: int, fadeInTicks: int, fadeOutTicks: int, confirm })],
+  ['set_rec_quantize', 'F05 rec quantize settings: enabled, gridTicks, strength 0-1, swing 0-0.75, humanize ticks/velocity, deterministic seed.', obj({ enabled: bool, gridTicks: int, strength: num, swing: num, humanizeTicks: int, humanizeVelocity: int, seed: int })],
+  ['quantize_notes', 'F05 quantize notes on a track towards the grid. Destructive: needs confirm:true.', obj({ track: int, startTick: int, endTick: int, gridTicks: int, strength: num, swing: num, confirm }, ['track'])],
+  ['humanize_notes', 'F05 deterministic humanize (seeded timing/velocity offsets). Destructive: needs confirm:true.', obj({ track: int, startTick: int, endTick: int, humanizeTicks: int, humanizeVelocity: int, seed: int, confirm }, ['track'])],
+  ['spread_notes', 'F05 spread notes evenly across a tick range, keeping order. Destructive: needs confirm:true.', obj({ track: int, startTick: int, endTick: int, confirm }, ['track', 'startTick', 'endTick'])],
+  ['create_sequence', 'F17 create a sequence (name, bars, select).', obj({ name: str, bars: int, select: bool })],
+  ['rename_sequence', 'F17 rename a sequence.', obj({ sequence: int, name: str }, ['sequence', 'name'])],
+  ['duplicate_sequence', 'F17 duplicate a sequence with its bars and mutes.', obj({ sequence: int, name: str }, ['sequence'])],
+  ['delete_sequence', 'F17 delete a sequence and its song steps. Destructive: needs confirm:true.', obj({ sequence: int, confirm }, ['sequence'])],
+  ['set_song_chain', 'F17 replace the song chain: steps of {sequence, repeats}.', obj({ steps: { type: 'array', items: { type: 'object', properties: { sequence: int, repeats: int }, required: ['sequence'] } } }, ['steps'])],
+  ['add_song_step', 'F17 append/insert a sequence in the song chain.', obj({ sequence: int, repeats: int, index: int }, ['sequence'])],
+  ['remove_song_step', 'F17 remove a song step by id.', obj({ songStepId: int }, ['songStepId'])],
+  ['move_song_step', 'F17 move a song step to a new index.', obj({ songStepId: int, toIndex: int }, ['songStepId', 'toIndex'])],
+  ['clear_song', 'F17 clear the song chain. Destructive: needs confirm:true.', obj({ confirm })],
+  ['play_song', 'F17 play the song chain; F19 global metronome schedule included when on.', obj()],
+  ['get_mutes', 'F18 mutes for the current sequence.', obj()],
+  ['set_mutes', 'F18 set track mutes (object track id -> boolean), stored per sequence.', obj({ mutes: { type: 'object' } }, ['mutes'])],
+  ['clear_mutes', 'F18 clear all track mutes on the current sequence.', obj()],
+  ['get_metronome_schedule', 'F19 click schedule model: count-in first, kick odd beats, snare even, monitor-only out of recordings.', obj({ bars: int, countInBars: int, bpm: num, trigger: str })],
+  ['get_automation', 'F23 automation points on a track, optionally one parameter.', obj({ track: int, param: str }, ['track'])],
+  ['add_automation_point', 'F23 add an automation point (tick, value 0-1).', obj({ track: int, param: str, tick: int, value: num }, ['track', 'param', 'tick', 'value'])],
+  ['erase_automation', 'F23 erase automation points in a tick range. Destructive: needs confirm:true.', obj({ track: int, param: str, startTick: int, endTick: int, confirm }, ['track'])],
+  ['clear_automation', 'F23 clear automation on a track (optionally one parameter). Destructive: needs confirm:true.', obj({ track: int, param: str, confirm }, ['track'])],
 ].map(([name, description, inputSchema]) => ({ name, description, inputSchema }));
 
+export const PHASE3_TOOLS = new Set([
+  'get_page', 'set_companion_page', 'set_mpc_page',
+  'get_track_view', 'set_track_selection', 'set_selection_loop',
+  'apply_selection_fades', 'set_rec_quantize', 'quantize_notes',
+  'humanize_notes', 'spread_notes', 'create_sequence', 'rename_sequence',
+  'duplicate_sequence', 'delete_sequence', 'set_song_chain',
+  'add_song_step', 'remove_song_step', 'move_song_step', 'clear_song',
+  'play_song', 'get_mutes', 'set_mutes', 'clear_mutes',
+  'get_metronome_schedule', 'get_automation', 'add_automation_point',
+  'erase_automation', 'clear_automation',
+]);
 export const PHASE2_TOOLS = new Set([
   'rename_track', 'set_track_pan', 'duplicate_track', 'clear_track',
   'get_notes', 'add_note', 'delete_note', 'clear_notes',
@@ -99,6 +142,14 @@ const DESTRUCTIVE = {
   clear_notes: 'clear_notes (removes every note on the track)',
   chop_sample: 'chop_sample (replaces the existing chop map)',
   apply_sample_trim: 'apply_sample_trim (trims the sample itself)',
+  apply_selection_fades: 'apply_selection_fades (rewrites note fades)',
+  quantize_notes: 'quantize_notes (moves notes)',
+  humanize_notes: 'humanize_notes (moves notes)',
+  spread_notes: 'spread_notes (moves notes)',
+  delete_sequence: 'delete_sequence (removes the sequence and its song steps)',
+  clear_song: 'clear_song (removes the song chain)',
+  erase_automation: 'erase_automation (removes automation points)',
+  clear_automation: 'clear_automation (removes automation points)',
 };
 
 class ToolError extends Error {}
@@ -132,6 +183,48 @@ function phase2() {
   return mock.phase2;
 }
 const trimFor = (p2, pad) => p2.trims[pad] || { startSeconds: 0, endSeconds: null, fadeInMs: 0, fadeOutMs: 0, applied: false };
+const PAGES = ['tracks','step-edit','sample','chop','mixer','browser','tuner-key','metronome','routing','mirror','settings'];
+const needPage = (page) => { if (!PAGES.includes(page)) fail(`page must be one of ${PAGES.join(', ')}, got ${page}`); return page; };
+// F19 schedule model: count-in first, kick odd beats, snare even.
+function metronomeSchedule(bpm, bars, countInBars) {
+  const events = [];
+  for (let b = 0; b < countInBars + bars; b++) {
+    for (let beat = 1; beat <= 4; beat++) {
+      const beatIndex = b * 4 + (beat - 1);
+      events.push({
+        bar: b - countInBars, beat, tick: beatIndex * 96,
+        timeSec: beatIndex * 60 / bpm,
+        sound: beat % 2 === 1 ? 'kick' : 'snare',
+        countIn: b < countInBars,
+      });
+    }
+  }
+  return events;
+}
+// Deterministic humanize hash (seed + note id + salt) -> [0,1).
+function humanizeUnit(seed, noteId, salt) {
+  let h = (seed ^ (noteId + 1) * 2654435761 ^ salt * 1597334677) >>> 0;
+  h ^= h << 13; h ^= h >>> 17; h ^= h << 5;
+  return ((h >>> 0) % 100000) / 100000;
+}
+function phase3() {
+  if (!mock.phase3) {
+    mock.phase3 = {
+      automation: {}, // track id -> [{id,param,tick,value}]
+      nextAutomationId: 1,
+      nextSequenceId: 5,
+      nextSongStepId: 3,
+    };
+  }
+  return mock.phase3;
+}
+const syncSequence = () => {
+  const seq = mock.sequences.find((q) => q.id === mock.state.transport.sequence);
+  if (seq) {
+    seq.bars = mock.state.transport.bars ?? seq.bars;
+    seq.mutes = Object.fromEntries(mock.state.tracks.map((t) => [t.id, t.mute]));
+  }
+};
 function guardDirection(direction) {
   const d = String(direction).toLowerCase();
   if (['both', 'loopback', 'bidirectional', 'mpc_to_pc_and_back'].includes(d) || d.includes('loopback'))
@@ -173,7 +266,7 @@ async function unitPhase2Command(name, args) {
   });
   const body = await r.json().catch(() => ({}));
   if (!r.ok || body.ok === false)
-    fail(`Unit refused ${name} (${r.status})${body.error ? `: ${body.error}` : ''}. A Phase 2 service on the unit is required for this tool.`);
+    fail(`Unit refused ${name} (${r.status})${body.error ? `: ${body.error}` : ''}. A Phase 2/3 service on the unit is required for this tool.`);
   return body;
 }
 
@@ -193,23 +286,50 @@ async function callTool(name, args = {}) {
     case 'get_project': return clone(mock.project);
     case 'get_tracks': return clone(s.tracks);
     case 'get_pads': return clone(s.pads);
-    case 'get_sequences': return clone(mock.sequences);
+    case 'get_sequences': return { sequences: clone(mock.sequences), song: clone(s.song), current: s.transport.sequence };
     case 'get_parameters': return { ...clone(mock.parameters), selection: clone(mock.selection) };
     case 'screenshot': return { format: 'svg-placeholder', note: 'Mock mode placeholder. A connected unit returns a PNG frame.', state: clone(s.transport) };
-    case 'play': s.transport.playing = true; return clone(s);
+    case 'play': {
+      s.transport.playing = true;
+      const out = { state: clone(s) };
+      if (s.metronome.on && s.metronome.global && s.metronome.sources.sequence) {
+        out.metronomeTrigger = 'sequence';
+        out.metronomeSchedule = metronomeSchedule(s.transport.bpm, s.transport.bars ?? 4, s.metronome.countInBars);
+        out.metronomeNote = 'Click is monitor-only and stays out of recordings.';
+      }
+      return out;
+    }
     case 'stop': s.transport.playing = false; return clone(s);
     case 'trigger_pad': { const p = needPad(args.pad); mock.lastTriggeredPad = { pad: p.id, velocity: clamp01(args.velocity ?? 1, 'velocity'), at: new Date().toISOString() }; mock.selection.pad = p.id; return { triggered: mock.lastTriggeredPad, state: clone(s) }; }
     case 'set_bpm': if (!(args.bpm >= 30 && args.bpm <= 300)) fail('bpm must be 30-300'); s.transport.bpm = args.bpm; return clone(s);
-    case 'select_sequence': if (!mock.sequences.some((q) => q.id === args.sequence)) fail(`unknown sequence ${args.sequence}`); s.transport.sequence = args.sequence; return clone(s);
+    case 'select_sequence': {
+      const target = mock.sequences.find((q) => q.id === args.sequence);
+      if (!target) fail(`unknown sequence ${args.sequence}`);
+      syncSequence();
+      s.transport.sequence = args.sequence;
+      s.transport.bars = target.bars;
+      for (const t of s.tracks) t.mute = target.mutes?.[t.id] ?? false;
+      return clone(s);
+    }
     case 'select_track': needTrack(args.track); mock.selection.track = args.track; return { selection: clone(mock.selection), state: clone(s) };
     case 'select_pad': needPad(args.pad); mock.selection.pad = args.pad; return { selection: clone(mock.selection), state: clone(s) };
     case 'set_parameter': mock.parameters[args.name] = args.value; return { parameters: clone(mock.parameters), state: clone(s) };
     case 'set_track_volume': needTrack(args.track).volume = clamp01(args.volume, 'volume'); return clone(s);
     case 'set_pad_volume': needPad(args.pad).volume = clamp01(args.volume, 'volume'); return clone(s);
-    case 'set_mute': needTrack(args.track).mute = Boolean(args.mute); return clone(s);
+    case 'set_mute': needTrack(args.track).mute = Boolean(args.mute); syncSequence(); return clone(s);
     case 'set_solo': needTrack(args.track).solo = Boolean(args.solo); return clone(s);
     case 'set_knob_fx': if (args.type !== undefined) mock.parameters['knob_fx.type'] = args.type; if (args.amount !== undefined) mock.parameters['knob_fx.amount'] = clamp01(args.amount, 'amount'); return { parameters: clone(mock.parameters), state: clone(s) };
-    case 'set_metronome': if (args.on !== undefined) s.metronome.on = Boolean(args.on); if (args.volume !== undefined) s.metronome.volume = clamp01(args.volume, 'volume'); if (args.countInBars !== undefined) { if (![0,1,2].includes(args.countInBars)) fail('countInBars must be 0, 1 or 2'); s.metronome.countInBars = args.countInBars; } return clone(s);
+    case 'set_metronome': {
+      if (args.on !== undefined) s.metronome.on = Boolean(args.on);
+      if (args.volume !== undefined) s.metronome.volume = clamp01(args.volume, 'volume');
+      if (args.countInBars !== undefined) { if (![0,1,2].includes(args.countInBars)) fail('countInBars must be 0, 1 or 2'); s.metronome.countInBars = args.countInBars; }
+      if (args.global !== undefined) s.metronome.global = Boolean(args.global);
+      if (args.sources !== undefined) {
+        if (!args.sources || typeof args.sources !== 'object') fail('sources must be an object');
+        for (const k of ['pads','sequence','song']) if (args.sources[k] !== undefined) s.metronome.sources[k] = Boolean(args.sources[k]);
+      }
+      return clone(s);
+    }
     case 'list_files': { const base = args.path || '/'; return { path: base, files: [...mock.files.keys()].filter((p) => p.startsWith(base)).map((p) => ({ path: p, size: mock.files.get(p).length })) }; }
     case 'upload_sample': { const buf = args.contentBase64 ? Buffer.from(args.contentBase64, 'base64') : Buffer.alloc(0); mock.files.set(args.path, buf); return { uploaded: args.path, size: buf.length }; }
     case 'download_file': { const buf = mock.files.get(args.path); if (!buf) fail(`no such file ${args.path}`); return { path: args.path, size: buf.length, contentBase64: buf.toString('base64') }; }
@@ -330,6 +450,257 @@ async function callTool(name, args = {}) {
       p2.trims[args.pad].applied = true;
       return { mock: true, pad: args.pad, trim: clone(p2.trims[args.pad]), note: 'Mock only: no sample file was changed.' };
     }
+
+    // --- Phase 3 + page sync (mock; unit mode maps to service) ---
+    case 'get_page': return { mock: true, companionPage: s.companionPage, mpcPage: s.mpcPage, syncApplied: false, pages: PAGES };
+    case 'set_companion_page': {
+      s.companionPage = needPage(args.page); s.page.companionPage = s.companionPage;
+      return { mock: true, applied: false, companionPage: s.companionPage, mpcPage: s.mpcPage,
+        reason: 'Page model only: MPC screen dispatch hook unpinned; not applied to unit.' };
+    }
+    case 'set_mpc_page': {
+      s.mpcPage = needPage(args.page); s.companionPage = s.mpcPage;
+      s.page.mpcPage = s.mpcPage; s.page.companionPage = s.companionPage;
+      return { mock: true, applied: false, companionPage: s.companionPage, mpcPage: s.mpcPage,
+        reason: 'Page model only: unit input hook unpinned; companion follows the shared model.' };
+    }
+    case 'get_track_view': return { mock: true, trackView: clone(s.trackView) };
+    case 'set_track_selection': {
+      if (args.track !== undefined) { needTrack(args.track); s.trackView.track = args.track; }
+      const start = needIntRange(args.startTick, 'startTick', 0, 100000);
+      const end = needIntRange(args.endTick, 'endTick', 1, 100000);
+      if (end <= start) fail('selection needs startTick < endTick');
+      s.trackView.startTick = start; s.trackView.endTick = end;
+      return { mock: true, applied: false, trackView: clone(s.trackView) };
+    }
+    case 'set_selection_loop': {
+      if (args.useSelection) { s.trackView.loop.startTick = s.trackView.startTick; s.trackView.loop.endTick = s.trackView.endTick; }
+      if (args.startTick !== undefined) s.trackView.loop.startTick = needIntRange(args.startTick, 'startTick', 0, 100000);
+      if (args.endTick !== undefined) s.trackView.loop.endTick = needIntRange(args.endTick, 'endTick', 1, 100000);
+      if (s.trackView.loop.endTick <= s.trackView.loop.startTick) fail('loop needs startTick < endTick');
+      if (args.enabled !== undefined) s.trackView.loop.enabled = Boolean(args.enabled);
+      return { mock: true, applied: false, trackView: clone(s.trackView) };
+    }
+    case 'apply_selection_fades': {
+      const track = args.track ?? s.trackView.track; needTrack(track);
+      const start = args.startTick ?? s.trackView.startTick;
+      const end = args.endTick ?? s.trackView.endTick;
+      const fadeIn = args.fadeInTicks ?? s.trackView.fadeInTicks;
+      const fadeOut = args.fadeOutTicks ?? s.trackView.fadeOutTicks;
+      if (!(fadeIn >= 0) || !(fadeOut >= 0)) fail('fades must be >= 0 ticks');
+      s.trackView.fadeInTicks = fadeIn; s.trackView.fadeOutTicks = fadeOut;
+      let changed = 0;
+      for (const n of phase2().notes) {
+        const tick = n.startBeat * 96;
+        if (n.track === track && tick >= start && tick < end) {
+          n.fadeInTicks = fadeIn; n.fadeOutTicks = fadeOut; changed++;
+        }
+      }
+      return { mock: true, applied: false, track, notesChanged: changed, fadeInTicks: fadeIn, fadeOutTicks: fadeOut };
+    }
+    case 'set_rec_quantize': {
+      const q = s.quantize;
+      if (args.enabled !== undefined) q.recQuantizeEnabled = Boolean(args.enabled);
+      if (args.gridTicks !== undefined) q.gridTicks = needIntRange(args.gridTicks, 'gridTicks', 1, 384);
+      if (args.strength !== undefined) q.strength = clamp01(args.strength, 'strength');
+      if (args.swing !== undefined) { const v = needFinite(args.swing, 'swing'); if (v < 0 || v > 0.75) fail('swing must be 0-0.75'); q.swing = v; }
+      if (args.humanizeTicks !== undefined) q.humanizeTicks = needIntRange(args.humanizeTicks, 'humanizeTicks', 0, 96);
+      if (args.humanizeVelocity !== undefined) q.humanizeVelocity = needIntRange(args.humanizeVelocity, 'humanizeVelocity', 0, 63);
+      if (args.seed !== undefined) q.humanizeSeed = needIntRange(args.seed, 'seed', 0, 1000000000);
+      return { mock: true, applied: false, quantize: clone(q) };
+    }
+    case 'quantize_notes': case 'humanize_notes': case 'spread_notes': {
+      needTrack(args.track);
+      const q = s.quantize;
+      const start = args.startTick ?? 0;
+      const end = args.endTick ?? Number.MAX_SAFE_INTEGER;
+      if (!(end > start)) fail('range needs startTick < endTick');
+      const grid = args.gridTicks ?? q.gridTicks;
+      const strength = args.strength ?? q.strength;
+      const swing = args.swing ?? q.swing;
+      const humanTicks = args.humanizeTicks ?? q.humanizeTicks;
+      const humanVel = args.humanizeVelocity ?? q.humanizeVelocity;
+      const seed = args.seed ?? q.humanizeSeed;
+      const targets = phase2().notes
+        .filter((n) => n.track === args.track && n.startBeat * 96 >= start && n.startBeat * 96 < end)
+        .sort((a, b) => a.startBeat - b.startBeat);
+      let changed = 0;
+      const moves = targets.map((n, i) => {
+        const fromTick = Math.round(n.startBeat * 96);
+        let toTick = fromTick;
+        if (name === 'quantize_notes') {
+          const slot = Math.floor(fromTick / grid + 0.5);
+          let target = slot * grid;
+          if (slot % 2 !== 0) target += swing * grid;
+          toTick = Math.round(fromTick + (target - fromTick) * strength);
+        } else if (name === 'humanize_notes') {
+          toTick = fromTick + Math.round((humanizeUnit(seed, n.id, 1) * 2 - 1) * humanTicks);
+          const vel = Math.round(n.velocity * 127)
+            + Math.round((humanizeUnit(seed, n.id, 2) * 2 - 1) * humanVel);
+          n.velocity = Math.max(1, Math.min(127, vel)) / 127;
+        } else {
+          toTick = targets.length <= 1 ? start
+            : Math.round(start + (i / targets.length) * (end - start));
+        }
+        toTick = Math.max(0, toTick);
+        if (toTick !== fromTick) changed++;
+        n.startBeat = toTick / 96;
+        return { noteId: n.id, fromTick, toTick, velocity: n.velocity };
+      });
+      return { mock: true, applied: false, track: args.track, seed,
+        notesConsidered: targets.length, notesChanged: changed, moves };
+    }
+    case 'create_sequence': {
+      const p3 = phase3();
+      const id = p3.nextSequenceId++;
+      const seq = { id, name: args.name ? needName(args.name, 'name') : `Sequence ${id}`,
+        bars: args.bars === undefined ? (s.transport.bars ?? 4) : needIntRange(args.bars, 'bars', 1, 64),
+        mutes: Object.fromEntries(s.tracks.map((t) => [t.id, t.mute])) };
+      mock.sequences.push(seq);
+      if (args.select) { syncSequence(); s.transport.sequence = id; s.transport.bars = seq.bars; }
+      return { mock: true, applied: false, sequenceId: id, sequences: clone(mock.sequences) };
+    }
+    case 'rename_sequence': {
+      const seq = mock.sequences.find((q) => q.id === args.sequence);
+      if (!seq) fail(`unknown sequence ${args.sequence}`);
+      seq.name = needName(args.name, 'name');
+      return { mock: true, applied: false, sequences: clone(mock.sequences) };
+    }
+    case 'duplicate_sequence': {
+      const from = mock.sequences.find((q) => q.id === args.sequence);
+      if (!from) fail(`unknown sequence ${args.sequence}`);
+      syncSequence();
+      const p3 = phase3();
+      const copy = { ...clone(from), id: p3.nextSequenceId++,
+        name: args.name ? needName(args.name, 'name') : `${from.name} copy` };
+      mock.sequences.push(copy);
+      return { mock: true, applied: false, sequenceId: copy.id, sequences: clone(mock.sequences) };
+    }
+    case 'delete_sequence': {
+      if (!mock.sequences.some((q) => q.id === args.sequence)) fail(`unknown sequence ${args.sequence}`);
+      if (mock.sequences.length <= 1) fail('cannot delete the last sequence');
+      mock.sequences = mock.sequences.filter((q) => q.id !== args.sequence);
+      s.song.steps = s.song.steps.filter((step) => step.sequence !== args.sequence);
+      if (s.transport.sequence === args.sequence) {
+        s.transport.sequence = mock.sequences[0].id;
+        s.transport.bars = mock.sequences[0].bars;
+      }
+      return { mock: true, applied: false, sequences: clone(mock.sequences), song: clone(s.song) };
+    }
+    case 'set_song_chain': {
+      if (!Array.isArray(args.steps) || args.steps.length > 256) fail('steps array (max 256) required');
+      const p3 = phase3();
+      s.song.steps = args.steps.map((step) => {
+        if (!mock.sequences.some((q) => q.id === step.sequence)) fail(`unknown sequence ${step.sequence}`);
+        return { id: p3.nextSongStepId++, sequence: step.sequence,
+          repeats: step.repeats === undefined ? 1 : needIntRange(step.repeats, 'repeats', 1, 64) };
+      });
+      return { mock: true, applied: false, song: clone(s.song) };
+    }
+    case 'add_song_step': {
+      if (!mock.sequences.some((q) => q.id === args.sequence)) fail(`unknown sequence ${args.sequence}`);
+      const p3 = phase3();
+      const step = { id: p3.nextSongStepId++, sequence: args.sequence,
+        repeats: args.repeats === undefined ? 1 : needIntRange(args.repeats, 'repeats', 1, 64) };
+      const at = args.index === undefined ? s.song.steps.length
+        : needIntRange(args.index, 'index', 0, s.song.steps.length);
+      s.song.steps.splice(at, 0, step);
+      return { mock: true, applied: false, songStepId: step.id, song: clone(s.song) };
+    }
+    case 'remove_song_step': {
+      const i = s.song.steps.findIndex((step) => step.id === args.songStepId);
+      if (i < 0) fail(`unknown song step ${args.songStepId}`);
+      s.song.steps.splice(i, 1);
+      return { mock: true, applied: false, song: clone(s.song) };
+    }
+    case 'move_song_step': {
+      const i = s.song.steps.findIndex((step) => step.id === args.songStepId);
+      if (i < 0) fail(`unknown song step ${args.songStepId}`);
+      const to = needIntRange(args.toIndex, 'toIndex', 0, s.song.steps.length - 1);
+      const [step] = s.song.steps.splice(i, 1);
+      s.song.steps.splice(to, 0, step);
+      return { mock: true, applied: false, song: clone(s.song) };
+    }
+    case 'clear_song': s.song.steps = []; s.song.playing = false;
+      return { mock: true, applied: false, song: clone(s.song) };
+    case 'play_song': {
+      if (s.song.steps.length === 0) fail('song chain is empty; add a sequence step first');
+      s.transport.playing = true; s.song.playing = true;
+      const out = { mock: true, applied: false, song: clone(s.song) };
+      if (s.metronome.on && s.metronome.global && s.metronome.sources.song) {
+        const bars = s.song.steps.reduce((sum, step) => {
+          const seq = mock.sequences.find((q) => q.id === step.sequence);
+          return sum + (seq ? seq.bars * step.repeats : 0);
+        }, 0);
+        out.metronomeSchedule = metronomeSchedule(s.transport.bpm, bars, s.metronome.countInBars);
+        out.metronomeNote = 'Click is monitor-only and stays out of recordings.';
+      }
+      return out;
+    }
+    case 'get_mutes': return { mock: true, sequence: s.transport.sequence,
+      mutes: Object.fromEntries(s.tracks.map((t) => [t.id, t.mute])) };
+    case 'set_mutes': {
+      if (!args.mutes || typeof args.mutes !== 'object') fail('mutes object required');
+      for (const [k, v] of Object.entries(args.mutes)) {
+        needTrack(Number(k));
+        if (typeof v !== 'boolean') fail('mutes values must be boolean');
+      }
+      for (const [k, v] of Object.entries(args.mutes)) needTrack(Number(k)).mute = v;
+      syncSequence();
+      return { mock: true, applied: false, sequence: s.transport.sequence,
+        mutes: Object.fromEntries(s.tracks.map((t) => [t.id, t.mute])) };
+    }
+    case 'clear_mutes': {
+      for (const t of s.tracks) t.mute = false;
+      syncSequence();
+      return { mock: true, applied: false, sequence: s.transport.sequence,
+        mutes: Object.fromEntries(s.tracks.map((t) => [t.id, t.mute])) };
+    }
+    case 'get_metronome_schedule': {
+      const bars = args.bars === undefined ? (s.transport.bars ?? 4)
+        : needIntRange(args.bars, 'bars', 0, 256);
+      const countInBars = args.countInBars === undefined ? s.metronome.countInBars
+        : needIntRange(args.countInBars, 'countInBars', 0, 2);
+      const bpm = args.bpm === undefined ? s.transport.bpm : needFinite(args.bpm, 'bpm');
+      if (bpm < 20 || bpm > 300) fail('bpm must be 20-300');
+      return { mock: true, applied: false, trigger: args.trigger ?? 'sequence',
+        bpm, bars, countInBars, oddBeatSound: 'kick', evenBeatSound: 'snare',
+        routing: 'monitor-only', excludeFromRecordings: true,
+        recordingNote: 'Click is monitor-only and must stay out of USB/line recordings.',
+        schedule: metronomeSchedule(bpm, bars, countInBars) };
+    }
+    case 'get_automation': {
+      needTrack(args.track);
+      const points = (phase3().automation[args.track] || [])
+        .filter((a) => !args.param || a.param === args.param);
+      return { mock: true, track: args.track, points: clone(points) };
+    }
+    case 'add_automation_point': {
+      needTrack(args.track);
+      const param = needName(args.param, 'param');
+      const tick = needIntRange(args.tick, 'tick', 0, 100000);
+      const value = clamp01(args.value, 'value');
+      const p3 = phase3();
+      const point = { id: p3.nextAutomationId++, param, tick, value };
+      (p3.automation[args.track] ??= []).push(point);
+      p3.automation[args.track].sort((a, b) => a.tick - b.tick);
+      return { mock: true, applied: false, automationId: point.id,
+        points: clone(p3.automation[args.track]) };
+    }
+    case 'erase_automation': case 'clear_automation': {
+      needTrack(args.track);
+      const p3 = phase3();
+      const before = (p3.automation[args.track] || []).length;
+      const start = args.startTick ?? 0;
+      const end = args.endTick ?? Number.MAX_SAFE_INTEGER;
+      p3.automation[args.track] = (p3.automation[args.track] || []).filter((a) =>
+        !((name === 'clear_automation' || (a.tick >= start && a.tick < end))
+          && (!args.param || a.param === args.param)));
+      return { mock: true, applied: false, track: args.track,
+        pointsErased: before - p3.automation[args.track].length,
+        pointsRemaining: p3.automation[args.track].length,
+        points: clone(p3.automation[args.track]) };
+    }
     default: fail(`unknown tool ${name}`);
   }
 }
@@ -337,7 +708,7 @@ async function callTool(name, args = {}) {
 async function callUnitTool(name, args) {
   // Phase 2 tools map 1:1 onto same-named service commands and
   // return the full envelope (applied/modelUpdated included).
-  if (PHASE2_TOOLS.has(name)) return unitPhase2Command(name, args);
+  if (PHASE2_TOOLS.has(name) || PHASE3_TOOLS.has(name)) return unitPhase2Command(name, args);
   // Map MCP tools onto the unit HTTP API; every write returns fresh state.
   const state = async () => (await unit('/api/state')).json();
   switch (name) {

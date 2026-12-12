@@ -6,7 +6,9 @@ import assert from 'node:assert';
 
 const EXPECTED = ['get_state','get_project','get_tracks','get_pads','get_sequences','get_parameters','screenshot','play','stop','trigger_pad','set_bpm','select_sequence','select_track','select_pad','set_parameter','set_track_volume','set_pad_volume','set_mute','set_solo','set_knob_fx','set_metronome','list_files','upload_sample','download_file','load_project','save_project','assign_sample_to_pad','get_routing','set_routing_preset','set_direction','set_buffer','start_job','job_status','cancel_job',
   // Phase 2
-  'rename_track','set_track_pan','duplicate_track','clear_track','get_notes','add_note','delete_note','clear_notes','get_chops','chop_sample','set_chop_point','get_tuner','set_tuner_reference','get_key','set_key','get_sample_trim','set_sample_trim','apply_sample_trim'];
+  'rename_track','set_track_pan','duplicate_track','clear_track','get_notes','add_note','delete_note','clear_notes','get_chops','chop_sample','set_chop_point','get_tuner','set_tuner_reference','get_key','set_key','get_sample_trim','set_sample_trim','apply_sample_trim',
+  // Phase 3 + page sync
+  'get_page','set_companion_page','set_mpc_page','get_track_view','set_track_selection','set_selection_loop','apply_selection_fades','set_rec_quantize','quantize_notes','humanize_notes','spread_notes','create_sequence','rename_sequence','duplicate_sequence','delete_sequence','set_song_chain','add_song_step','remove_song_step','move_song_step','clear_song','play_song','get_mutes','set_mutes','clear_mutes','get_metronome_schedule','get_automation','add_automation_point','erase_automation','clear_automation'];
 
 const child = spawn(process.execPath, ['mcp-server/index.mjs'], { env: { ...process.env, MOCK: '1' }, stdio: ['pipe', 'pipe', 'inherit'] });
 const pending = new Map(); let seq = 0;
@@ -27,7 +29,7 @@ try {
   child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
 
   const list = await rpc('tools/list', {});
-  assert.deepEqual(list.result.tools.map((t) => t.name), EXPECTED, 'tool list must match v1 + Phase 2 exactly');
+  assert.deepEqual(list.result.tools.map((t) => t.name), EXPECTED, 'tool list must match v1 + Phase 2 + Phase 3 exactly');
   console.log(`ok tools/list (${EXPECTED.length} tools)`);
 
   const state = data(await call('get_state'));
@@ -120,6 +122,86 @@ try {
   assert.equal((await call('apply_sample_trim', { pad: 1 })).isError, true, 'apply_sample_trim needs confirm');
   assert.equal(data(await call('apply_sample_trim', { pad: 1, confirm: true })).trim.applied, true);
   console.log('ok phase2 sample trim');
+
+  // --- Phase 3: page sync ---
+  assert.equal(data(await call('get_page')).companionPage, 'tracks');
+  const pageSet = data(await call('set_companion_page', { page: 'mixer' }));
+  assert.equal(pageSet.companionPage, 'mixer'); assert.equal(pageSet.applied, false);
+  assert.equal((await call('set_companion_page', { page: 'nope' })).isError, true);
+  const mpcPage = data(await call('set_mpc_page', { page: 'chop' }));
+  assert.equal(mpcPage.mpcPage, 'chop'); assert.equal(mpcPage.companionPage, 'chop');
+  console.log('ok phase3 page sync');
+
+  // --- Phase 3: F04 selection/loop/fades ---
+  const view = data(await call('set_track_selection', { track: 1, startTick: 0, endTick: 384 })).trackView;
+  assert.equal(view.endTick, 384);
+  assert.equal(data(await call('set_selection_loop', { enabled: true, useSelection: true })).trackView.loop.enabled, true);
+  assert.equal((await call('apply_selection_fades', { fadeInTicks: 24 })).isError, true, 'fades need confirm');
+  const fades = data(await call('apply_selection_fades', { track: 1, fadeInTicks: 24, fadeOutTicks: 12, confirm: true }));
+  assert.ok(fades.notesChanged >= 1); assert.equal(fades.fadeInTicks, 24);
+  console.log('ok phase3 F04 track view');
+
+  // --- Phase 3: F05 quantize/humanize/spread ---
+  const q = data(await call('set_rec_quantize', { enabled: true, gridTicks: 24, strength: 1, seed: 7 })).quantize;
+  assert.equal(q.recQuantizeEnabled, true); assert.equal(q.humanizeSeed, 7);
+  assert.equal((await call('quantize_notes', { track: 1 })).isError, true, 'quantize needs confirm');
+  const quant = data(await call('quantize_notes', { track: 1, confirm: true }));
+  assert.ok(quant.notesConsidered >= 1);
+  for (const m of quant.moves) assert.equal(m.toTick % 24, 0, 'quantized to 16th grid');
+  const hum1 = data(await call('humanize_notes', { track: 1, seed: 42, humanizeTicks: 6, confirm: true }));
+  // Deterministic: re-running from the same positions is checked in
+  // the C++ tests; here the seed must be reported and offsets bounded.
+  assert.equal(hum1.seed, 42);
+  for (const m of hum1.moves) assert.ok(Math.abs(m.toTick - m.fromTick) <= 6);
+  const spread = data(await call('spread_notes', { track: 1, startTick: 0, endTick: 384, confirm: true }));
+  assert.ok(spread.notesConsidered >= 1);
+  if (spread.moves.length > 1) assert.equal(spread.moves[0].toTick, 0);
+  console.log('ok phase3 F05 quantize/humanize/spread');
+
+  // --- Phase 3: F17 sequences/song + F18 mutes ---
+  const created = data(await call('create_sequence', { name: 'Bridge', bars: 2 }));
+  assert.ok(created.sequenceId >= 5);
+  assert.equal(data(await call('rename_sequence', { sequence: created.sequenceId, name: 'Bridge 2' })).sequences
+    .find((x) => x.id === created.sequenceId).name, 'Bridge 2');
+  const dupSeq = data(await call('duplicate_sequence', { sequence: created.sequenceId }));
+  assert.ok(dupSeq.sequenceId > created.sequenceId);
+  const songStep = data(await call('add_song_step', { sequence: created.sequenceId, repeats: 2 }));
+  assert.ok(songStep.songStepId >= 1);
+  assert.equal(data(await call('move_song_step', { songStepId: songStep.songStepId, toIndex: 0 })).song.steps[0].id, songStep.songStepId);
+  const songPlay = data(await call('play_song'));
+  assert.equal(songPlay.song.playing, true);
+  assert.ok(Array.isArray(songPlay.metronomeSchedule), 'song play carries click schedule');
+  assert.equal(data(await call('remove_song_step', { songStepId: songStep.songStepId })).song.steps
+    .some((x) => x.id === songStep.songStepId), false);
+  assert.equal((await call('delete_sequence', { sequence: dupSeq.sequenceId })).isError, true, 'delete needs confirm');
+  data(await call('delete_sequence', { sequence: dupSeq.sequenceId, confirm: true }));
+  const mutes = data(await call('set_mutes', { mutes: { 1: true, 2: true } }));
+  assert.equal(mutes.mutes['1'], true);
+  assert.equal(data(await call('get_mutes')).mutes['2'], true);
+  assert.equal(data(await call('clear_mutes')).mutes['1'], false);
+  assert.equal((await call('clear_song')).isError, true, 'clear_song needs confirm');
+  console.log('ok phase3 F17/F18 sequences/song/mutes');
+
+  // --- Phase 3: F19 metronome schedule ---
+  const sched = data(await call('get_metronome_schedule', { bars: 1, countInBars: 2, bpm: 120 }));
+  assert.equal(sched.schedule.length, 12);
+  assert.equal(sched.schedule[0].countIn, true);
+  assert.equal(sched.schedule[0].sound, 'kick');
+  assert.equal(sched.schedule[1].sound, 'snare');
+  assert.equal(sched.schedule[8].countIn, false);
+  assert.equal(sched.excludeFromRecordings, true);
+  assert.match(sched.recordingNote, /out of/);
+  console.log('ok phase3 F19 metronome schedule');
+
+  // --- Phase 3: F23 automation erase ---
+  const point = data(await call('add_automation_point', { track: 1, param: 'volume', tick: 96, value: 0.5 }));
+  assert.ok(point.automationId >= 1);
+  data(await call('add_automation_point', { track: 1, param: 'volume', tick: 480, value: 0.7 }));
+  assert.equal(data(await call('get_automation', { track: 1, param: 'volume' })).points.length, 2);
+  assert.equal((await call('erase_automation', { track: 1, param: 'volume', startTick: 0, endTick: 384 })).isError, true, 'erase needs confirm');
+  const erased = data(await call('erase_automation', { track: 1, param: 'volume', startTick: 0, endTick: 384, confirm: true }));
+  assert.equal(erased.pointsErased, 1); assert.equal(erased.pointsRemaining, 1);
+  console.log('ok phase3 F23 automation');
 } finally {
   child.stdin.end(); child.kill();
 }

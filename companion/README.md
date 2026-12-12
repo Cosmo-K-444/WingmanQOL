@@ -1,12 +1,16 @@
 # WingmanQOL Companion
 
-Phase 2 companion for the WingmanQOL mod for the Akai MPC Sample.
+Phase 3 companion (sidebar redesign) for the WingmanQOL mod for the Akai MPC Sample.
 A DAW-like web app plus an MCP server, so the unit gets a big-screen
 editor and Muse can control it through the companion.
 
 - React + Vite + TypeScript + Zustand.
-- Responsive, dockable panels. No fixed layout positions.
-  - Windows first, then Mac, then phone browser (stacked layout).
+- Sidebar pages + main page area + contextual right inspector.
+  - Windows first, then Mac, then phone browser (sidebar collapses
+    to a horizontal page strip, inspector stacks underneath).
+- Knobs everywhere, no sliders: own arc+pointer component,
+  45px standard / 35px small, mouse wheel, Shift-fine, vertical
+  drag, double-click reset, keyboard arrows, bipolar pan/tune.
 - Served from the unit, reached over network-over-USB at
   `http://192.168.155.1:7411/`. It connects automatically on open.
 - No auth: reachable only via the USB network link; anyone with USB
@@ -31,7 +35,8 @@ npm run dev
 Then open the printed URL (usually `http://localhost:5173/`).
 No unit or account is needed — mock mode loads if no unit answers.
 Mock state includes 16 tracks with notes, pad sample trim, chop
-slices and a model tuner/key reading, so every Phase 2 panel works.
+slices, sequences/song, automation and a model tuner/key reading,
+so every page works.
 
 Production build and preview:
 
@@ -42,65 +47,57 @@ npm run preview   # usually http://localhost:4173/
 
 ## What's in the UI
 
-- Top transport bar
-  - Play / stop, BPM, sequence select.
-  - Metronome on/off, click volume, count-in (off / 1 / 2 bars).
-  - Connection status, unit URL, mock switch.
-  - Panel toggles for Browser, Mixer, and the bottom panels.
+- Slim transport bar
+  - Play / stop, BPM knob, sequence select, metronome toggle.
+  - Connection badge, page-sync applied badge, status line.
   - Applied/model-only banner under the transport (see above).
-- Left browser panel
-  - File tree, sample upload (mock uploads land in `/Samples`).
-  - The Choose-file control is constrained to the panel width and
-    wraps on phone widths instead of overlapping.
-- Centre
-  - Timeline canvas: track rows, bar ruler, real notes from state,
-    animated playhead. Click a row to select, click the grid to seek.
-  - **Tracks (F01/F02)** — exploded list of all 16 tracks (more after
-    duplicating) with per-track volume, mute and solo; prev/next and
-    dropdown switching. The selected track expands into pad note
-    lanes: drag notes to move them between steps/pads (or tap a note,
-    then tap its destination, for touch), plus rename, duplicate
-    (inserts a new track after the source) and clear-track buttons.
-  - **Step Edit (F03)** — 16 pads × steps grid for the selected
-    track, with piano-roll folding (only pad rows with notes, with a
-    toggle for all 16), pencil mode (click adds/removes a note;
-    pencil off auditions the pad), sequence-bars and steps-shown
-    selectors, and a zoom control. New notes preview with a browser
-    tone placeholder.
-  - 16-pad grid. Clicking a pad triggers it; in mock mode you hear a
-    simple browser preview sound, and the metronome previews as kick
-    on odd beats, snare on even beats.
-  - **Sample (F09)** — per-pad sample page: trim start/end sliders
-    with a trim-region bar, loop / reverse / normalize toggles, gain,
-    tune (semitones + cents) and pad volume.
-  - **Chop (F10)** — source pad, sensitivity and minimum-slice
-    controls, Detect slices, slice map and list with per-slice
-    audition, start nudge (±1/±10 ms), pad assignment and
-    auto-assign from a chosen pad. Audition is a labelled WebAudio
-    click/tone placeholder, not the sample audio.
-  - **Tuner / Key (F13)** — note, cents meter, frequency, key/scale
-    and confidence from state, labelled by source: model placeholder,
-    browser microphone (optional; measured locally, nothing sent to
-    the unit), or unit-reported. Includes estimate-key-from-track-
-    notes (model), a reference tone, and manual key setting.
-- Right inspector / mixer
-  - Selected track volume, pan, mute, solo; all-track volume strips;
-    selected pad volume and sample summary.
-- Bottom tabs
-  - **Screen Mirror** — unit screenshot plus remote tap buttons.
-    Mock mode shows a placeholder screen.
-  - **Audinaut Routing** — control panel only. The audio engine stays
-    in a native helper on the computer. The panel checks for the
-    helper, explains the installer download if it is missing (you run
-    the installer and approve the system prompt yourself — nothing is
-    installed silently), takes a one-time pairing code, and only then
-    unlocks direction, buffer, and preset controls. Both-ways routing
-    is refused because it can feed back.
-  - **MCP** — tool list, status, and a copyable endpoint.
-- Panels collapse from the transport bar and resize by dragging the
-  dividers. On a phone everything stacks into one column, track rows
-  wrap their volume slider underneath, and step/note grids scroll
-  horizontally inside their panels.
+- Left sidebar pages (shared page state with the unit model)
+  - Tracks, Step Edit, Sample, Chop, Mixer, Browser, Tuner/Key,
+    Metronome, Routing, Mirror, Settings.
+  - Selecting a page updates the shared model
+    (`set_companion_page`); the unit screen following stays
+    `applied: false` until the page hooks are pinned. A dot marks
+    the unit's page (`mpcPage`) when it differs.
+  - Phone: the sidebar becomes a horizontal page strip.
+- Right inspector, contextual to the page
+  - Track pages: selected track volume/pan knobs, mute/solo.
+  - Pad pages: selected pad volume and sample summary.
+  - Metronome/Settings/other pages: matching summary.
+  - Always shows companion page, unit page and sync status.
+- Pages
+  - **Tracks** — timeline canvas, exploded 16-track list with
+    small volume knobs, note lanes (drag or tap-to-move),
+    Track View selection/loop/fades (F04), sequences/song/mutes
+    (F17/F18), 16-pad grid.
+  - **Step Edit** — pads × steps grid, folding, pencil, zoom
+    knob; selection/loop/fades; rec quantize / humanize
+    (deterministic seed) / spread (F05); automation add/erase
+    (F23).
+  - **Sample (F09)** — trim/gain/tune knobs (bipolar tune),
+    loop/reverse/normalize, pad grid.
+  - **Chop (F10)** — sensitivity/min-slice knobs, Detect,
+    slice map/list, audition placeholder, nudge, assign.
+  - **Mixer** — one strip per track, small volume + bipolar
+    pan knobs, mute/solo.
+  - **Browser** — file tree, sample upload (Choose-file control
+    constrained to panel width, wraps on phones).
+  - **Tuner/Key (F13)** — note/cents/key labelled by source
+    (model placeholder, browser mic, unit-reported).
+  - **Metronome (F19)** — global click whenever playback is
+    triggered (pads/sequence/song toggles), count-in 1/2 bars,
+    click-volume knob, kick-odd/snare-even schedule preview.
+    Monitor-only: the click stays out of recordings.
+  - **Routing** — routing control panel; engine stays in a
+    native helper on the computer, guided install + pairing,
+    both-ways routing refused (feedback).
+  - **Mirror** — screenshot frame (placeholder until pinned)
+    plus remote tap buttons.
+  - **Settings** — unit connection, page-sync status, and MCP:
+    explanation, live connection-status check (local MCP HTTP
+    probe + unit `/api/mcp/status`; stdio clients are honestly
+    reported as not visible), installer zip download served by
+    the unit, copy-paste client config with the unit address,
+    full tool list.
 
 ## Connecting to a unit
 
@@ -108,19 +105,22 @@ Just open `http://192.168.155.1:7411/` — the companion is served by
 the unit and connects automatically, nothing to enter. (Unit URL in
 the transport bar can be changed for other setups.) The app then:
 
-- `GET /api/state` — initial snapshot, no auth. Phase 1 and Phase 2
-  snapshots are both accepted and normalised to the Phase 2 shape:
+- `GET /api/state` — initial snapshot, no auth. Phase 1, Phase 2
+  and Phase 3 snapshots are accepted and normalised to the full
+  shape (page state, sequences/song, track view, quantize,
+  automation included):
   16+ tracks with `notes[]`, 16 pads with sample trim
   (`sampleState` frames ⇄ normalised trim), chop slices and
   tuner/key. Fields a snapshot omits keep local model values.
 - `WS /api/events` — pushed state updates, merged the same way.
-- `POST /api/command` — `{ "command": ..., "type": ... }`. Phase 2
-  commands include `rename_track`, `duplicate_track`, `clear_track`
-  (confirm), `add_note` / `remove_note` / `move_note`,
-  `set_sequence_bars`, `set_sample_trim` / `set_sample_loop` /
-  `set_sample_reverse` / `set_sample_normalize` / `set_sample_gain` /
-  `set_sample_tune`, `chop_analyze`, `chop_assign` (confirm) and
-  `nudge_slice`. Responses carry `ok`, `applied`, `modelUpdated`,
+- `POST /api/command` — `{ "command": ..., "type": ... }`. Commands
+  include the Phase 2 set (track ops, notes, sample, chop) plus
+  Phase 3/page commands: `set_companion_page` / `set_mpc_page`,
+  `set_track_selection`, `set_selection_loop`,
+  `apply_selection_fades` (confirm), `set_rec_quantize`,
+  `quantize_notes` / `humanize_notes` / `spread_notes` (confirm),
+  sequence/song commands, `set_mutes`, `get_metronome_schedule`,
+  automation add/erase (erase confirm). Responses carry `ok`, `applied`, `modelUpdated`,
   `reason`/`error`/`warning`, optional `result`, and the full state;
   a JSON 400 is shown in the banner, not swallowed.
 - Chop Detect, when connected, downloads the source sample
@@ -145,7 +145,7 @@ Muse connection example. Quick check:
 npm run test:mcp
 ```
 
-## Phase 2 limits
+## Limits (Phase 2 + Phase 3)
 
 - Stock-facing commands are model-only (`applied: false`) until the
   matching stock hooks are pinned with hardware evidence; the banner
@@ -163,6 +163,9 @@ npm run test:mcp
 - The Audinaut helper installer link is a placeholder until the first
   signed helper build; the helper health endpoint and pairing flow are
   UI-side contracts for that build.
+- Page sync, Phase 3 features and the audible metronome click are
+  model-only until their unit hooks are pinned; schedules and
+  page state are real model data, not unit behaviour yet.
 - The MCP server is a dependency-free JSON-RPC implementation of the
   MCP tool surface (`initialize`, `tools/list`, `tools/call`) over
   stdio and HTTP, rather than an SDK build, so it runs offline with

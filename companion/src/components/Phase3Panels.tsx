@@ -1,0 +1,515 @@
+import { useState } from 'react';
+import { useStore } from '../store';
+import { MCP_TOOLS } from '../types';
+import { previewMetronomeSchedule } from '../audio';
+import Knob from './Knob';
+
+/* Phase 3 panels: F04 Track View selection/loop/fades, F05 rec
+ * quantize/humanize/spread, F17 sequences/song, F18 mutes, F19
+ * global metronome, F23 erasing automation, plus Settings with MCP
+ * discoverability. All stock-facing changes are model-only until
+ * the unit hooks are pinned; the banner reports applied:false. */
+
+const stepOf = (tick: number) => Math.floor(tick / 24);
+
+export function TrackViewPhase3Panel() {
+  const view = useStore((s) => s.state.trackView);
+  const tracks = useStore((s) => s.state.tracks);
+  const bars = useStore((s) => s.state.transport.bars);
+  const setTrackSelection = useStore((s) => s.setTrackSelection);
+  const applySelectionFades = useStore((s) => s.applySelectionFades);
+  const totalSteps = bars * 16;
+  const track = tracks.find((t) => t.id === view.track);
+  const selected = track?.notes.filter(
+    (n) => n.startTick >= view.startTick && n.startTick < view.endTick) ?? [];
+  return (
+    <section className="panel" aria-label="Track View selection">
+      <div className="panel-head"><h2>Track View — selection, loop, fades</h2>
+        <span className="muted">F04 · track {view.track} {track?.name ?? ''} · {selected.length} notes selected</span></div>
+      <div className="knob-grid">
+        <Knob label="Selection start" size="small" value={stepOf(view.startTick)}
+          min={0} max={totalSteps - 1} step={1} defaultValue={0}
+          format={(v) => `step ${Math.round(v) + 1}`}
+          onChange={(v) => setTrackSelection({
+            startTick: Math.round(v) * 24,
+            endTick: Math.max(view.endTick, (Math.round(v) + 1) * 24),
+          })} />
+        <Knob label="Selection end" size="small" value={stepOf(view.endTick)}
+          min={1} max={totalSteps} step={1} defaultValue={16}
+          format={(v) => `step ${Math.round(v)}`}
+          onChange={(v) => setTrackSelection({ endTick: Math.round(v) * 24 })} />
+        <Knob label="Fade in" size="small" value={view.fadeInTicks}
+          min={0} max={384} step={6} defaultValue={0}
+          format={(v) => `${Math.round(v)} ticks`}
+          onChange={(v) => setTrackSelection({ fadeInTicks: Math.round(v) })} />
+        <Knob label="Fade out" size="small" value={view.fadeOutTicks}
+          min={0} max={384} step={6} defaultValue={0}
+          format={(v) => `${Math.round(v)} ticks`}
+          onChange={(v) => setTrackSelection({ fadeOutTicks: Math.round(v) })} />
+      </div>
+      <div className="row wrap">
+        <button type="button" className={view.loopEnabled ? 'toggle on' : 'toggle'}
+          aria-pressed={view.loopEnabled}
+          onClick={() => setTrackSelection({
+            loopEnabled: !view.loopEnabled,
+            loopStartTick: view.startTick, loopEndTick: view.endTick,
+          })}>
+          Loop selection {view.loopEnabled ? 'on' : 'off'}
+        </button>
+        <span className="muted">
+          Loop {stepOf(view.loopStartTick) + 1}–{stepOf(view.loopEndTick)} steps
+        </span>
+        <button type="button" onClick={applySelectionFades}>
+          Apply fades to {selected.length} selected notes
+        </button>
+      </div>
+      <p className="muted">Selection, loop and fades edit the shared model
+        (sent as <code>set_track_selection</code> / <code>set_selection_loop</code> /
+        <code>apply_selection_fades</code>); the banner says whether the unit applied them.</p>
+    </section>
+  );
+}
+
+export function QuantizePanel() {
+  const q = useStore((s) => s.state.quantize);
+  const setQuantize = useStore((s) => s.setQuantize);
+  const quantizeNotes = useStore((s) => s.quantizeNotes);
+  const view = useStore((s) => s.state.trackView);
+  return (
+    <section className="panel" aria-label="Quantize humanize spread">
+      <div className="panel-head"><h2>Rec Quantize · Humanize · Spread</h2>
+        <span className="muted">F05 · applies to track {view.track} selection</span></div>
+      <div className="row wrap">
+        <button type="button" className={q.recQuantizeEnabled ? 'toggle on' : 'toggle'}
+          aria-pressed={q.recQuantizeEnabled}
+          onClick={() => setQuantize({ recQuantizeEnabled: !q.recQuantizeEnabled })}>
+          Rec quantize {q.recQuantizeEnabled ? 'on' : 'off'}
+        </button>
+        <label className="inline">Grid
+          <select value={q.gridTicks}
+            onChange={(e) => setQuantize({ gridTicks: Number(e.target.value) })}>
+            <option value={96}>1/4</option>
+            <option value={48}>1/8</option>
+            <option value={24}>1/16</option>
+            <option value={12}>1/32</option>
+          </select></label>
+      </div>
+      <div className="knob-grid">
+        <Knob label="Strength" value={q.strength} min={0} max={1} step={0.01}
+          defaultValue={1} format={(v) => `${Math.round(v * 100)}%`}
+          onChange={(v) => setQuantize({ strength: v })} />
+        <Knob label="Swing" value={q.swing} min={0} max={0.75} step={0.01}
+          defaultValue={0} format={(v) => `${Math.round(v * 100)}%`}
+          onChange={(v) => setQuantize({ swing: v })} />
+        <Knob label="Humanize time" value={q.humanizeTicks} min={0} max={48}
+          step={1} defaultValue={6} format={(v) => `±${Math.round(v)} ticks`}
+          onChange={(v) => setQuantize({ humanizeTicks: Math.round(v) })} />
+        <Knob label="Humanize velocity" value={q.humanizeVelocity} min={0} max={32}
+          step={1} defaultValue={8} format={(v) => `±${Math.round(v)}`}
+          onChange={(v) => setQuantize({ humanizeVelocity: Math.round(v) })} />
+        <Knob label="Humanize seed" value={q.humanizeSeed} min={1} max={999}
+          step={1} defaultValue={1} format={(v) => String(Math.round(v))}
+          onChange={(v) => setQuantize({ humanizeSeed: Math.round(v) })} />
+      </div>
+      <div className="row wrap">
+        <button type="button" onClick={() => quantizeNotes('quantize')}>Quantize selection</button>
+        <button type="button" onClick={() => quantizeNotes('humanize')}>Humanize selection</button>
+        <button type="button" onClick={() => quantizeNotes('spread')}>Spread selection evenly</button>
+      </div>
+      <p className="muted">Humanize is deterministic: the same seed always
+        gives the same offsets, so a take can be reproduced exactly.
+        Spread redistributes the selected notes evenly across the
+        selection, keeping their order. All three are model edits until
+        the unit sequence hook is pinned.</p>
+    </section>
+  );
+}
+
+export function SequencesSongPanel() {
+  const state = useStore((s) => s.state);
+  const selectSequence = useStore((s) => s.selectSequence);
+  const createSequence = useStore((s) => s.createSequence);
+  const renameSequence = useStore((s) => s.renameSequence);
+  const duplicateSequence = useStore((s) => s.duplicateSequence);
+  const deleteSequence = useStore((s) => s.deleteSequence);
+  const addSongStep = useStore((s) => s.addSongStep);
+  const removeSongStep = useStore((s) => s.removeSongStep);
+  const moveSongStep = useStore((s) => s.moveSongStep);
+  const clearSong = useStore((s) => s.clearSong);
+  const playSong = useStore((s) => s.playSong);
+  const setMutes = useStore((s) => s.setMutes);
+  const clearMutes = useStore((s) => s.clearMutes);
+  const [nameDraft, setNameDraft] = useState('');
+  const current = state.sequences.find((q) => q.id === state.transport.sequence);
+  const totalSongBars = state.song.reduce((sum, step) => {
+    const seq = state.sequences.find((q) => q.id === step.sequence);
+    return sum + (seq ? seq.bars * step.repeats : 0);
+  }, 0);
+  return (
+    <section className="panel" aria-label="Sequences song and mutes">
+      <div className="panel-head"><h2>Sequences · Song · Mutes</h2>
+        <span className="muted">F17/F18 · mutes are stored per sequence and recalled on switch</span></div>
+      <div className="sequence-list">
+        {state.sequences.map((seq) => (
+          <div key={seq.id}
+            className={`sequence-row${seq.id === state.transport.sequence ? ' selected' : ''}`}>
+            <button type="button" className="strip-name"
+              onClick={() => selectSequence(seq.id)}
+              aria-current={seq.id === state.transport.sequence ? 'true' : undefined}>
+              {seq.id}. {seq.name} <small>{seq.bars} bars</small>
+            </button>
+            <span className="row small wrap">
+              <button type="button" onClick={() => duplicateSequence(seq.id)}>Duplicate</button>
+              <button type="button" onClick={() => addSongStep(seq.id)}>Add to song</button>
+              <button type="button" className="danger"
+                disabled={state.sequences.length <= 1}
+                onClick={() => {
+                  if (window.confirm(`Delete sequence ${seq.id} (${seq.name})? Song steps using it are removed too.`)) {
+                    deleteSequence(seq.id);
+                  }
+                }}>Delete</button>
+            </span>
+          </div>
+        ))}
+      </div>
+      <div className="row wrap">
+        <button type="button" onClick={createSequence}>New sequence</button>
+        <form className="row wrap" onSubmit={(e) => {
+          e.preventDefault();
+          if (current) renameSequence(current.id, nameDraft);
+          setNameDraft('');
+        }}>
+          <label className="inline">Rename current
+            <input value={nameDraft} maxLength={40}
+              placeholder={current?.name ?? ''}
+              onChange={(e) => setNameDraft(e.target.value)} /></label>
+          <button type="submit" disabled={!nameDraft.trim()}>Rename</button>
+        </form>
+      </div>
+
+      <h3>Song chain {totalSongBars > 0 && <span className="muted">({totalSongBars} bars total)</span>}</h3>
+      {state.song.length === 0
+        ? <p className="muted">No song steps yet — use “Add to song” on a sequence.</p>
+        : <ol className="song-list">
+            {state.song.map((step, i) => {
+              const seq = state.sequences.find((q) => q.id === step.sequence);
+              return (
+                <li key={step.id} className="song-row">
+                  <span>{i + 1}. {seq ? seq.name : `Sequence ${step.sequence}`}
+                    {' '}×{step.repeats}{seq ? ` · ${seq.bars * step.repeats} bars` : ''}</span>
+                  <span className="row small">
+                    <button type="button" disabled={i === 0}
+                      onClick={() => moveSongStep(step.id, i - 1)}
+                      aria-label={`Move song step ${i + 1} up`}>↑</button>
+                    <button type="button" disabled={i === state.song.length - 1}
+                      onClick={() => moveSongStep(step.id, i + 1)}
+                      aria-label={`Move song step ${i + 1} down`}>↓</button>
+                    <button type="button" onClick={() => removeSongStep(step.id)}>Remove</button>
+                  </span>
+                </li>
+              );
+            })}
+          </ol>}
+      <div className="row wrap">
+        <button type="button" className="primary" disabled={state.song.length === 0}
+          onClick={playSong}>Play song</button>
+        <button type="button" disabled={state.song.length === 0}
+          onClick={() => {
+            if (window.confirm('Clear the whole song chain?')) clearSong();
+          }}>Clear song</button>
+        {state.songPlaying && <span className="badge ok">Song playing (model)</span>}
+      </div>
+
+      <h3>Mutes — {current?.name ?? 'current sequence'}</h3>
+      <div className="mute-grid">
+        {state.tracks.map((t) => (
+          <button key={t.id} type="button"
+            className={t.mute ? 'toggle on' : 'toggle'} aria-pressed={t.mute}
+            title={`${t.name} mute (stored on this sequence)`}
+            onClick={() => setMutes({ [t.id]: !t.mute })}>
+            {t.id} {t.name}
+          </button>
+        ))}
+      </div>
+      <div className="row wrap">
+        <button type="button" onClick={clearMutes}>Clear all mutes</button>
+        <span className="muted">Switch sequence and back: these mutes recall.</span>
+      </div>
+    </section>
+  );
+}
+
+export function MetronomePanel() {
+  const metronome = useStore((s) => s.state.metronome);
+  const bpm = useStore((s) => s.state.transport.bpm);
+  const bars = useStore((s) => s.state.transport.bars);
+  const setMetronome = useStore((s) => s.setMetronome);
+  const note = useStore((s) => s.note);
+  const schedule: { bar: number; beat: number; sound: string; countIn: boolean }[] = [];
+  for (let b = 0; b < metronome.countInBars + 1; b++) {
+    for (let beat = 1; beat <= 4; beat++) {
+      schedule.push({
+        bar: b - metronome.countInBars, beat,
+        sound: beat % 2 === 1 ? 'kick' : 'snare',
+        countIn: b < metronome.countInBars,
+      });
+    }
+  }
+  const sourceToggle = (key: 'pads' | 'sequence' | 'song', label: string) => (
+    <button type="button"
+      className={metronome.sources[key] ? 'toggle on' : 'toggle'}
+      aria-pressed={metronome.sources[key]}
+      onClick={() => setMetronome({
+        sources: { ...metronome.sources, [key]: !metronome.sources[key] },
+      })}>{label}</button>
+  );
+  return (
+    <section className="panel" aria-label="Metronome">
+      <div className="panel-head"><h2>Metronome</h2>
+        <span className="muted">F19 · global click whenever playback is triggered</span></div>
+      <div className="row wrap">
+        <button type="button" className={metronome.on ? 'toggle on' : 'toggle'}
+          aria-pressed={metronome.on}
+          onClick={() => setMetronome({ on: !metronome.on })}>
+          Metronome {metronome.on ? 'on' : 'off'}
+        </button>
+        <button type="button" className={metronome.global ? 'toggle on' : 'toggle'}
+          aria-pressed={metronome.global}
+          onClick={() => setMetronome({ global: !metronome.global })}>
+          Whenever playback is triggered {metronome.global ? 'on' : 'off'}
+        </button>
+        <label className="inline">Count-in
+          <select value={metronome.countInBars}
+            onChange={(e) => setMetronome({ countInBars: Number(e.target.value) })}>
+            <option value={0}>Off</option>
+            <option value={1}>1 bar</option>
+            <option value={2}>2 bars</option>
+          </select></label>
+      </div>
+      <div className="row wrap">
+        <span className="muted">Click on:</span>
+        {sourceToggle('pads', 'Pads')}
+        {sourceToggle('sequence', 'Sequence')}
+        {sourceToggle('song', 'Song')}
+        <Knob label="Click volume" value={metronome.volume} min={0} max={1}
+          step={0.01} defaultValue={0.5}
+          format={(v) => `${Math.round(v * 100)}%`}
+          onChange={(v) => setMetronome({ volume: v })} />
+      </div>
+      <p className="muted">
+        Kick on odd beats (1, 3), snare on even beats (2, 4), at {bpm} BPM.
+        Count-in is {metronome.countInBars} bar{metronome.countInBars === 1 ? '' : 's'} before
+        playback ({bars}-bar sequence). The click is <strong>monitor-only</strong>:
+        it must stay out of USB/line recordings, so routing it into a
+        recording is not offered until the click path is pinned on hardware.
+      </p>
+      <div className="click-schedule" role="table" aria-label="Click schedule preview">
+        {schedule.map((c, i) => (
+          <span key={i} className={`click-cell${c.countIn ? ' count-in' : ''} ${c.sound}`}>
+            <strong>{c.sound}</strong>
+            <small>{c.countIn ? `count-in bar ${c.bar + metronome.countInBars + 1}` : 'bar 1'} · beat {c.beat}</small>
+          </span>
+        ))}
+      </div>
+      <div className="row wrap">
+        <button type="button" onClick={() => {
+          previewMetronomeSchedule(bpm, 1, metronome.countInBars, metronome.volume);
+          note('Metronome schedule preview playing in this browser (count-in + 1 bar).');
+        }}>Preview count-in + 1 bar (browser)</button>
+      </div>
+    </section>
+  );
+}
+
+export function AutomationPanel() {
+  const tracks = useStore((s) => s.state.tracks);
+  const view = useStore((s) => s.state.trackView);
+  const addAutomationPoint = useStore((s) => s.addAutomationPoint);
+  const eraseAutomation = useStore((s) => s.eraseAutomation);
+  const [param, setParam] = useState('volume');
+  const [tick, setTick] = useState(0);
+  const [value, setValue] = useState(0.8);
+  const track = tracks.find((t) => t.id === view.track) ?? tracks[0];
+  if (!track) return null;
+  const points = track.automation.filter((a) => a.param === param);
+  return (
+    <section className="panel" aria-label="Automation">
+      <div className="panel-head"><h2>Automation</h2>
+        <span className="muted">F23 · track {track.id} {track.name} · erase inside the Track View selection</span></div>
+      <div className="row wrap">
+        <label className="inline">Parameter
+          <select value={param} onChange={(e) => setParam(e.target.value)}>
+            {['volume', 'pan', 'filter', 'resonance'].map((p) => (
+              <option key={p} value={p}>{p}</option>))}
+          </select></label>
+        <Knob label="Tick" size="small" value={tick} min={0} max={1536} step={24}
+          defaultValue={0} format={(v) => `step ${Math.round(v / 24) + 1}`}
+          onChange={(v) => setTick(Math.round(v))} />
+        <Knob label="Value" size="small" value={value} min={0} max={1} step={0.01}
+          defaultValue={0.8} format={(v) => `${Math.round(v * 100)}%`}
+          onChange={setValue} />
+        <button type="button"
+          onClick={() => addAutomationPoint(track.id, param, tick, value)}>
+          Add point
+        </button>
+      </div>
+      {points.length === 0
+        ? <p className="muted">No {param} automation points on this track yet.</p>
+        : <ul className="automation-list">
+            {points.map((a) => (
+              <li key={a.id}>
+                {a.param} · step {stepOf(a.tick) + 1} (tick {a.tick}) · {Math.round(a.value * 100)}%
+              </li>
+            ))}
+          </ul>}
+      <div className="row wrap">
+        <button type="button" className="danger" disabled={points.length === 0}
+          onClick={() => {
+            if (window.confirm(
+              `Erase ${param} automation on track ${track.id} between steps ${stepOf(view.startTick) + 1} and ${stepOf(view.endTick)}?`)) {
+              eraseAutomation(track.id, param, view.startTick, view.endTick);
+            }
+          }}>
+          Erase {param} in selection
+        </button>
+        <span className="muted">Erasing is a model edit (confirm-gated,
+          <code>erase_automation</code>) until the unit automation hook is pinned.</span>
+      </div>
+    </section>
+  );
+}
+
+const MCP_HTTP_HEALTH = 'http://127.0.0.1:47822/health';
+
+export function SettingsPanel() {
+  const mode = useStore((s) => s.mode);
+  const unitUrl = useStore((s) => s.unitUrl);
+  const setUnitUrl = useStore((s) => s.setUnitUrl);
+  const connect = useStore((s) => s.connect);
+  const useMock = useStore((s) => s.useMock);
+  const status = useStore((s) => s.status);
+  const state = useStore((s) => s.state);
+  const note = useStore((s) => s.note);
+  const [mcpStatus, setMcpStatus] = useState(
+    'Not checked yet. The MCP server runs on this computer, so the unit cannot see MCP clients; press Check.');
+  const unitBase = unitUrl.replace(/\/+$/, '');
+  const installerUrl = `${unitBase}/api/mcp-pc/wingman-mcp-pc.zip`;
+  const clientConfig = JSON.stringify({
+    mcpServers: {
+      'wingman-qol': {
+        command: 'node',
+        args: ['%LOCALAPPDATA%\\WingmanQOL\\mcp\\index.mjs'],
+        env: { UNIT_URL: unitBase },
+      },
+    },
+  }, null, 2);
+  const checkMcp = async () => {
+    setMcpStatus('Checking…');
+    const parts: string[] = [];
+    try {
+      const ctrl = new AbortController();
+      const timer = window.setTimeout(() => ctrl.abort(), 1500);
+      const r = await fetch(MCP_HTTP_HEALTH, { signal: ctrl.signal });
+      window.clearTimeout(timer);
+      if (r.ok) {
+        const health = await r.json() as { mode?: string; tools?: number };
+        parts.push(`Local MCP HTTP server answering on 127.0.0.1:47822 (mode ${health.mode ?? '?'}, ${health.tools ?? '?'} tools).`);
+      } else {
+        parts.push(`Local MCP HTTP endpoint answered ${r.status}.`);
+      }
+    } catch {
+      parts.push('No local MCP HTTP server answering on 127.0.0.1:47822. That is normal for stdio clients: the client starts the server itself, and that connection is not visible from here.');
+    }
+    if (mode === 'connected') {
+      try {
+        const r = await fetch(`${unitBase}/api/mcp/status`);
+        if (r.ok) {
+          const body = await r.json() as {
+            serviceReachable?: boolean; companionEventClients?: number;
+            mcpClientStatus?: string;
+          };
+          parts.push(`Unit service reachable: ${String(body.serviceReachable)}; companion event clients: ${body.companionEventClients ?? '?'}. MCP client: ${body.mcpClientStatus ?? 'unknown from unit'}.`);
+        } else {
+          parts.push(`Unit MCP status endpoint answered ${r.status} (older service?).`);
+        }
+      } catch {
+        parts.push('Unit MCP status endpoint unreachable.');
+      }
+    } else {
+      parts.push('Unit not connected (mock mode), so unit-side MCP status is unavailable.');
+    }
+    setMcpStatus(parts.join(' '));
+  };
+  return (
+    <section className="panel" aria-label="Settings">
+      <div className="panel-head"><h2>Settings</h2>
+        <span className="muted">connection · page sync · MCP</span></div>
+
+      <h3>Unit connection</h3>
+      <form className="row wrap" onSubmit={(e) => { e.preventDefault(); void connect(); }}>
+        <label className="inline">Unit
+          <input value={unitUrl} onChange={(e) => setUnitUrl(e.target.value)}
+            placeholder="http://192.168.155.1:7411" /></label>
+        <button type="submit">Connect</button>
+        <button type="button" onClick={useMock}>Use mock</button>
+        <span className={mode === 'connected' ? 'badge ok' : 'badge'}>
+          {mode === 'connected' ? 'Unit connected' : 'Mock mode'}</span>
+      </form>
+      <p className="muted" aria-live="polite">{status} · firmware {state.unit.firmware}
+        {' '}· mod {state.unit.modVersion}. No auth: the API is reachable only
+        over the USB network link; anyone with USB access to the unit can use it.</p>
+      <p className="muted">Page sync: companion <strong>{state.companionPage}</strong>,
+        unit <strong>{state.mpcPage}</strong>, sync applied: {String(state.pageSyncApplied)}.
+        {' '}{state.pageSyncReason}</p>
+
+      <h3>MCP — control the unit from an AI client</h3>
+      <p>
+        WingmanQOL includes an MCP server ({MCP_TOOLS.length} tools: state,
+        transport, tracks, notes, chop, tuner, sequences, song, mutes,
+        metronome, automation, page sync). It runs <strong>on your
+        computer</strong> and talks to the unit over the USB network link at{' '}
+        <code>{unitBase}</code>. Destructive tools need <code>confirm: true</code>;
+        stock-facing changes report <code>applied: false</code> until the
+        unit hooks are pinned on hardware.
+      </p>
+      <div className="row wrap">
+        <button type="button" onClick={() => void checkMcp()}>Check MCP connection status</button>
+        <span aria-live="polite">{mcpStatus}</span>
+      </div>
+      <h4>Install the MCP server on this computer</h4>
+      <ol className="settings-steps">
+        <li>Download the installer package from the unit:
+          {' '}<a href={installerUrl} download>wingman-mcp-pc.zip</a>
+          {' '}(also on the card under <code>WingmanQOL/mcp-pc/</code>;
+          in mock mode the link only works once a unit is connected).</li>
+        <li>Unzip it, keeping the folder layout, and read its README.</li>
+        <li>Run the guided installer yourself — it prints its plan and
+          asks you to type <code>INSTALL</code> before writing anything.
+          Nothing installs silently, and it never edits your MCP client
+          config for you.</li>
+        <li>Merge the client config below into your MCP client, restart
+          the client, and the <code>wingman-qol</code> tools should appear.
+          The installer also writes an example config with the real
+          installed path filled in.</li>
+      </ol>
+      <div className="row wrap">
+        <strong>Client config (copy-paste)</strong>
+        <button type="button" onClick={() => {
+          void navigator.clipboard?.writeText(clientConfig);
+          note('MCP client config copied.');
+        }}>Copy config</button>
+      </div>
+      <pre className="config-snippet">{clientConfig}</pre>
+      <p className="muted">
+        Card note: <code>READ-FIRST.md</code> on the card is the install
+        guide — it includes the MCP section and the same download steps.
+        If <code>wingman.local</code> does not resolve, keep using the USB
+        fallback address <code>192.168.155.1</code>.
+      </p>
+      <details>
+        <summary>{MCP_TOOLS.length} MCP tools</summary>
+        <ul className="tool-list">{MCP_TOOLS.map((t) => <li key={t}><code>{t}</code></li>)}</ul>
+      </details>
+    </section>
+  );
+}

@@ -15,7 +15,7 @@
 
 namespace wingman {
 
-inline const char* kModVersion = "0.2.0-phase2-vm";
+inline const char* kModVersion = "0.3.0-phase3-vm";
 inline const char* kTargetFirmware = "1.4.0.8";
 inline const char* kModFolderName = "WingmanQOL";
 inline const char* kSidecarExtension = ".wmqol";
@@ -326,6 +326,14 @@ struct NoteState {
   int64_t startTick = 0;
   int64_t lengthTicks = kTicksPerStep;
   int velocity = 100;      // 1-127
+  int64_t fadeInTicks = 0;   // F04 note fades, 0 = none
+  int64_t fadeOutTicks = 0;
+};
+struct AutomationPoint {
+  int id = 0;
+  std::string param;       // e.g. "volume", "pan", "filter"
+  int64_t tick = 0;
+  double value = 0;        // 0..1 (pan-style params use 0.5 = centre)
 };
 struct SampleState {
   std::string path;        // empty = no sample assigned
@@ -351,7 +359,81 @@ struct TrackState {
   std::string color;       // hex, e.g. "#e74c3c"
   std::string sample;      // track-level sample path, may be empty
   std::vector<NoteState> notes;
+  std::vector<AutomationPoint> automation;  // F23
 };
+
+// ------------------------------------------------------------ Phase 3
+// F04 Track View selection/loop/fades, F05 rec quantize/humanize/
+// spread, F17 sequences/song, F18 per-sequence mutes, F19 global
+// metronome + count-in, F23 erasing automation, plus shared
+// companion/MPC page state for the sidebar redesign. Model only:
+// every stock-facing change stays applied:false with an unpinned
+// reason until hardware evidence pins the matching hook.
+struct SequenceState {
+  int id = 0;
+  std::string name;
+  int bars = 4;
+  std::map<int, bool> mutes;  // track id -> muted (F18 recall)
+};
+struct SongStep {
+  int id = 0;
+  int sequence = 1;
+  int repeats = 1;
+};
+struct TrackSelectionState {
+  int track = 1;
+  int64_t startTick = 0;
+  int64_t endTick = kStepsPerBar * kTicksPerStep;  // one bar
+  bool loopEnabled = false;
+  int64_t loopStartTick = 0;
+  int64_t loopEndTick = kStepsPerBar * kTicksPerStep;
+  int64_t fadeInTicks = 0;
+  int64_t fadeOutTicks = 0;
+};
+struct QuantizeSettings {
+  bool recQuantizeEnabled = false;
+  int64_t gridTicks = kTicksPerStep;  // 24 = 16th, 48 = 8th, 96 = quarter
+  double strength = 1;                // 0..1 towards the grid
+  double swing = 0;                   // 0..0.75, delays off-beat grid slots
+  int64_t humanizeTicks = 6;          // max +/- timing offset
+  int humanizeVelocity = 8;           // max +/- velocity offset
+  uint64_t humanizeSeed = 1;          // deterministic: same seed, same result
+};
+
+// Sidebar pages shared by companion and unit (redesign item 1).
+std::vector<std::string> companionPages();
+bool isCompanionPage(const std::string& page);
+std::string companionPageLabel(const std::string& page);
+
+// Pure F05 math, host-testable. Quantize moves a tick towards the
+// nearest grid slot by strength; swing delays odd grid slots by
+// swing * gridTicks (applied to the target slot before strength).
+int64_t quantizeTick(int64_t tick, int64_t gridTicks, double strength,
+                     double swing = 0);
+// Deterministic humanize offsets in [-amount, +amount], seeded by
+// (seed, noteId, salt). Same inputs always give the same offset.
+int64_t humanizeTickOffset(uint64_t seed, int noteId, int64_t amountTicks);
+int humanizeVelocityOffset(uint64_t seed, int noteId, int amount);
+// Spread: tick for the index-th of count notes evenly redistributed
+// across [startTick, endTick). First note lands on startTick.
+int64_t spreadTick(int index, int count, int64_t startTick, int64_t endTick);
+
+// F19 metronome schedule model. Odd beats (1, 3) click kick, even
+// beats (2, 4) click snare. Count-in bars come first (countIn=true,
+// bar numbers negative counting up to -1), then playback bars.
+// The click is monitor-only by design: it must stay out of USB/line
+// recordings (see metronome state "excludeFromRecordings").
+struct ClickEvent {
+  int bar = 0;          // count-in: -countInBars..-1, playback: 0..
+  int beat = 1;         // 1..beatsPerBar
+  int64_t tick = 0;     // from schedule start (count-in included)
+  double timeSec = 0;   // from schedule start at the given BPM
+  std::string sound;    // "kick" on odd beats, "snare" on even
+  bool countIn = false;
+};
+std::vector<ClickEvent> buildMetronomeSchedule(double bpm, int bars,
+                                               int countInBars,
+                                               int beatsPerBar = 4);
 struct PadState {
   int id = 0;
   std::string name;
@@ -393,6 +475,11 @@ class StateModel {
   // unknown fields inside "phase2" are also preserved on re-write.
   Json phase2ToJson() const;
   bool loadPhase2Json(const Json& phase2, std::string* error = nullptr);
+  // .wmqol sidecar persistence of the Phase 3 model (sequences, song,
+  // mutes, selection/loop, quantize, metronome, page). Writing touches
+  // only doc["phase3"]; unknown fields inside it are preserved.
+  Json phase3ToJson() const;
+  bool loadPhase3Json(const Json& phase3, std::string* error = nullptr);
   void writeToSidecar(Sidecar& sidecar) const;
   bool readFromSidecar(const Sidecar& sidecar, std::string* error = nullptr);
 
@@ -408,6 +495,28 @@ class StateModel {
   bool metronomeOn_ = false;
   double metronomeVolume_ = 0.5;
   int countInBars_ = 1;
+  // F19: click whenever playback is triggered (pads/sequence/song).
+  bool metronomeGlobal_ = true;
+  bool metronomeOnPads_ = true;
+  bool metronomeOnSequence_ = true;
+  bool metronomeOnSong_ = true;
+  std::string metronomeRouting_ = "monitor-only";
+  bool metronomeExcludeFromRecordings_ = true;
+  std::string lastPlaybackTrigger_;  // "pad" / "sequence" / "song" / ""
+  bool songPlaying_ = false;
+  // Shared page state (redesign): companion sidebar selection and the
+  // last page reported for the unit screen. Sync to the unit screen
+  // stays applied:false until the page dispatch/input hooks are pinned.
+  std::string companionPage_ = "tracks";
+  std::string mpcPage_ = "tracks";
+  std::vector<SequenceState> sequences_;
+  std::vector<SongStep> song_;
+  int nextSequenceId_ = 5;
+  int nextSongStepId_ = 1;
+  int nextAutomationId_ = 1;
+  TrackSelectionState selectionRange_;
+  QuantizeSettings quantize_;
+  Json phase3Unknown_ = Json::makeObject();  // preserved unknown fields
   int nextTrackId_ = kDefaultTrackCount + 1;
   int nextNoteId_ = 1;
   std::vector<TrackState> tracks_;
@@ -422,6 +531,26 @@ class StateModel {
   bool trackHasSample(const TrackState& track) const;
   SaveProjectAssessment assessStockSaveUnlocked() const;
   Json phase2ToJsonUnlocked() const;
+  Json phase3ToJsonUnlocked() const;
+  Json pageToJsonUnlocked() const;
+  Json metronomeToJsonUnlocked() const;
+  Json sequencesToJsonUnlocked() const;
+  Json songToJsonUnlocked() const;
+  Json trackViewToJsonUnlocked() const;
+  Json quantizeToJsonUnlocked() const;
+  SequenceState* findSequence(int id);
+  const SequenceState* findSequence(int id) const;
+  // Copy live bars/mutes into the current sequence entry (F17/F18).
+  void syncCurrentSequenceUnlocked();
+  // Switch to a sequence entry: bars + mutes recall (F17/F18).
+  bool loadSequenceUnlocked(int id);
+  // Phase 3 + page commands, called from applyCommand under mutex_.
+  // Returns true when the command name was handled here.
+  bool applyPhase3Command(const Json& cmd, const std::string& name, bool& ok,
+                          bool& applied, bool& modelUpdated,
+                          std::string& reason, std::string& error,
+                          std::string& warning, Json& result,
+                          bool& hasResult);
 };
 
 // ---------------------------------------------------------------- service

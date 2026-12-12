@@ -1,6 +1,13 @@
-# WingmanQOL install — Phase 0/1 skeleton + Phase 2 (prepared, not installed)
+# WingmanQOL install — Phase 0/1 skeleton + Phase 2 + redesign/Phase 3 (prepared, not installed)
 
 Read this fully before the first card test.
+
+- **MCP quick line:** the companion **Settings** page explains MCP,
+  checks connection status, and links the installer zip served by
+  the unit (`/api/mcp-pc/wingman-mcp-pc.zip`, also on the card in
+  `WingmanQOL/mcp-pc/`) with a copy-paste client config. Guided
+  install only — nothing installs silently. Details in the
+  redesign/Phase 3 section near the end of this file.
 
 ## Plain warnings first
 
@@ -51,6 +58,9 @@ WingmanQOL/
   supervisor.conf           <- from mod/config/supervisor.conf.example
   firmware-pins.conf        <- 1.4.0.8 identity pinned (Step 4 done)
   mod-pins.conf             <- generated at packaging time
+  companion/               <- companion web app (served by unit)
+  mcp-pc/                  <- MCP installer zip + scripts
+                              (served at /api/mcp-pc/...)
   scripts/
     supervisor.sh
     supervisor-lib.sh
@@ -350,6 +360,88 @@ these are observed on the unit, not inferred from the VM:
 
 Anything short of that is "Phase 2 partially verified",
 with the failing items named — not a pass.
+
+## Companion redesign + Phase 3 — built on the VM, NOT installed
+
+Status, plainly:
+
+- Built/prepared on the VM only. Not installed on the unit or PC.
+- Nothing below runs anywhere until the explicit install go-ahead.
+- Scope:
+  1. Sidebar companion: Tracks, Step Edit, Sample, Chop, Mixer,
+     Browser, Tuner/Key, Metronome, Routing, Mirror, Settings.
+     Slim transport on top, contextual inspector on the right,
+     phone layout collapses to a page strip + stacked inspector.
+  2. Shared page state: `companionPage` / `mpcPage` in state,
+     `GET/POST /api/page`, pushed over the event stream.
+     Sidebar selection updates the model; making the unit screen
+     follow stays `applied: false` (page dispatch/input hooks
+     unpinned, no hardware evidence yet).
+  3. Knobs everywhere (arc + pointer, 45px standard / 35px
+     small): mouse wheel, Shift-fine, vertical drag,
+     double-click reset, keyboard arrows, bipolar pan/tune.
+     No sliders remain in the companion.
+  4. MCP discoverability on the Settings page (see MCP line at
+     the top of this file): status check, installer zip served
+     by the unit, copy-paste client config with the unit address.
+  5. Phase 3 features, model/service/companion/MCP:
+     - F04 Track View selection, loop, note fades.
+     - F05 rec quantize, humanize (deterministic seed), spread.
+     - F17 sequences and song chain.
+     - F18 mutes stored per sequence, recalled on switch.
+     - F19 global metronome whenever playback is triggered
+       (pads / sequence / song): kick on odd beats, snare on
+       even beats, count-in 1 or 2 bars. The click is
+       monitor-only and must stay out of USB/line recordings;
+       routing it into a recording is refused in the model.
+     - F23 automation points and erasing automation by range.
+     - 29 new MCP tools, 81 total; destructive ones need
+       `confirm: true`.
+     - `.wmqol` sidecar persists the Phase 3 model (unknown
+       fields preserved).
+- Every stock-facing Phase 3 / page-sync change reports
+  `applied: false` with a per-feature unpinned reason. Model
+  changes are not unit changes until proven on hardware.
+
+### Install steps (later, only after the go-ahead)
+
+1. Re-read the warnings at the top and the Phase 2 warnings.
+2. Confirm firmware is still **1.4.0.8**.
+3. Package the card (`tools/package-card.sh <output-folder>`),
+   keeping your existing `settings.conf`. The package now also
+   carries `WingmanQOL/companion/` and `WingmanQOL/mcp-pc/`
+   (installer zip + scripts).
+4. Copy `autorun.sh` + `WingmanQOL/` to the card as in Step 3.
+5. Boot with a **throwaway project**, answer **Yes**.
+6. Open `http://192.168.155.1:7411/`:
+   - Sidebar pages switch; inspector follows the page.
+   - Settings page: run the MCP status check, download
+     `wingman-mcp-pc.zip` from the unit, follow its README
+     (guided installer, type `INSTALL`, merge config yourself).
+   - MCP client should list 81 `wingman-qol` tools.
+7. Exercise Phase 3 in the throwaway project, recording the
+   envelope each time (`applied: false` = model only):
+   selection/loop/fades, quantize/humanize/spread, sequences/
+   song, mutes recall, metronome schedule + count-in,
+   automation erase, page selection.
+8. Power off normally; send logs + checklist results.
+
+### Hardware exit criteria
+
+1. Boot Yes: stock UI within seconds; companion loads.
+2. Sidebar page selection updates the model and the banner
+   honestly reports page sync `applied: false` until pinned;
+   any unit-screen following is observed, not assumed.
+3. Knobs: wheel, Shift-fine, drag, double-click reset and
+   keyboard all work; no slider is left anywhere.
+4. Settings MCP download serves the zip from the unit; the
+   guided installer works on the PC; client lists 81 tools.
+5. Each Phase 3 group exercised with envelopes recorded;
+   metronome click routing checked against recordings
+   (click must not appear in a USB/line recording) before
+   any click is claimed working on the unit.
+6. Destructive Phase 3 tools refused without `confirm: true`.
+7. Rollback unchanged: No at boot / card out = stock.
 
 ## Rollback
 

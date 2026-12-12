@@ -1,6 +1,7 @@
 # WingmanQOL companion protocol
 
-On-unit HTTP/WebSocket service, Phase 1 skeleton + Phase 2 model/DSP.
+On-unit HTTP/WebSocket service, Phase 1 skeleton + Phase 2 model/DSP
++ companion redesign page state + Phase 3 model.
 Shared by the mod service and the companion app.
 
 Phase 2 is a testable model + pure DSP only:
@@ -13,6 +14,12 @@ Phase 2 is a testable model + pure DSP only:
   No stock addresses are fabricated anywhere.
 - mDNS is a pure packet builder/parser only, **untested on unit**;
   no socket responder runs yet.
+- Phase 3 is a model only, same rule: F04 Track View
+  selection/loop/fades, F05 rec quantize/humanize/spread, F17
+  sequences/song, F18 per-sequence mutes, F19 global metronome
+  schedule, F23 automation erase, plus shared page state.
+  Stock-facing commands return `applied: false` with precise
+  per-feature unpinned reasons.
 
 ## Transport
 
@@ -63,7 +70,28 @@ and after every command.
                 "totalSteps": 64, "totalTicks": 1536,
                 "tracks": [{"trackId": 1, "name": "Track 1",
                             "color": "#e74c3c", "notes": ["..."]}]},
-  "metronome": {"on": false, "volume": 0.5, "countInBars": 1},
+  "metronome": {"on": false, "volume": 0.5, "countInBars": 1,
+                "global": true,
+                "sources": {"pads": true, "sequence": true, "song": true},
+                "oddBeatSound": "kick", "evenBeatSound": "snare",
+                "routing": "monitor-only",
+                "excludeFromRecordings": true},
+  "companionPage": "tracks", "mpcPage": "tracks",
+  "page": {"companionPage": "tracks", "mpcPage": "tracks",
+           "pages": [{"id": "tracks", "label": "Tracks"}, "..."],
+           "syncApplied": false, "syncReason": "..."},
+  "sequences": [{"id": 1, "name": "Sequence 1", "bars": 4,
+                 "current": true, "mutes": {"1": false}}],
+  "song": {"steps": [{"id": 1, "sequence": 1, "repeats": 2}],
+           "totalBars": 8, "playing": false},
+  "trackView": {"track": 1, "startTick": 0, "endTick": 384,
+                "loop": {"enabled": false, "startTick": 0,
+                         "endTick": 384},
+                "fadeInTicks": 0, "fadeOutTicks": 0,
+                "selectedNoteIds": []},
+  "quantize": {"recQuantizeEnabled": false, "gridTicks": 24,
+               "strength": 1, "swing": 0, "humanizeTicks": 6,
+               "humanizeVelocity": 8, "humanizeSeed": 1},
   "routing": {"direction": "unit-to-computer", "channels": 2,
               "buffer": 256, "preset": "default",
               "loopbackGuard": true},
@@ -86,8 +114,16 @@ and after every command.
 - `mod.features` reports each stock-facing feature as
   `{"enabled": bool, "reason": string}` — fail-closed status,
   so the companion can show why a control is inert.
-- `mod.phase2Applied` is `false` with `mod.phase2Reason` until
-  stock hooks are pinned. `mod.stockSave` carries the live
+- Notes also carry `fadeInTicks`/`fadeOutTicks` (F04, 0 = none);
+  tracks carry `automation[]` points `{id, param, tick, value}`
+  (F23).
+- `companionPage` / `mpcPage` are the shared sidebar page state.
+  Pages: `tracks`, `step-edit`, `sample`, `chop`, `mixer`,
+  `browser`, `tuner-key`, `metronome`, `routing`, `mirror`,
+  `settings`. `page.syncApplied` is `false` until the unit page
+  dispatch/input hooks are pinned.
+- `mod.phase2Applied` / `mod.phase3Applied` are `false` with
+  reasons until stock hooks are pinned. `mod.stockSave` carries the live
   multi-track save assessment; `mod.mdns` labels mDNS status.
 
 ## Commands
@@ -132,7 +168,7 @@ Response:
 | `stop` | — | no |
 | `trigger_pad` | `pad` 1–16 | no |
 | `set_bpm` | `bpm` 20–300 | no |
-| `select_sequence` | `sequence` 1–128 | no |
+| `select_sequence` | `sequence` id (must exist; bars+mutes recall) | no |
 | `select_track` | `track` id | no |
 | `select_pad` | `pad` 1–16 | no |
 | `set_parameter` | `name`, `value` | no |
@@ -143,7 +179,7 @@ Response:
 | `set_mute` | `track`, `mute` | no |
 | `set_solo` | `track`, `solo` | no |
 | `set_knob_fx` | `fx` object, or `name` + `value` | no |
-| `set_metronome` | `on`, `volume`, `countInBars` 0–2 | no |
+| `set_metronome` | `on`, `volume`, `countInBars` 0–2, `global`, `sources{pads,sequence,song}` (routing monitor-only only) | no |
 | `set_routing` | `routing` object, loopback guard enforced | no |
 
 ### F02 track ops
@@ -222,6 +258,122 @@ are refused with `ok: false` and nothing changes.
 - `samples` is a mono float array (max 2,000,000 entries);
   `sampleRate` defaults to 44100, range 1000–384000.
 
+### Page sync (sidebar redesign)
+
+| Command | Fields | Confirm |
+| --- | --- | --- |
+| `get_page` | — | no |
+| `set_companion_page` | `page` (sidebar page id) | no |
+| `set_mpc_page` | `page` (unit page report; companion follows) | no |
+| `set_page` | `page`, `origin` `companion`/`mpc` | no |
+
+- Also `GET /api/page` and `POST /api/page`
+  `{"page": "...", "origin": "companion"|"mpc"}`.
+- Companion selection updates the shared model only:
+  `applied: false`, reason names the unpinned MPC screen
+  dispatch hook. A unit page report updates `mpcPage` and the
+  companion follows in the model; the input hook is likewise
+  unpinned. Page changes are pushed on `/api/events` as state.
+
+### F04 Track View selection / loop / fades
+
+| Command | Fields | Confirm |
+| --- | --- | --- |
+| `get_track_view` | — | no |
+| `set_track_selection` | `track?`, `startTick`/`startStep`, `endTick`/`endStep` | no |
+| `set_selection_loop` | `enabled?`, `startTick?`, `endTick?`, `useSelection?` | no |
+| `apply_selection_fades` | `track?`, range?, `fadeInTicks`, `fadeOutTicks` | yes |
+
+### F05 rec quantize / humanize / spread
+
+| Command | Fields | Confirm |
+| --- | --- | --- |
+| `set_rec_quantize` | `enabled`, `gridTicks` or `grid` (`1/4`..`1/32`), `strength` 0–1, `swing` 0–0.75, `humanizeTicks`, `humanizeVelocity`, `seed` | no |
+| `quantize_notes` | `track`, range?, grid/strength/swing overrides | yes |
+| `humanize_notes` | `track`, range?, `humanizeTicks`, `humanizeVelocity`, `seed` | yes |
+| `spread_notes` | `track`, `startTick`, `endTick` | yes |
+
+- Quantize moves a tick towards the nearest grid slot by
+  `strength`; swing delays odd grid slots by `swing * gridTicks`.
+  Rec quantize applies the same math to `add_note` while enabled.
+- Humanize offsets are deterministic in `(seed, noteId)`:
+  same seed, same result, on every platform. Timing and
+  velocity offsets are bounded by the configured amounts.
+- Spread redistributes notes in range evenly across the range,
+  keeping order; the first note lands on `startTick`.
+- Results report `notesConsidered`, `notesChanged`, `seed`,
+  and per-note `moves[]` (`noteId`, `fromTick`, `toTick`).
+
+### F17 sequences / song, F18 mutes
+
+| Command | Fields | Confirm |
+| --- | --- | --- |
+| `get_sequences` | — (sequences + song + current) | no |
+| `create_sequence` | `name?`, `bars?`, `select?` | no |
+| `rename_sequence` | `sequence`, `name` | no |
+| `duplicate_sequence` | `sequence`, `name?` | no |
+| `delete_sequence` | `sequence` (song steps removed too) | yes |
+| `set_song_chain` | `steps[]` of `{sequence, repeats}` | no |
+| `add_song_step` | `sequence`, `repeats?`, `index?` | no |
+| `remove_song_step` | `songStepId` | no |
+| `move_song_step` | `songStepId`, `toIndex` | no |
+| `clear_song` | — | yes |
+| `play_song` | — (F19 schedule in result when click on) | no |
+| `get_mutes` | — | no |
+| `set_mutes` | `mutes` object track id → bool | no |
+| `clear_mutes` | — | no |
+
+- Mutes (and bars) are stored per sequence: `set_mute`,
+  `set_mutes` and `set_sequence_bars` update the current
+  sequence entry; `select_sequence` recalls the target's.
+
+### F19 global metronome + count-in
+
+| Command | Fields | Confirm |
+| --- | --- | --- |
+| `set_metronome` | see transport table | no |
+| `get_metronome_schedule` | `bars?`, `countInBars?` 0–2, `bpm?`, `trigger?` | no |
+
+- Schedule model: count-in bars first (`countIn: true`, bar
+  numbers negative), then playback bars. Kick on odd beats
+  (1, 3), snare on even beats (2, 4). Events carry
+  `{bar, beat, tick, timeSec, sound, countIn}`.
+- Whenever playback is triggered — `play` (sequence),
+  `trigger_pad` (pads), `play_song` (song) — the result carries
+  `metronomeSchedule` when the click is on, global, and that
+  source is enabled.
+- The click is **monitor-only** and must stay out of USB/line
+  recordings (`excludeFromRecordings: true`). Asking for any
+  other routing, or to include the click in recordings, is
+  refused. Audible click on the unit is unpinned: schedule is
+  model data, `applied: false`.
+
+### F23 erasing automation
+
+| Command | Fields | Confirm |
+| --- | --- | --- |
+| `get_automation` | `track`, `param?` | no |
+| `add_automation_point` | `track`, `param`, `tick`/`step`, `value` 0–1 | no |
+| `erase_automation` | `track`, `param?`, `startTick`, `endTick` | yes |
+| `clear_automation` | `track`, `param?` | yes |
+
+- Erase range is `[startTick, endTick)`; results report
+  `pointsErased` / `pointsRemaining` and the remaining points.
+
+### MCP status + installer download
+
+- `GET /api/mcp/status` — what the unit can honestly report:
+  `serviceReachable`, `unitAddress`, companion event client
+  count, installer paths. `mcpClientConnected` is `null` with
+  `mcpClientStatus: "unknown from unit: ..."` — the MCP server
+  runs on the computer, so its clients are not visible here.
+- `GET /api/mcp-pc/wingman-mcp-pc.zip` — MCP-on-PC installer
+  package served by the unit (packaged under
+  `WingmanQOL/mcp-pc/` on the card), `Content-Disposition:
+  attachment`. `install-mcp-pc.ps1`, `uninstall-mcp-pc.ps1`
+  and `README.md` are served beside it. Basename whitelist
+  only; anything else is `404`.
+
 ### Project save/load + multi-track warning
 
 | Command | Fields | Confirm |
@@ -254,15 +406,19 @@ throttled client-side; `stop` is always allowed.
 
 ## Sidecar (`.wmqol`)
 
-The Phase 2 model persists in the project sidecar under the
-`phase2` key: `{phase2Version, bpm, sequence, sequenceBars,
-selection, tracks[], pads[]}` with the same shapes as state.
+The Phase 2 model persists under the `phase2` key
+(`{phase2Version, bpm, sequence, sequenceBars, selection,
+tracks[], pads[]}`, tracks including note fades + automation),
+and the Phase 3 model under `phase3`
+(`{phase3Version, companionPage, mpcPage, sequences[], song,
+trackView, quantize, metronome, next*Id}`).
 
-- Writing touches only `phase2`; unknown sidecar fields are
-  preserved verbatim, and unknown fields inside `phase2` are
-  preserved across a load/rewrite cycle.
+- Writing touches only `phase2`/`phase3`; unknown sidecar
+  fields are preserved verbatim, and unknown fields inside
+  each phase object are preserved across a load/rewrite cycle.
 - Loading validates everything before changing the model;
-  an invalid `phase2` is refused and the model is unchanged.
+  an invalid phase object is refused and the model is unchanged.
+  A sidecar with only `phase2` (older) still loads.
 
 ## Files
 

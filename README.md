@@ -14,7 +14,7 @@ Stock workflow stays in charge; WingmanQOL rides alongside it.
   if it does not resolve.
 - MCP server in the companion, high priority from Phase 1
 
-## Status: Phase 0 + 1 skeleton, Phase 2 prepared on VM
+## Status: Phase 0 + 1 skeleton, Phase 2 + redesign/Phase 3 prepared on VM
 
 1. Phase 0 foundations and safety: supervisor, settings, sidecar,
    safety net, fail-closed mod library skeleton.
@@ -35,9 +35,32 @@ Stock workflow stays in charge; WingmanQOL rides alongside it.
    - Install steps and hardware exit criteria:
      [docs/INSTALL.md](docs/INSTALL.md), Phase 2 section.
      Nothing Phase 2 runs anywhere until the go-ahead.
-4. Stock-facing features stay off until pinned on real hardware.
+4. Companion redesign + Phase 3 are built/prepared on the VM only
+   and **not installed** on the unit or the PC:
+   - Sidebar pages (Tracks, Step Edit, Sample, Chop, Mixer,
+     Browser, Tuner/Key, Metronome, Routing, Mirror, Settings),
+     slim transport, contextual right inspector, phone collapse.
+   - Shared page state (`companionPage` / `mpcPage`); sidebar
+     selection updates the model, unit-screen sync stays
+     `applied: false` until the page hooks are pinned.
+   - Own knob component (arc + pointer, 45px / 35px small):
+     wheel, Shift-fine, vertical drag, double-click reset,
+     keyboard arrows, bipolar pan/tune. No sliders remain.
+   - Settings page MCP section: explanation, connection-status
+     check, installer zip download served by the unit
+     (`/api/mcp-pc/wingman-mcp-pc.zip`), copy-paste client config.
+   - Phase 3 model/service/companion/MCP (81 tools total):
+     F04 Track View selection/loop/fades, F05 rec
+     quantize/humanize (deterministic seed)/spread, F17
+     sequences/song, F18 per-sequence mutes, F19 global
+     metronome (kick odd / snare even, count-in 1/2 bars,
+     monitor-only click kept out of recordings), F23 erasing
+     automation. Sidecar persistence included.
+   - Stock-facing changes stay `applied: false` with unpinned
+     reasons until hardware evidence pins the hooks.
+5. Stock-facing features stay off until pinned on real hardware.
    Unknown firmware build = mod off, stock runs. By design.
-5. Nothing is flashed. Card out = stock. "No" at boot = stock.
+6. Nothing is flashed. Card out = stock. "No" at boot = stock.
 
 ## Layout
 

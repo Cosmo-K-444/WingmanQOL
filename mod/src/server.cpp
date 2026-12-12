@@ -19,14 +19,18 @@ namespace {
 
 std::string httpResponse(int status, const std::string& contentType,
                          const std::string& body,
-                         const std::string& extraHeaders = "") {
+                         const std::string& extraHeaders = "",
+                         long contentLengthOverride = -1) {
   const char* text = status == 200 ? "OK" : status == 400 ? "Bad Request"
                      : status == 403 ? "Forbidden"
                      : status == 404 ? "Not Found" : status == 405 ? "Method Not Allowed"
                                      : "Error";
   return "HTTP/1.1 " + std::to_string(status) + " " + text +
          "\r\nContent-Type: " + contentType +
-         "\r\nContent-Length: " + std::to_string(body.size()) +
+         "\r\nContent-Length: " +
+         std::to_string(contentLengthOverride >= 0
+                            ? static_cast<size_t>(contentLengthOverride)
+                            : body.size()) +
          "\r\nCache-Control: no-store\r\nConnection: close\r\n" + extraHeaders +
          "\r\n" + body;
 }
@@ -80,7 +84,6 @@ std::string Service::route(const std::string& method, const std::string& path,
                            const std::map<std::string, std::string>& headers,
                            const std::string& body, bool* upgrade, std::string* wsKey) {
   if (upgrade) *upgrade = false;
-  (void)headers;
   // Companion static page: page/assets only, no data.
   if ((method == "GET" || method == "HEAD") && path.rfind("/api/", 0) != 0) {
     std::string rel = (path == "/" || path.empty()) ? "index.html" : path.substr(1);
@@ -100,6 +103,101 @@ std::string Service::route(const std::string& method, const std::string& path,
   if (path == "/api/state" && method == "GET") {
     state_.setConnected(true);
     return jsonResponse(200, state_.toJson());
+  }
+  if (path == "/api/page" && method == "GET") {
+    Json state = state_.toJson();
+    Json out = Json::makeObject();
+    out.set("ok", Json::makeBool(true));
+    out.set("companionPage", *state.find("companionPage"));
+    out.set("mpcPage", *state.find("mpcPage"));
+    out.set("page", *state.find("page"));
+    return jsonResponse(200, out);
+  }
+  if (path == "/api/page" && method == "POST") {
+    Json cmd;
+    std::string err;
+    if (!jsonParse(body, cmd, &err) || !cmd.isObject())
+      return jsonResponse(400, errorJson("bad page JSON: " + err));
+    // Origin decides direction: companion sidebar selection, or a
+    // page change reported from the unit (companion follows). Both
+    // update the shared model; unit-screen sync stays applied:false
+    // until the dispatch/input hooks are pinned on hardware.
+    std::string origin = cmd.getString("origin", "companion");
+    Json command = Json::makeObject();
+    command.set("command", Json::makeString(
+        origin == "mpc" || origin == "unit" ? "set_mpc_page"
+                                            : "set_companion_page"));
+    command.set("page", Json::makeString(cmd.getString("page", "")));
+    command.set("origin", Json::makeString(origin));
+    Json resp = state_.applyCommand(command, logger_);
+    broadcastState();  // page change pushed to event subscribers
+    return jsonResponse(resp.getBool("ok", false) ? 200 : 400, resp);
+  }
+  if (path == "/api/mcp/status" && method == "GET") {
+    // What the unit can honestly report: this service is reachable.
+    // The MCP server runs on the computer, so whether an MCP client
+    // is connected there is not determinable from the unit.
+    std::string host = "192.168.155.1:7411";
+    auto hostIt = headers.find("host");
+    if (hostIt != headers.end() && !hostIt->second.empty())
+      host = hostIt->second;
+    Json out = Json::makeObject();
+    out.set("ok", Json::makeBool(true));
+    out.set("serviceReachable", Json::makeBool(true));
+    out.set("unitAddress", Json::makeString("http://" + host));
+    out.set("mcpClientConnected", Json::null());
+    out.set("mcpClientStatus", Json::makeString(
+        "unknown from unit: the MCP server runs on the computer; "
+        "check the client there (Settings page probes the local "
+        "MCP HTTP endpoint when available)"));
+    {
+      std::lock_guard<std::mutex> lock(clientsMutex_);
+      out.set("companionEventClients",
+              Json::makeNumber(static_cast<double>(wsClients_.size())));
+    }
+    out.set("installerDownload",
+            Json::makeString("/api/mcp-pc/wingman-mcp-pc.zip"));
+    Json files = Json::makeArray();
+    for (const char* f : {"wingman-mcp-pc.zip", "install-mcp-pc.ps1",
+                          "uninstall-mcp-pc.ps1", "README.md"})
+      files.arr.push_back(Json::makeString(
+          std::string("/api/mcp-pc/") + f));
+    out.set("installerFiles", files);
+    out.set("note", Json::makeString(
+        "Download the zip, unzip it, and run the guided installer "
+        "yourself; nothing installs silently."));
+    return jsonResponse(200, out);
+  }
+  if (path.rfind("/api/mcp-pc/", 0) == 0 &&
+      (method == "GET" || method == "HEAD")) {
+    // MCP-on-PC installer package served by the unit (packaged under
+    // WingmanQOL/mcp-pc/ on the card). Basename whitelist only.
+    std::string file = path.substr(std::string("/api/mcp-pc/").size());
+    static const char* kAllowed[] = {"wingman-mcp-pc.zip",
+                                     "install-mcp-pc.ps1",
+                                     "uninstall-mcp-pc.ps1", "README.md"};
+    bool allowed = false;
+    for (const char* f : kAllowed)
+      if (file == f) allowed = true;
+    if (!allowed)
+      return jsonResponse(404, errorJson("installer file not found"));
+    auto abs = guard_.resolveRead("WingmanQOL/mcp-pc/" + file);
+    std::string data;
+    if (!abs || !readFile(*abs, data))
+      return jsonResponse(
+          404, errorJson("installer package not on this card; "
+                         "repackage the card to include it"));
+    std::string type = "application/octet-stream";
+    if (file.size() > 4 && file.substr(file.size() - 4) == ".zip")
+      type = "application/zip";
+    else if (file.size() > 3 && file.substr(file.size() - 3) == ".md")
+      type = "text/markdown";
+    else if (file.size() > 4 && file.substr(file.size() - 4) == ".ps1")
+      type = "text/plain";
+    return httpResponse(200, type, method == "HEAD" ? "" : data,
+                        "Content-Disposition: attachment; filename=\"" +
+                            file + "\"\r\n",
+                        static_cast<long>(data.size()));
   }
   if (path == "/api/command" && method == "POST") {
     Json cmd;

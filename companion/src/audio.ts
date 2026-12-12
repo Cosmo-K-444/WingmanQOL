@@ -40,3 +40,21 @@ export function auditionSlicePlaceholder(index: number, start: number, end: numb
   o.connect(g).connect(a.destination);
   o.start(); o.stop(a.currentTime + dur + 0.05);
 }
+
+/** F19 schedule preview in the browser (mock mode): count-in bars
+ * first, then playback bars; kick on odd beats, snare on even.
+ * Returns a cancel function. This is browser audio only — on the
+ * unit the click is monitor-only and stays out of recordings. */
+export function previewMetronomeSchedule(
+  bpm: number, bars: number, countInBars: number, volume: number,
+): () => void {
+  const timers: number[] = [];
+  const secPerBeat = 60 / Math.max(20, Math.min(300, bpm));
+  const totalBeats = (countInBars + bars) * 4;
+  for (let beat = 0; beat < totalBeats; beat++) {
+    const beatInBar = beat % 4;
+    timers.push(window.setTimeout(
+      () => metronomeClick(beatInBar, volume), beat * secPerBeat * 1000));
+  }
+  return () => timers.forEach((t) => window.clearTimeout(t));
+}

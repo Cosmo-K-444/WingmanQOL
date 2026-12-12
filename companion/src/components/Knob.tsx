@@ -1,0 +1,151 @@
+import { useRef } from 'react';
+
+/**
+ * WingmanQOL knob — design A (arc + pointer), own component.
+ *
+ * Sizes: 45px standard, 35px small (mixer strips).
+ * Behaviour:
+ * - mouse wheel: one step per notch; Shift = fine (step / 10)
+ * - vertical drag: full range over ~160px; Shift = fine (x0.1)
+ * - double-click: reset to defaultValue (or centre/min)
+ * - keyboard when focused: arrows step, Shift+arrows fine,
+ *   PageUp/PageDown coarse, Home/End min/max
+ * - bipolar (pan/tune): arc grows from centre, centre tick shown
+ * Value readout is rendered under the knob; label above.
+ */
+export interface KnobProps {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  defaultValue?: number;
+  size?: 'standard' | 'small';
+  bipolar?: boolean;
+  format?: (v: number) => string;
+  onChange: (v: number) => void;
+  ariaLabel?: string;
+}
+
+const clamp = (v: number, lo: number, hi: number) =>
+  Math.max(lo, Math.min(hi, v));
+
+// Arc geometry: 270-degree sweep starting at 135 degrees (7:30 position).
+const START = 135;
+const SWEEP = 270;
+function polar(cx: number, cy: number, r: number, deg: number) {
+  const rad = ((deg - 90) * Math.PI) / 180;
+  return [cx + r * Math.cos(rad), cy + r * Math.sin(rad)] as const;
+}
+function arcPath(cx: number, cy: number, r: number, fromDeg: number, toDeg: number) {
+  if (Math.abs(toDeg - fromDeg) < 0.01) return '';
+  const [x1, y1] = polar(cx, cy, r, fromDeg);
+  const [x2, y2] = polar(cx, cy, r, toDeg);
+  const large = Math.abs(toDeg - fromDeg) > 180 ? 1 : 0;
+  const sweepFlag = toDeg > fromDeg ? 1 : 0;
+  return `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${r} ${r} 0 ${large} ${sweepFlag} ${x2.toFixed(2)} ${y2.toFixed(2)}`;
+}
+
+export default function Knob({
+  label, value, min, max, step, defaultValue, size = 'standard',
+  bipolar = false, format, onChange, ariaLabel,
+}: KnobProps) {
+  const px = size === 'small' ? 35 : 45;
+  const range = max - min;
+  const fineStep = step ?? range / 100;
+  const reset = defaultValue ?? (bipolar ? (min + max) / 2 : min);
+  const frac = range > 0 ? clamp((value - min) / range, 0, 1) : 0;
+  const angle = START + frac * SWEEP;
+  const centreAngle = START + SWEEP / 2;
+  const drag = useRef<{ y: number; value: number } | null>(null);
+
+  const emit = (v: number) => {
+    const snapped = step
+      ? Math.round((v - min) / step) * step + min
+      : v;
+    const next = clamp(Math.round(snapped * 1e6) / 1e6, min, max);
+    if (next !== value) onChange(next);
+  };
+
+  const c = px / 2;
+  const rArc = c - 3;
+  const rBody = c - 7;
+  const [pxx, pyy] = polar(c, c, rBody - 2, angle);
+  const [ix, iy] = polar(c, c, rBody * 0.45, angle);
+  const [ctx1, cty1] = polar(c, c, rArc + 1.5, centreAngle);
+  const [ctx2, cty2] = polar(c, c, rArc - 3.5, centreAngle);
+  const readout = format ? format(value) : String(Math.round(value * 100) / 100);
+
+  return (
+    <div className={`knob-wrap knob-${size}`}>
+      <span className="knob-label">{label}</span>
+      <div
+        className="knob"
+        role="slider"
+        tabIndex={0}
+        aria-label={ariaLabel ?? label}
+        aria-valuemin={min}
+        aria-valuemax={max}
+        aria-valuenow={Math.round(value * 1000) / 1000}
+        aria-valuetext={readout}
+        title={`${label}: ${readout} — wheel or drag, Shift for fine, double-click to reset`}
+        style={{ width: px, height: px }}
+        onWheel={(e) => {
+          e.preventDefault();
+          const dir = e.deltaY < 0 ? 1 : -1;
+          // One wheel notch = ~1/50 of the range (at least one step);
+          // Shift is fine control at a tenth of that.
+          const wheelStep = Math.max(fineStep, range / 50);
+          emit(value + dir * wheelStep * (e.shiftKey ? 0.1 : 1));
+        }}
+        onPointerDown={(e) => {
+          (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+          drag.current = { y: e.clientY, value };
+        }}
+        onPointerMove={(e) => {
+          if (!drag.current) return;
+          const dy = drag.current.y - e.clientY;
+          const scale = (range / 160) * (e.shiftKey ? 0.1 : 1);
+          emit(drag.current.value + dy * scale);
+        }}
+        onPointerUp={() => { drag.current = null; }}
+        onPointerCancel={() => { drag.current = null; }}
+        onDoubleClick={() => emit(reset)}
+        onKeyDown={(e) => {
+          const fine = e.shiftKey ? 0.1 : 1;
+          switch (e.key) {
+            case 'ArrowUp': case 'ArrowRight':
+              e.preventDefault(); emit(value + fineStep * fine); break;
+            case 'ArrowDown': case 'ArrowLeft':
+              e.preventDefault(); emit(value - fineStep * fine); break;
+            case 'PageUp':
+              e.preventDefault(); emit(value + fineStep * 10); break;
+            case 'PageDown':
+              e.preventDefault(); emit(value - fineStep * 10); break;
+            case 'Home': e.preventDefault(); emit(min); break;
+            case 'End': e.preventDefault(); emit(max); break;
+            default: break;
+          }
+        }}
+      >
+        <svg width={px} height={px} viewBox={`0 0 ${px} ${px}`} aria-hidden>
+          <path d={arcPath(c, c, rArc, START, START + SWEEP)}
+            fill="none" stroke="#313949" strokeWidth={3} strokeLinecap="round" />
+          <path
+            d={bipolar
+              ? arcPath(c, c, rArc, Math.min(centreAngle, angle), Math.max(centreAngle, angle))
+              : arcPath(c, c, rArc, START, angle)}
+            fill="none" stroke="#f5c542" strokeWidth={3} strokeLinecap="round" />
+          {bipolar && (
+            <line x1={ctx1} y1={cty1} x2={ctx2} y2={cty2}
+              stroke="#98a3b6" strokeWidth={1.5} />
+          )}
+          <circle cx={c} cy={c} r={rBody} fill="#222836" stroke="#313949" />
+          <line x1={ix} y1={iy} x2={pxx} y2={pyy}
+            stroke="#e6ebf4" strokeWidth={2.5} strokeLinecap="round" />
+        </svg>
+      </div>
+      <span className="knob-value">{readout}</span>
+    </div>
+  );
+}

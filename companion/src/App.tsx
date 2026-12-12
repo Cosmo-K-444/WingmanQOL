@@ -1,12 +1,23 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { useStore } from './store';
-import { sequences } from './mock';
+import { PAGES, type PageId } from './types';
 import { metronomeClick } from './audio';
 import Timeline from './components/Timeline';
-import BottomTabs from './components/BottomTabs';
-import { BrowserPanel, InspectorPanel, PadsPanel } from './components/Panels';
-import { AppliedBanner, ChopPanel, SamplePanel, StepEditPanel, TrackViewPanel, TunerPanel } from './components/Phase2Panels';
+import Knob from './components/Knob';
+import { BrowserPanel, InspectorPanel, MixerPanel, PadsPanel } from './components/Panels';
+import {
+  AppliedBanner, ChopPanel, SamplePanel, StepEditPanel,
+  TrackViewPanel, TunerPanel,
+} from './components/Phase2Panels';
+import {
+  AutomationPanel, MetronomePanel, QuantizePanel, SequencesSongPanel,
+  SettingsPanel, TrackViewPhase3Panel,
+} from './components/Phase3Panels';
+import { MirrorPanel, RoutingPanel } from './components/RoutingMirror';
 
+/** Slim transport bar: play/stop, BPM knob, sequence, metronome
+ * toggle, connection + page-sync status. Everything else lives on
+ * its sidebar page. */
 function Transport() {
   const s = useStore();
   const t = s.state.transport, m = s.state.metronome;
@@ -16,38 +27,87 @@ function Transport() {
       <button className="play" onClick={s.play} aria-label="Play">▶</button>
       <button onClick={s.stop} aria-label="Stop">■</button>
     </div>
-    <label className="inline">BPM
-      <input type="number" min={30} max={300} value={t.bpm} onChange={(e) => s.setBpm(Number(e.target.value))} />
-      <input type="range" min={60} max={180} value={Math.min(180, Math.max(60, t.bpm))} onChange={(e) => s.setBpm(Number(e.target.value))} aria-label="BPM slider" />
-    </label>
+    <Knob label="BPM" size="small" value={t.bpm} min={30} max={300} step={1}
+      defaultValue={92} format={(v) => String(Math.round(v))}
+      ariaLabel="BPM" onChange={(v) => s.setBpm(Math.round(v))} />
     <label className="inline">Sequence
       <select value={t.sequence} onChange={(e) => s.selectSequence(Number(e.target.value))}>
-        {sequences.map((q) => <option key={q.id} value={q.id}>{q.name} ({q.bars} bars)</option>)}
+        {s.state.sequences.map((q) => (
+          <option key={q.id} value={q.id}>{q.name} ({q.bars} bars)</option>))}
       </select></label>
-    <div className="row wrap metronome">
-      <button className={m.on ? 'toggle on' : 'toggle'} onClick={() => s.setMetronome({ on: !m.on })}>Metronome {m.on ? 'on' : 'off'}</button>
-      <label className="inline">Click vol <input type="range" min={0} max={1} step={0.01} value={m.volume} onChange={(e) => s.setMetronome({ volume: Number(e.target.value) })} /></label>
-      <label className="inline">Count-in
-        <select value={m.countInBars} onChange={(e) => s.setMetronome({ countInBars: Number(e.target.value) })}>
-          <option value={0}>Off</option><option value={1}>1 bar</option><option value={2}>2 bars</option>
-        </select></label>
-    </div>
-    <div className="row wrap status">
-      <span className={s.mode === 'connected' ? 'badge ok' : 'badge'}>{s.mode === 'connected' ? 'Unit connected' : 'Mock mode'}</span>
-      <span className="badge">Phase 2</span>
-      <span className="muted" aria-live="polite">{s.status}</span>
-    </div>
-    <form className="connect row wrap" onSubmit={(e) => { e.preventDefault(); void s.connect(); }}>
-      <label className="inline">Unit <input value={s.unitUrl} onChange={(e) => s.setUnitUrl(e.target.value)} placeholder="http://192.168.155.1:7411" /></label>
-      <button type="submit">Connect</button>
-      <button type="button" onClick={s.useMock}>Use mock</button>
-    </form>
-    <nav className="row panel-toggles" aria-label="Panel toggles">
-      <button className={s.showBrowser ? 'toggle on' : 'toggle'} onClick={() => s.togglePanel('showBrowser')}>Browser</button>
-      <button className={s.showInspector ? 'toggle on' : 'toggle'} onClick={() => s.togglePanel('showInspector')}>Mixer</button>
-      <button className={s.showBottom ? 'toggle on' : 'toggle'} onClick={() => s.togglePanel('showBottom')}>Bottom</button>
-    </nav>
+    <button className={m.on ? 'toggle on' : 'toggle'} aria-pressed={m.on}
+      onClick={() => s.setMetronome({ on: !m.on })}>
+      Metronome {m.on ? 'on' : 'off'}
+    </button>
+    <span className={s.mode === 'connected' ? 'badge ok' : 'badge'}>
+      {s.mode === 'connected' ? 'Unit connected' : 'Mock mode'}</span>
+    <span className="badge" title={s.state.pageSyncReason}>
+      Page sync applied: {String(s.state.pageSyncApplied)}
+    </span>
+    <span className="muted transport-status" aria-live="polite">{s.status}</span>
   </header>;
+}
+
+function Sidebar() {
+  const page = useStore((s) => s.state.companionPage);
+  const mpcPage = useStore((s) => s.state.mpcPage);
+  const setPage = useStore((s) => s.setPage);
+  return <nav className="sidebar" aria-label="Pages">
+    {PAGES.map((p) => (
+      <button key={p.id} type="button"
+        className={`sidebar-page${p.id === page ? ' active' : ''}`}
+        aria-current={p.id === page ? 'page' : undefined}
+        title={p.id === mpcPage && p.id !== page
+          ? `${p.label} (unit is on this page)`
+          : p.label}
+        onClick={() => setPage(p.id)}>
+        <span>{p.label}</span>
+        {p.id === mpcPage && <small className="mpc-dot" aria-label="unit page">●</small>}
+      </button>
+    ))}
+    <p className="muted sidebar-note">
+      ● = unit page. Selecting a page updates the shared model; the
+      unit screen follows once page sync is pinned (applied: false).
+    </p>
+  </nav>;
+}
+
+function PageBody({ page }: { page: PageId }) {
+  switch (page) {
+    case 'tracks':
+      return <>
+        <Timeline />
+        <TrackViewPanel />
+        <TrackViewPhase3Panel />
+        <SequencesSongPanel />
+        <PadsPanel />
+      </>;
+    case 'step-edit':
+      return <>
+        <StepEditPanel />
+        <TrackViewPhase3Panel />
+        <QuantizePanel />
+        <AutomationPanel />
+      </>;
+    case 'sample':
+      return <><SamplePanel /><PadsPanel /></>;
+    case 'chop':
+      return <ChopPanel />;
+    case 'mixer':
+      return <MixerPanel />;
+    case 'browser':
+      return <BrowserPanel />;
+    case 'tuner-key':
+      return <TunerPanel />;
+    case 'metronome':
+      return <MetronomePanel />;
+    case 'routing':
+      return <RoutingPanel />;
+    case 'mirror':
+      return <MirrorPanel />;
+    case 'settings':
+      return <SettingsPanel />;
+  }
 }
 
 function usePlayhead() {
@@ -67,7 +127,12 @@ function usePlayhead() {
       const next = (cur + dt * bpm / 60) % total;
       useStore.getState().setPlayhead(next);
       const beat = Math.floor(next);
-      if (mode === 'mock' && metronome.on && beat !== lastBeat.current) { lastBeat.current = beat; metronomeClick(beat % 4, metronome.volume); }
+      // F19 mock click: kick on odd beats (1, 3), snare on even (2, 4).
+      if (mode === 'mock' && metronome.on && metronome.global
+        && metronome.sources.sequence && beat !== lastBeat.current) {
+        lastBeat.current = beat;
+        metronomeClick(beat % 4, metronome.volume);
+      }
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
@@ -78,37 +143,21 @@ function usePlayhead() {
 export default function App() {
   usePlayhead();
   useEffect(() => { void useStore.getState().connect(); }, []);
-  const showBrowser = useStore((s) => s.showBrowser);
-  const showInspector = useStore((s) => s.showInspector);
-  const showBottom = useStore((s) => s.showBottom);
-  const [leftW, setLeftW] = useState(260);
-  const [rightW, setRightW] = useState(320);
-  const drag = (setter: (n: number) => void, invert = false) => (e: React.PointerEvent) => {
-    e.preventDefault(); const startX = e.clientX; const start = invert ? rightW : leftW;
-    const move = (ev: PointerEvent) => setter(Math.max(180, Math.min(520, start + (invert ? startX - ev.clientX : ev.clientX - startX))));
-    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
-    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
-  };
-  const cols = [showBrowser ? `${leftW}px 6px` : '', 'minmax(0,1fr)', showInspector ? `6px ${rightW}px` : ''].filter(Boolean).join(' ');
+  const page = useStore((s) => s.state.companionPage);
   return <div className="app">
     <Transport />
     <AppliedBanner />
-    <main className="workspace" style={{ gridTemplateColumns: cols }}>
-      {showBrowser && <><BrowserPanel /><div className="divider" role="separator" aria-label="Resize browser panel" onPointerDown={drag(setLeftW)} /></>}
-      <div className="centre">
-        <Timeline />
-        <TrackViewPanel />
-        <StepEditPanel />
-        <PadsPanel />
-        <div className="phase2-grid">
-          <SamplePanel />
-          <ChopPanel />
-          <TunerPanel />
-        </div>
-      </div>
-      {showInspector && <><div className="divider" role="separator" aria-label="Resize mixer panel" onPointerDown={drag(setRightW, true)} /><InspectorPanel /></>}
-    </main>
-    {showBottom && <BottomTabs />}
-    <footer className="muted">WingmanQOL Phase 2 companion · connects automatically over the USB network link · mock mode if no unit is reachable</footer>
+    <div className="shell">
+      <Sidebar />
+      <main className="page-area">
+        <PageBody page={page} />
+      </main>
+      <InspectorPanel />
+    </div>
+    <footer className="muted">
+      WingmanQOL Phase 3 companion · sidebar pages · connects automatically
+      over the USB network link · mock mode if no unit is reachable ·
+      stock-facing changes report applied: false until pinned on hardware
+    </footer>
   </div>;
 }

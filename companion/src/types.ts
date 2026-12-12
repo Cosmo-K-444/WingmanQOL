@@ -1,4 +1,5 @@
-// Phase 2 companion state shape.
+// Phase 2 + Phase 3 companion state shape, plus shared page state
+// for the sidebar redesign (companionPage / mpcPage).
 //
 // The unit service may still answer with the Phase 1 shape (one track, no
 // notes / sample trim / chop / tuner fields). `normalizeState` upgrades any
@@ -16,6 +17,19 @@ export interface Note {
   pitch: number;
   velocity: number; // 0-1
   lengthSteps: number;
+  /** Tick position (96/quarter, 24/step); step is derived from it. */
+  startTick: number;
+  lengthTicks: number;
+  /** F04 note fades in ticks, 0 = none. */
+  fadeInTicks: number;
+  fadeOutTicks: number;
+}
+
+export interface AutomationPoint {
+  id: string;
+  param: string;
+  tick: number;
+  value: number; // 0-1
 }
 
 export interface Track {
@@ -29,6 +43,49 @@ export interface Track {
   mute: boolean;
   solo: boolean;
   notes: Note[];
+  automation: AutomationPoint[];
+}
+
+export type PageId = 'tracks' | 'step-edit' | 'sample' | 'chop' | 'mixer'
+  | 'browser' | 'tuner-key' | 'metronome' | 'routing' | 'mirror' | 'settings';
+
+export const PAGES: { id: PageId; label: string }[] = [
+  { id: 'tracks', label: 'Tracks' },
+  { id: 'step-edit', label: 'Step Edit' },
+  { id: 'sample', label: 'Sample' },
+  { id: 'chop', label: 'Chop' },
+  { id: 'mixer', label: 'Mixer' },
+  { id: 'browser', label: 'Browser' },
+  { id: 'tuner-key', label: 'Tuner/Key' },
+  { id: 'metronome', label: 'Metronome' },
+  { id: 'routing', label: 'Routing' },
+  { id: 'mirror', label: 'Mirror' },
+  { id: 'settings', label: 'Settings' },
+];
+export const isPageId = (v: unknown): v is PageId =>
+  typeof v === 'string' && PAGES.some((p) => p.id === v);
+
+export interface SequenceInfo {
+  id: number; name: string; bars: number;
+  mutes: Record<number, boolean>;
+}
+export interface SongStep { id: number; sequence: number; repeats: number; }
+export interface TrackViewState {
+  track: number; startTick: number; endTick: number;
+  loopEnabled: boolean; loopStartTick: number; loopEndTick: number;
+  fadeInTicks: number; fadeOutTicks: number;
+}
+export interface QuantizeState {
+  recQuantizeEnabled: boolean; gridTicks: number; strength: number;
+  swing: number; humanizeTicks: number; humanizeVelocity: number;
+  humanizeSeed: number;
+}
+export interface MetronomeState {
+  on: boolean; volume: number; countInBars: number;
+  /** F19: click whenever playback is triggered. */
+  global: boolean;
+  sources: { pads: boolean; sequence: boolean; song: boolean };
+  routing: string; excludeFromRecordings: boolean;
 }
 
 export interface PadSample {
@@ -104,7 +161,16 @@ export interface UnitState {
   transport: { playing: boolean; bpm: number; sequence: number; bars: number };
   tracks: Track[]; // always 16 after normalisation
   pads: Pad[]; // always 16 after normalisation
-  metronome: { on: boolean; volume: number; countInBars: number };
+  metronome: MetronomeState;
+  companionPage: PageId;
+  mpcPage: PageId;
+  pageSyncApplied: boolean;
+  pageSyncReason: string;
+  sequences: SequenceInfo[];
+  song: SongStep[];
+  songPlaying: boolean;
+  trackView: TrackViewState;
+  quantize: QuantizeState;
   routing: { direction: string; buffer: number; preset: string; helperPresent: boolean };
   chop: ChopState;
   tuner: TunerState;
@@ -128,7 +194,10 @@ export interface CommandResult {
 
 export interface FileNode { name: string; path: string; kind: 'folder' | 'file'; children?: FileNode[]; size?: number; }
 
-export const MCP_TOOLS = ['get_state','get_project','get_tracks','get_pads','get_sequences','get_parameters','screenshot','play','stop','trigger_pad','set_bpm','select_sequence','select_track','select_pad','set_parameter','set_track_volume','set_pad_volume','set_mute','set_solo','set_knob_fx','set_metronome','list_files','upload_sample','download_file','load_project','save_project','assign_sample_to_pad','get_routing','set_routing_preset','set_direction','set_buffer','start_job','job_status','cancel_job'] as const;
+export const MCP_TOOLS = ['get_state','get_project','get_tracks','get_pads','get_sequences','get_parameters','screenshot','play','stop','trigger_pad','set_bpm','select_sequence','select_track','select_pad','set_parameter','set_track_volume','set_pad_volume','set_mute','set_solo','set_knob_fx','set_metronome','list_files','upload_sample','download_file','load_project','save_project','assign_sample_to_pad','get_routing','set_routing_preset','set_direction','set_buffer','start_job','job_status','cancel_job',
+  'rename_track','set_track_pan','duplicate_track','clear_track','get_notes','add_note','delete_note','clear_notes','get_chops','chop_sample','set_chop_point','get_tuner','set_tuner_reference','get_key','set_key','get_sample_trim','set_sample_trim','apply_sample_trim',
+  // Phase 3 + page sync
+  'get_page','set_companion_page','set_mpc_page','get_track_view','set_track_selection','set_selection_loop','apply_selection_fades','set_rec_quantize','quantize_notes','humanize_notes','spread_notes','create_sequence','rename_sequence','duplicate_sequence','delete_sequence','set_song_chain','add_song_step','remove_song_step','move_song_step','clear_song','play_song','get_mutes','set_mutes','clear_mutes','get_metronome_schedule','get_automation','add_automation_point','erase_automation','clear_automation'] as const;
 
 /** Default MIDI pitch per pad (GM-ish drum map, pads 1-16). */
 export const PAD_PITCH = [36, 38, 42, 46, 39, 37, 43, 48, 49, 51, 70, 63, 56, 60, 62, 64];
@@ -151,6 +220,28 @@ export function defaultTuner(): TunerState {
   return { note: '—', cents: 0, frequencyHz: 0, key: '—', scale: '—', confidence: 0, source: 'model' };
 }
 
+export function defaultSequences(): SequenceInfo[] {
+  return [1, 2, 3, 4].map((id) => ({
+    id, name: `Sequence ${id}`, bars: id === 2 ? 8 : 4, mutes: {},
+  }));
+}
+export function defaultSong(): SongStep[] {
+  return [{ id: 1, sequence: 1, repeats: 2 }, { id: 2, sequence: 2, repeats: 1 }];
+}
+export function defaultTrackView(): TrackViewState {
+  return { track: 1, startTick: 0, endTick: 384, loopEnabled: false,
+    loopStartTick: 0, loopEndTick: 384, fadeInTicks: 0, fadeOutTicks: 0 };
+}
+export function defaultQuantize(): QuantizeState {
+  return { recQuantizeEnabled: false, gridTicks: 24, strength: 1, swing: 0,
+    humanizeTicks: 6, humanizeVelocity: 8, humanizeSeed: 1 };
+}
+export function defaultMetronome(): MetronomeState {
+  return { on: false, volume: 0.5, countInBars: 1, global: true,
+    sources: { pads: true, sequence: true, song: true },
+    routing: 'monitor-only', excludeFromRecordings: true };
+}
+
 type Rec = Record<string, unknown>;
 const rec = (v: unknown): Rec => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Rec) : {});
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
@@ -163,14 +254,19 @@ function normNote(raw: unknown, trackId: number, i: number): Note {
   const n = rec(raw);
   const pad = clamp(Math.round(num(n.pad, 1)), 1, 16);
   const rawVelocity = num(n.velocity, 0.8);
+  const startTick = Math.max(0, Math.round(num(n.startTick, num(n.step, 0) * 24)));
+  const lengthTicks = Math.max(1, Math.round(num(n.lengthTicks, num(n.lengthSteps, 1) * 24)));
   return {
     id: typeof n.id === 'number' ? String(n.id) : str(n.id, `t${trackId}-n${i + 1}`),
     pad,
-    step: Math.max(0, Math.round(num(n.step, num(n.startTick, 0) / 24))),
+    step: Math.floor(startTick / 24),
     pitch: clamp(Math.round(num(n.pitch, PAD_PITCH[pad - 1])), 0, 127),
     // Service velocity is 1-127; the UI model uses 0-1.
     velocity: clamp(rawVelocity > 1 ? rawVelocity / 127 : rawVelocity, 0, 1),
-    lengthSteps: Math.max(1, Math.round(num(n.lengthSteps, num(n.lengthTicks, 24) / 24))),
+    lengthSteps: Math.max(1, Math.round(lengthTicks / 24)),
+    startTick, lengthTicks,
+    fadeInTicks: Math.max(0, Math.round(num(n.fadeInTicks, 0))),
+    fadeOutTicks: Math.max(0, Math.round(num(n.fadeOutTicks, 0))),
   };
 }
 
@@ -295,6 +391,17 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
       notes: Array.isArray(t.notes)
         ? arr(t.notes).map((n, j) => normNote(n, id, j))
         : structuredClone(fb?.notes ?? []),
+      automation: Array.isArray(t.automation)
+        ? arr(t.automation).map((rawPoint, j) => {
+            const a = rec(rawPoint);
+            return {
+              id: typeof a.id === 'number' ? String(a.id) : str(a.id, `auto-${id}-${j + 1}`),
+              param: str(a.param, 'volume'),
+              tick: Math.max(0, Math.round(num(a.tick, num(a.step, 0) * 24))),
+              value: clamp(num(a.value, 0), 0, 1),
+            };
+          })
+        : structuredClone(fb?.automation ?? []),
     };
   };
   // Keep the service's track order (duplicates insert after their source),
@@ -375,11 +482,93 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
     },
     tracks,
     pads,
-    metronome: {
-      on: bool(metronome.on, fallback?.metronome.on ?? false),
-      volume: clamp(num(metronome.volume, fallback?.metronome.volume ?? 0.5), 0, 1),
-      countInBars: clamp(Math.round(num(metronome.countInBars, fallback?.metronome.countInBars ?? 0)), 0, 2),
-    },
+    metronome: (() => {
+      const base = fallback?.metronome ?? defaultMetronome();
+      const sources = rec(metronome.sources);
+      return {
+        on: bool(metronome.on, base.on),
+        volume: clamp(num(metronome.volume, base.volume), 0, 1),
+        countInBars: clamp(Math.round(num(metronome.countInBars, base.countInBars)), 0, 2),
+        global: bool(metronome.global, bool(metronome.wheneverPlayback, base.global)),
+        sources: {
+          pads: bool(sources.pads, base.sources.pads),
+          sequence: bool(sources.sequence, base.sources.sequence),
+          song: bool(sources.song, base.sources.song),
+        },
+        routing: str(metronome.routing, base.routing),
+        excludeFromRecordings: bool(metronome.excludeFromRecordings, base.excludeFromRecordings),
+      };
+    })(),
+    companionPage: isPageId(s.companionPage) ? s.companionPage
+      : isPageId(rec(s.page).companionPage) ? (rec(s.page).companionPage as PageId)
+      : fallback?.companionPage ?? 'tracks',
+    mpcPage: isPageId(s.mpcPage) ? s.mpcPage
+      : isPageId(rec(s.page).mpcPage) ? (rec(s.page).mpcPage as PageId)
+      : fallback?.mpcPage ?? 'tracks',
+    pageSyncApplied: bool(rec(s.page).syncApplied, fallback?.pageSyncApplied ?? false),
+    pageSyncReason: str(rec(s.page).syncReason, fallback?.pageSyncReason
+      ?? 'Page sync model only: MPC screen dispatch hook unpinned; not applied to unit.'),
+    sequences: Array.isArray(s.sequences) && s.sequences.length > 0
+      ? arr(s.sequences).map((rawSeq, i) => {
+          const q = rec(rawSeq);
+          const mutes: Record<number, boolean> = {};
+          for (const [k, v] of Object.entries(rec(q.mutes))) {
+            const trackId = Number(k);
+            if (Number.isInteger(trackId) && typeof v === 'boolean') mutes[trackId] = v;
+          }
+          return {
+            id: Math.max(1, Math.round(num(q.id, i + 1))),
+            name: str(q.name, `Sequence ${i + 1}`),
+            bars: clamp(Math.round(num(q.bars, 4)), 1, 64),
+            mutes,
+          };
+        })
+      : structuredClone(fallback?.sequences ?? defaultSequences()),
+    song: (() => {
+      const rawSong = rec(s.song);
+      const steps = Array.isArray(rawSong.steps) ? rawSong.steps
+        : Array.isArray(s.song) ? s.song : null;
+      if (!steps) return structuredClone(fallback?.song ?? defaultSong());
+      return arr(steps).map((rawStep, i) => {
+        const st = rec(rawStep);
+        return {
+          id: Math.max(1, Math.round(num(st.id, i + 1))),
+          sequence: Math.max(1, Math.round(num(st.sequence, 1))),
+          repeats: clamp(Math.round(num(st.repeats, 1)), 1, 64),
+        };
+      });
+    })(),
+    songPlaying: bool(rec(s.song).playing, fallback?.songPlaying ?? false),
+    trackView: (() => {
+      const base = fallback?.trackView ?? defaultTrackView();
+      const v = rec(s.trackView);
+      const loop = rec(v.loop);
+      if (!s.trackView) return { ...base };
+      return {
+        track: Math.max(1, Math.round(num(v.track, base.track))),
+        startTick: Math.max(0, Math.round(num(v.startTick, base.startTick))),
+        endTick: Math.max(1, Math.round(num(v.endTick, base.endTick))),
+        loopEnabled: bool(loop.enabled, base.loopEnabled),
+        loopStartTick: Math.max(0, Math.round(num(loop.startTick, base.loopStartTick))),
+        loopEndTick: Math.max(1, Math.round(num(loop.endTick, base.loopEndTick))),
+        fadeInTicks: Math.max(0, Math.round(num(v.fadeInTicks, base.fadeInTicks))),
+        fadeOutTicks: Math.max(0, Math.round(num(v.fadeOutTicks, base.fadeOutTicks))),
+      };
+    })(),
+    quantize: (() => {
+      const base = fallback?.quantize ?? defaultQuantize();
+      const q = rec(s.quantize);
+      if (!s.quantize) return { ...base };
+      return {
+        recQuantizeEnabled: bool(q.recQuantizeEnabled, base.recQuantizeEnabled),
+        gridTicks: clamp(Math.round(num(q.gridTicks, base.gridTicks)), 1, 384),
+        strength: clamp(num(q.strength, base.strength), 0, 1),
+        swing: clamp(num(q.swing, base.swing), 0, 0.75),
+        humanizeTicks: clamp(Math.round(num(q.humanizeTicks, base.humanizeTicks)), 0, 96),
+        humanizeVelocity: clamp(Math.round(num(q.humanizeVelocity, base.humanizeVelocity)), 0, 63),
+        humanizeSeed: Math.max(0, Math.round(num(q.humanizeSeed, base.humanizeSeed))),
+      };
+    })(),
     routing: {
       direction: str(routing.direction, fallback?.routing.direction ?? 'mpc_to_pc'),
       buffer: Math.round(num(routing.buffer, fallback?.routing.buffer ?? 256)),

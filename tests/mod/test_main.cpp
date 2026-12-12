@@ -5,6 +5,9 @@
 // Phase 2: 16-track model/track ops/notes/sample settings/chop assign/
 // nudge, stock-save warning, .wmqol phase2 round-trip, synthetic-audio
 // DSP (click train, 440 Hz tuner, C major key), mDNS packet round-trip.
+// Phase 3: page sync, F04 selection/loop/fades, F05 quantize math +
+// deterministic humanize + spread, F17 sequences/song, F18 mutes,
+// F19 metronome schedule, F23 automation erase, phase3 sidecar.
 #include "wingman/wingman.hpp"
 #include <cmath>
 #include <cstdio>
@@ -776,6 +779,347 @@ int main() {
         "GET /api/events HTTP/1.1\r\n"
         "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n", &upgrade);
     CHECK(upgrade && ws.find("101") != std::string::npos, "websocket upgrade ok");
+  }
+
+
+  // ---- Phase 3: shared page state (sidebar redesign)
+  {
+    StateModel state;
+    Json s = state.toJson();
+    CHECK(s.getString("companionPage") == "tracks" &&
+              s.getString("mpcPage") == "tracks" &&
+              s.find("page")->find("pages")->arr.size() == 11 &&
+              !s.find("page")->getBool("syncApplied"),
+          "page state: 11 sidebar pages, sync applied:false");
+    Json resp = runCmd(state, "{\"command\":\"set_companion_page\","
+                              "\"page\":\"mixer\"}");
+    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
+              resp.getBool("modelUpdated") &&
+              resp.getString("reason").find("unpinned") != std::string::npos &&
+              state.toJson().getString("companionPage") == "mixer" &&
+              state.toJson().getString("mpcPage") == "tracks",
+          "companion page select updates model, MPC sync applied:false");
+    resp = runCmd(state, "{\"command\":\"set_mpc_page\",\"page\":\"chop\"}");
+    s = state.toJson();
+    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
+              s.getString("mpcPage") == "chop" &&
+              s.getString("companionPage") == "chop",
+          "unit page report: companion follows in shared model");
+    CHECK(!runCmd(state, "{\"command\":\"set_companion_page\","
+                         "\"page\":\"nope\"}").getBool("ok"),
+          "unknown page refused");
+    CHECK(companionPages().size() == 11 &&
+              companionPageLabel("tuner-key") == "Tuner/Key" &&
+              isCompanionPage("step-edit") && !isCompanionPage("pads"),
+          "page list/labels exact");
+  }
+
+  // ---- Phase 3 F05: quantize math (pure)
+  {
+    CHECK(quantizeTick(0, 24, 1) == 0, "quantize on-grid stays");
+    CHECK(quantizeTick(10, 24, 1) == 0, "quantize 10 -> 0 (nearest 16th)");
+    CHECK(quantizeTick(13, 24, 1) == 24, "quantize 13 -> 24");
+    CHECK(quantizeTick(12, 24, 1) == 24, "quantize half rounds up");
+    CHECK(quantizeTick(10, 24, 0) == 10, "strength 0 = no move");
+    CHECK(quantizeTick(10, 24, 0.5) == 5, "strength 0.5 = halfway");
+    CHECK(quantizeTick(30, 24, 1, 0.5) == 36,
+          "swing delays odd slot by swing*grid");
+    CHECK(quantizeTick(50, 24, 1, 0.5) == 48,
+          "swing leaves even slot alone");
+    CHECK(quantizeTick(100, 96, 1) == 96, "quarter grid");
+    CHECK(quantizeTick(7, 0, 1) == 7, "zero grid = identity");
+    // Deterministic humanize: same seed/id, same offset, bounded.
+    int64_t a = humanizeTickOffset(42, 7, 6);
+    CHECK(a == humanizeTickOffset(42, 7, 6) && a >= -6 && a <= 6,
+          "humanize deterministic + bounded");
+    CHECK(humanizeVelocityOffset(42, 7, 8) ==
+              humanizeVelocityOffset(42, 7, 8),
+          "humanize velocity deterministic");
+    bool varied = false;
+    for (int id = 1; id <= 32; ++id)
+      if (humanizeTickOffset(42, id, 6) != a) varied = true;
+    CHECK(varied, "humanize varies per note");
+    CHECK(humanizeTickOffset(42, 7, 0) == 0, "humanize amount 0 = 0");
+    CHECK(spreadTick(0, 4, 0, 384) == 0 && spreadTick(1, 4, 0, 384) == 96 &&
+              spreadTick(3, 4, 0, 384) == 288,
+          "spread evenly across range");
+    CHECK(spreadTick(0, 1, 96, 384) == 96, "spread single note at start");
+  }
+
+  // ---- Phase 3 F19: metronome schedule model (pure)
+  {
+    auto events = buildMetronomeSchedule(120, 1, 2);
+    CHECK(events.size() == 12, "2 count-in bars + 1 bar = 12 clicks");
+    CHECK(events[0].countIn && events[0].bar == -2 && events[0].beat == 1 &&
+              events[0].sound == "kick" && events[0].timeSec == 0,
+          "count-in starts kick on beat 1");
+    CHECK(events[1].sound == "snare" && events[2].sound == "kick" &&
+              events[3].sound == "snare",
+          "kick odd beats, snare even beats");
+    CHECK(!events[8].countIn && events[8].bar == 0 &&
+              approx(events[8].timeSec, 4.0, 1e-9),
+          "playback bar after 2 count-in bars at 120 BPM = 4s");
+    CHECK(buildMetronomeSchedule(120, 1, 1).size() == 8,
+          "1 count-in bar = 8 clicks");
+    CHECK(buildMetronomeSchedule(120, 1, 0).size() == 4,
+          "no count-in = 4 clicks");
+    CHECK(buildMetronomeSchedule(0, 1, 1).empty(), "bad bpm = no schedule");
+  }
+
+  // ---- Phase 3 commands: F04/F05/F17/F18/F19/F23 model
+  {
+    StateModel state;
+    runCmd(state, "{\"command\":\"add_note\",\"track\":1,\"pad\":1,\"step\":0}");
+    runCmd(state, "{\"command\":\"add_note\",\"track\":1,\"pad\":2,\"startTick\":30}");
+    runCmd(state, "{\"command\":\"add_note\",\"track\":1,\"pad\":3,\"step\":8}");
+    Json resp = runCmd(state, "{\"command\":\"set_track_selection\","
+                              "\"track\":1,\"startTick\":0,\"endTick\":384}");
+    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
+              resp.getString("reason").find("F04") != std::string::npos &&
+              resp.find("result")->getNumber("selectedNoteCount") == 3,
+          "F04 selection model-only, 3 notes selected");
+    resp = runCmd(state, "{\"command\":\"set_selection_loop\","
+                          "\"enabled\":true,\"useSelection\":true}");
+    CHECK(resp.getBool("ok") &&
+              resp.find("result")->find("loop")->getBool("enabled"),
+          "F04 selection loop on");
+    CHECK(!runCmd(state, "{\"command\":\"apply_selection_fades\","
+                         "\"fadeInTicks\":24}").getBool("ok"),
+          "F04 fades need confirm");
+    resp = runCmd(state, "{\"command\":\"apply_selection_fades\","
+                          "\"confirm\":true,\"fadeInTicks\":24,"
+                          "\"fadeOutTicks\":12}");
+    Json s = state.toJson();
+    CHECK(resp.getBool("ok") &&
+              resp.find("result")->getNumber("notesChanged") == 3 &&
+              s.find("tracks")->arr[0].find("notes")->arr[0]
+                      .getNumber("fadeInTicks") == 24,
+          "F04 fades applied to selected notes in model");
+
+    // F05 quantize/humanize/spread on the model.
+    resp = runCmd(state, "{\"command\":\"set_rec_quantize\","
+                          "\"enabled\":true,\"gridTicks\":24,"
+                          "\"strength\":1,\"seed\":7}");
+    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
+              resp.find("result")->getBool("recQuantizeEnabled"),
+          "F05 rec quantize settings model-only");
+    CHECK(!runCmd(state, "{\"command\":\"quantize_notes\",\"track\":1}")
+               .getBool("ok"),
+          "F05 quantize needs confirm");
+    resp = runCmd(state, "{\"command\":\"quantize_notes\",\"track\":1,"
+                          "\"confirm\":true,\"startTick\":0,\"endTick\":384}");
+    s = state.toJson();
+    bool onGrid = true;
+    for (const Json& n : s.find("tracks")->arr[0].find("notes")->arr)
+      if (static_cast<int64_t>(n.getNumber("startTick")) % 24 != 0)
+        onGrid = false;
+    CHECK(resp.getBool("ok") && onGrid, "F05 quantize lands notes on grid");
+    // Rec quantize snaps a newly added off-grid note.
+    runCmd(state, "{\"command\":\"add_note\",\"track\":2,\"pad\":1,"
+                  "\"startTick\":30}");
+    s = state.toJson();
+    CHECK(s.find("tracks")->arr[1].find("notes")->arr[0]
+                  .getNumber("startTick") == 24,
+          "F05 rec quantize snaps recorded note 30 -> 24");
+    runCmd(state, "{\"command\":\"set_rec_quantize\",\"enabled\":false}");
+    resp = runCmd(state, "{\"command\":\"humanize_notes\",\"track\":1,"
+                          "\"confirm\":true,\"seed\":42,"
+                          "\"humanizeTicks\":6,\"humanizeVelocity\":8}");
+    CHECK(resp.getBool("ok") &&
+              resp.find("result")->getNumber("seed") == 42,
+          "F05 humanize reports seed");
+    bool bounded = true;
+    for (const Json& m : resp.find("result")->find("moves")->arr)
+      if (std::fabs(m.getNumber("toTick") - m.getNumber("fromTick")) > 6)
+        bounded = false;
+    CHECK(bounded, "F05 humanize offsets bounded by amount");
+    resp = runCmd(state, "{\"command\":\"spread_notes\",\"track\":1,"
+                          "\"confirm\":true,\"startTick\":0,\"endTick\":384}");
+    CHECK(resp.getBool("ok") &&
+              resp.find("result")->find("moves")->arr[0]
+                      .getNumber("toTick") == 0,
+          "F05 spread first note at range start");
+
+    // F17 sequences/song + F18 mutes recall.
+    s = state.toJson();
+    CHECK(s.find("sequences")->arr.size() == 4 &&
+              s.find("song")->find("steps")->arr.size() == 2 &&
+              !s.find("mod")->getBool("phase3Applied"),
+          "F17 default sequences + song, phase3 applied:false");
+    runCmd(state, "{\"command\":\"set_mutes\",\"mutes\":{\"1\":true}}");
+    runCmd(state, "{\"command\":\"select_sequence\",\"sequence\":2}");
+    s = state.toJson();
+    CHECK(s.find("transport")->getNumber("bars") == 8 &&
+              !s.find("tracks")->arr[0].getBool("mute"),
+          "F17/F18 sequence 2: 8 bars, mutes clear");
+    runCmd(state, "{\"command\":\"select_sequence\",\"sequence\":1}");
+    s = state.toJson();
+    CHECK(s.find("tracks")->arr[0].getBool("mute"),
+          "F18 mutes recalled on sequence 1");
+    resp = runCmd(state, "{\"command\":\"create_sequence\","
+                          "\"name\":\"Bridge\",\"bars\":2}");
+    int bridge = static_cast<int>(resp.find("result")->getNumber("sequenceId"));
+    CHECK(resp.getBool("ok") && bridge >= 5, "F17 create sequence");
+    resp = runCmd(state, "{\"command\":\"add_song_step\",\"sequence\":" +
+                              std::to_string(bridge) + ",\"repeats\":2}");
+    int stepId = static_cast<int>(resp.find("result")->getNumber("songStepId"));
+    CHECK(resp.getBool("ok") && stepId >= 1, "F17 add song step");
+    resp = runCmd(state, "{\"command\":\"play_song\"}");
+    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
+              state.toJson().find("song")->getBool("playing"),
+          "F17 play song model-only");
+    runCmd(state, "{\"command\":\"stop\"}");
+    CHECK(!runCmd(state, "{\"command\":\"delete_sequence\",\"sequence\":" +
+                             std::to_string(bridge) + "}").getBool("ok"),
+          "F17 delete sequence needs confirm");
+    resp = runCmd(state, "{\"command\":\"delete_sequence\",\"sequence\":" +
+                              std::to_string(bridge) +
+                              ",\"confirm\":true}");
+    CHECK(resp.getBool("ok"), "F17 delete sequence with confirm");
+    CHECK(!runCmd(state, "{\"command\":\"select_sequence\","
+                         "\"sequence\":99}").getBool("ok"),
+          "F17 unknown sequence refused");
+
+    // F19 global metronome settings + schedule + triggers.
+    resp = runCmd(state, "{\"command\":\"set_metronome\",\"on\":true,"
+                          "\"countInBars\":2,\"global\":true}");
+    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
+              resp.getString("reason").find("out of recordings") !=
+                  std::string::npos,
+          "F19 set_metronome model-only, click out of recordings");
+    CHECK(!runCmd(state, "{\"command\":\"set_metronome\","
+                         "\"routing\":\"usb\"}").getBool("ok"),
+          "F19 routing click into recordings refused");
+    CHECK(!runCmd(state, "{\"command\":\"set_metronome\","
+                         "\"countInBars\":3}").getBool("ok"),
+          "F19 count-in over 2 bars refused");
+    resp = runCmd(state, "{\"command\":\"get_metronome_schedule\","
+                          "\"bars\":1,\"countInBars\":1,\"bpm\":120}");
+    CHECK(resp.getBool("ok") &&
+              resp.find("result")->find("schedule")->arr.size() == 8 &&
+              resp.find("result")->getBool("excludeFromRecordings"),
+          "F19 schedule command: count-in + bar, excluded from recordings");
+    resp = runCmd(state, "{\"command\":\"play\"}");
+    CHECK(resp.find("result") &&
+              resp.find("result")->has("metronomeSchedule"),
+          "F19 sequence play triggers click schedule");
+    runCmd(state, "{\"command\":\"stop\"}");
+    resp = runCmd(state, "{\"command\":\"trigger_pad\",\"pad\":1}");
+    CHECK(resp.find("result") &&
+              resp.find("result")->getString("metronomeTrigger") == "pad",
+          "F19 pad trigger starts click schedule");
+
+    // F23 automation add/erase.
+    runCmd(state, "{\"command\":\"add_automation_point\",\"track\":1,"
+                  "\"param\":\"volume\",\"tick\":96,\"value\":0.5}");
+    runCmd(state, "{\"command\":\"add_automation_point\",\"track\":1,"
+                  "\"param\":\"volume\",\"tick\":480,\"value\":0.7}");
+    resp = runCmd(state, "{\"command\":\"get_automation\",\"track\":1,"
+                          "\"param\":\"volume\"}");
+    CHECK(resp.find("result")->find("points")->arr.size() == 2,
+          "F23 automation points listed");
+    CHECK(!runCmd(state, "{\"command\":\"erase_automation\",\"track\":1,"
+                         "\"param\":\"volume\",\"startTick\":0,"
+                         "\"endTick\":384}").getBool("ok"),
+          "F23 erase needs confirm");
+    resp = runCmd(state, "{\"command\":\"erase_automation\",\"track\":1,"
+                          "\"param\":\"volume\",\"startTick\":0,"
+                          "\"endTick\":384,\"confirm\":true}");
+    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
+              resp.find("result")->getNumber("pointsErased") == 1 &&
+              resp.find("result")->getNumber("pointsRemaining") == 1,
+          "F23 erase range removes only in-range points");
+  }
+
+  // ---- Phase 3 sidecar round-trip
+  {
+    std::string root = makeTempRoot();
+    std::string path = root + "/Projects/TestProj [ProjectData]/song.wmqol";
+    StateModel state;
+    runCmd(state, "{\"command\":\"set_companion_page\",\"page\":\"mixer\"}");
+    runCmd(state, "{\"command\":\"create_sequence\",\"name\":\"Bridge\","
+                  "\"bars\":2}");
+    runCmd(state, "{\"command\":\"set_mutes\",\"mutes\":{\"2\":true}}");
+    runCmd(state, "{\"command\":\"set_metronome\",\"on\":true,"
+                  "\"countInBars\":2}");
+    runCmd(state, "{\"command\":\"add_automation_point\",\"track\":1,"
+                  "\"param\":\"filter\",\"tick\":96,\"value\":0.25}");
+    Sidecar sidecar;
+    sidecar.doc().set("futureField", Json::makeString("keep me"));
+    state.writeToSidecar(sidecar);
+    sidecar.doc().find("phase3")->set("futurePhase3",
+                                      Json::makeString("keep too"));
+    CHECK(sidecar.save(path), "phase3 sidecar save");
+    Sidecar loaded;
+    CHECK(loaded.load(path), "phase3 sidecar reload");
+    StateModel restored;
+    std::string err;
+    CHECK(restored.readFromSidecar(loaded, &err),
+          "phase3 model restored");
+    Json s = restored.toJson();
+    CHECK(s.getString("companionPage") == "mixer" &&
+              s.find("sequences")->arr.size() == 5 &&
+              s.find("tracks")->arr[1].getBool("mute") &&
+              s.find("metronome")->getBool("on") &&
+              s.find("metronome")->getNumber("countInBars") == 2 &&
+              s.find("tracks")->arr[0].find("automation")->arr.size() == 1,
+          "phase3 round-trip: page/sequences/mutes/metronome/automation");
+    Sidecar rewritten;
+    restored.writeToSidecar(rewritten);
+    CHECK(rewritten.doc().find("phase3")->getString("futurePhase3") ==
+              "keep too",
+          "unknown phase3 fields preserved across rewrite");
+    Json bad;
+    jsonParse("{\"companionPage\":\"nope\"}", bad);
+    CHECK(!restored.loadPhase3Json(bad, &err) &&
+              restored.toJson().getString("companionPage") == "mixer",
+          "invalid phase3 refused, model unchanged");
+  }
+
+  // ---- Phase 3 HTTP routes: page + MCP status/installer
+  {
+    std::string root = makeTempRoot();
+    fs::create_directories(root + "/WingmanQOL/mcp-pc");
+    {
+      std::ofstream zip(root + "/WingmanQOL/mcp-pc/wingman-mcp-pc.zip",
+                        std::ios::binary);
+      zip << "PK-test-zip";
+    }
+    ServiceConfig config;
+    config.cardRoot = root;
+    config.port = 0;
+    Service service(config, nullptr);
+    std::string page = service.handleRequest(
+        "POST /api/page HTTP/1.1\r\nHost: 192.168.155.1:7411\r\n"
+        "Content-Length: 40\r\n\r\n"
+        "{\"page\":\"settings\",\"origin\":\"companion\"}");
+    CHECK(page.find("200") != std::string::npos &&
+              page.find("\"applied\":false") != std::string::npos &&
+              page.find("settings") != std::string::npos,
+          "POST /api/page updates model, applied:false");
+    std::string getPage = service.handleRequest(
+        "GET /api/page HTTP/1.1\r\n\r\n");
+    CHECK(getPage.find("\"companionPage\":\"settings\"") !=
+              std::string::npos,
+          "GET /api/page exposes companionPage/mpcPage");
+    std::string mcp = service.handleRequest(
+        "GET /api/mcp/status HTTP/1.1\r\nHost: 192.168.155.1:7411\r\n\r\n");
+    CHECK(mcp.find("\"serviceReachable\":true") != std::string::npos &&
+              mcp.find("unknown from unit") != std::string::npos &&
+              mcp.find("/api/mcp-pc/wingman-mcp-pc.zip") !=
+                  std::string::npos,
+          "MCP status honest + installer download path");
+    std::string zip = service.handleRequest(
+        "GET /api/mcp-pc/wingman-mcp-pc.zip HTTP/1.1\r\n\r\n");
+    CHECK(zip.find("200") != std::string::npos &&
+              zip.find("Content-Disposition: attachment") !=
+                  std::string::npos &&
+              zip.find("PK-test-zip") != std::string::npos,
+          "installer zip served by unit");
+    std::string evil = service.handleRequest(
+        "GET /api/mcp-pc/..%2Fsettings.conf HTTP/1.1\r\n\r\n");
+    CHECK(evil.find("404") != std::string::npos,
+          "installer route whitelist refuses traversal");
   }
 
   std::printf("%d checks, %d failures\n", checks, failures);

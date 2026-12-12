@@ -1,4 +1,4 @@
-import { PAD_PITCH, type ChopSlice, type FileNode, type Note, type PadSample, type UnitState } from './types';
+import { PAD_PITCH, defaultQuantize, defaultSequences, defaultSong, defaultTrackView, type ChopSlice, type FileNode, type Note, type PadSample, type UnitState } from './types';
 
 const trackNames = ['Kick', 'Snare', 'Hats', 'Perc', 'Bass', 'Keys', 'Chords', 'Sample', 'Vox Chop', 'FX', 'Strings', 'Lead', 'Sub', 'Claps', 'Ride', 'Master Bus'];
 const padNames = ['Kick', 'Snare', 'Closed Hat', 'Open Hat', 'Clap', 'Rim', 'Low Tom', 'Hi Tom', 'Crash', 'Ride', 'Shaker', 'Conga', 'Cowbell', 'Chop 1', 'Chop 2', 'Chop 3'];
@@ -7,7 +7,8 @@ const sampleNames = ['kick-dusty.wav', 'snare-room.wav', 'hat-closed.wav', 'hat-
 let noteSeq = 0;
 function note(pad: number, step: number, pitch = PAD_PITCH[pad - 1], velocity = 0.85, lengthSteps = 1): Note {
   noteSeq += 1;
-  return { id: `mock-n${noteSeq}`, pad, step, pitch, velocity, lengthSteps };
+  return { id: `mock-n${noteSeq}`, pad, step, pitch, velocity, lengthSteps,
+    startTick: step * 24, lengthTicks: lengthSteps * 24, fadeInTicks: 0, fadeOutTicks: 0 };
 }
 const every = (pad: number, steps: number[], velocity = 0.85) => steps.map((s) => note(pad, s, PAD_PITCH[pad - 1], velocity));
 const bars4 = (pattern: number[]) => [0, 1, 2, 3].flatMap((b) => pattern.map((s) => s + b * 16));
@@ -75,7 +76,7 @@ function mockSlices(): ChopSlice[] {
 export function mockState(): UnitState {
   noteSeq = 0;
   return {
-    unit: { firmware: '1.4.0.8 (mock)', modVersion: '0.2.0-phase2-mock', connected: false },
+    unit: { firmware: '1.4.0.8 (mock)', modVersion: '0.3.0-phase3-mock', connected: false },
     transport: { playing: false, bpm: 92, sequence: 1, bars: 4 },
     tracks: trackNames.map((name, i) => ({
       id: i + 1, name,
@@ -85,9 +86,19 @@ export function mockState(): UnitState {
       pan: ((i % 5) - 2) / 5,
       mute: false, solo: false,
       notes: mockNotes(i + 1),
+      automation: i === 0
+        ? [{ id: 'mock-auto-1', param: 'volume', tick: 0, value: 0.8 },
+           { id: 'mock-auto-2', param: 'volume', tick: 384, value: 0.6 }]
+        : [],
     })),
     pads: padNames.map((name, i) => ({ id: i + 1, name, color: '', volume: 0.8, sample: mockSample(i + 1) })),
-    metronome: { on: true, volume: 0.6, countInBars: 1 },
+    metronome: { on: true, volume: 0.6, countInBars: 1, global: true,
+      sources: { pads: true, sequence: true, song: true },
+      routing: 'monitor-only', excludeFromRecordings: true },
+    companionPage: 'tracks', mpcPage: 'tracks', pageSyncApplied: false,
+    pageSyncReason: 'Page sync model only: MPC screen dispatch hook unpinned; not applied to unit.',
+    sequences: defaultSequences(), song: defaultSong(), songPlaying: false,
+    trackView: defaultTrackView(), quantize: defaultQuantize(),
     routing: { direction: 'mpc_to_pc', buffer: 128, preset: 'MPC → Scarlett', helperPresent: false },
     chop: {
       sourcePad: 14,

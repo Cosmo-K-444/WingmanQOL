@@ -3,6 +3,10 @@
 // piano-roll notes (F03), per-pad sample settings (F09), chop assign
 // + nudge (F10), tuner/key analysis commands (F13), .wmqol sidecar
 // persistence, and the multi-track stock-save warning.
+// Phase 3 (src/phase3.cpp): Track View selection/loop/fades (F04),
+// rec quantize/humanize/spread (F05), sequences/song (F17),
+// per-sequence mutes (F18), global metronome + count-in (F19),
+// erasing automation (F23), and shared companion/MPC page state.
 // Commands update the model and are logged. Stock dispatch is pending
 // hook evidence, so stock-facing responses carry applied:false with a
 // precise per-feature unpinned reason. No stock addresses anywhere.
@@ -80,6 +84,17 @@ Json noteToJson(const NoteState& n) {
   j.set("startTick", Json::makeNumber(static_cast<double>(n.startTick)));
   j.set("lengthTicks", Json::makeNumber(static_cast<double>(n.lengthTicks)));
   j.set("velocity", Json::makeNumber(n.velocity));
+  j.set("fadeInTicks", Json::makeNumber(static_cast<double>(n.fadeInTicks)));
+  j.set("fadeOutTicks", Json::makeNumber(static_cast<double>(n.fadeOutTicks)));
+  return j;
+}
+Json automationToJson(const AutomationPoint& p) {
+  Json j = Json::makeObject();
+  j.set("id", Json::makeNumber(p.id));
+  j.set("param", Json::makeString(p.param));
+  j.set("tick", Json::makeNumber(static_cast<double>(p.tick)));
+  j.set("step", Json::makeNumber(static_cast<double>(p.tick / kTicksPerStep)));
+  j.set("value", Json::makeNumber(p.value));
   return j;
 }
 Json sampleToJson(const SampleState& s) {
@@ -187,6 +202,18 @@ StateModel::StateModel() {
     p.color = kPalette[i - 1];
     pads_.push_back(p);
   }
+  // Phase 3 defaults: four sequences (F17), a short model song chain,
+  // per-sequence mutes all clear (F18).
+  for (int i = 1; i <= 4; ++i) {
+    SequenceState seq;
+    seq.id = i;
+    seq.name = "Sequence " + std::to_string(i);
+    seq.bars = i == 2 ? 8 : 4;
+    for (const TrackState& t : tracks_) seq.mutes[t.id] = false;
+    sequences_.push_back(seq);
+  }
+  song_.push_back(SongStep{nextSongStepId_++, 1, 2});
+  song_.push_back(SongStep{nextSongStepId_++, 2, 1});
   routing_.set("direction", Json::makeString("unit-to-computer"));
   routing_.set("channels", Json::makeNumber(2));
   routing_.set("buffer", Json::makeNumber(256));
@@ -275,6 +302,10 @@ Json StateModel::toJson() const {
     j.set("hasSample", Json::makeBool(trackHasSample(t)));
     j.set("noteCount", Json::makeNumber(static_cast<double>(t.notes.size())));
     j.set("notes", notes);
+    Json automation = Json::makeArray();
+    for (const AutomationPoint& point : t.automation)
+      automation.arr.push_back(automationToJson(point));
+    j.set("automation", automation);
     tracks.arr.push_back(j);
     Json pt = Json::makeObject();
     pt.set("trackId", Json::makeNumber(t.id));
@@ -304,10 +335,7 @@ Json StateModel::toJson() const {
     j.set("sampleState", sampleToJson(p.sampleState));
     pads.arr.push_back(j);
   }
-  Json metronome = Json::makeObject();
-  metronome.set("on", Json::makeBool(metronomeOn_));
-  metronome.set("volume", Json::makeNumber(metronomeVolume_));
-  metronome.set("countInBars", Json::makeNumber(countInBars_));
+  Json metronome = metronomeToJsonUnlocked();
 
   Json selection = Json::makeObject();
   selection.set("track", Json::makeNumber(selectedTrack_));
@@ -338,6 +366,10 @@ Json StateModel::toJson() const {
   mod.set("phase2Applied", Json::makeBool(false));
   mod.set("phase2Reason", Json::makeString(
       "Phase 2 model/DSP only: stock hooks unpinned, no hardware evidence yet"));
+  mod.set("phase3Applied", Json::makeBool(false));
+  mod.set("phase3Reason", Json::makeString(
+      "Phase 3 model only (F04/F05/F17/F18/F19/F23 + page sync): stock "
+      "hooks unpinned, no hardware evidence yet"));
   mod.set("stockSave", stockSave);
   mod.set("mdns", mdns);
 
@@ -352,6 +384,14 @@ Json StateModel::toJson() const {
   state.set("routing", routing_);
   state.set("knobFx", knobFx_);
   state.set("selection", selection);
+  // Shared page state, top-level and nested (redesign item 1).
+  state.set("companionPage", Json::makeString(companionPage_));
+  state.set("mpcPage", Json::makeString(mpcPage_));
+  state.set("page", pageToJsonUnlocked());
+  state.set("sequences", sequencesToJsonUnlocked());
+  state.set("song", songToJsonUnlocked());
+  state.set("trackView", trackViewToJsonUnlocked());
+  state.set("quantize", quantizeToJsonUnlocked());
   state.set("mod", mod);
   state.set("jobs", Json::makeArray());
   return state;
@@ -382,6 +422,10 @@ Json StateModel::phase2ToJsonUnlocked() const {
     Json notes = Json::makeArray();
     for (const NoteState& n : t.notes) notes.arr.push_back(noteToJson(n));
     j.set("notes", notes);
+    Json automation = Json::makeArray();
+    for (const AutomationPoint& point : t.automation)
+      automation.arr.push_back(automationToJson(point));
+    j.set("automation", automation);
     tracks.arr.push_back(j);
   }
   out.set("tracks", tracks);
@@ -443,7 +487,7 @@ bool StateModel::loadPhase2Json(const Json& phase2, std::string* error) {
   if (!trackArr || !trackArr->isArray() || trackArr->arr.empty() ||
       trackArr->arr.size() > static_cast<size_t>(kMaxTracks))
     return fail("phase2.tracks must be an array of 1-64 tracks");
-  int maxTrackId = 0, maxNoteId = 0;
+  int maxTrackId = 0, maxNoteId = 0, maxAutomationId = 0;
   for (const Json& tj : trackArr->arr) {
     if (!tj.isObject()) return fail("phase2 track must be an object");
     TrackState t;
@@ -487,6 +531,16 @@ bool StateModel::loadPhase2Json(const Json& phase2, std::string* error) {
           n.lengthTicks = v;
         }
         n.step = static_cast<int>(n.startTick / kTicksPerStep);
+        if (nj.has("fadeInTicks")) {
+          if (!intField(nj, "fadeInTicks", v) || v < 0)
+            return fail("note.fadeInTicks must be >= 0");
+          n.fadeInTicks = v;
+        }
+        if (nj.has("fadeOutTicks")) {
+          if (!intField(nj, "fadeOutTicks", v) || v < 0)
+            return fail("note.fadeOutTicks must be >= 0");
+          n.fadeOutTicks = v;
+        }
         n.velocity = 100;
         if (nj.has("velocity")) {
           if (!intField(nj, "velocity", v) || v < 1 || v > 127)
@@ -494,6 +548,29 @@ bool StateModel::loadPhase2Json(const Json& phase2, std::string* error) {
           n.velocity = static_cast<int>(v);
         }
         t.notes.push_back(n);
+      }
+    }
+    if (const Json* automation = tj.find("automation")) {
+      if (!automation->isArray())
+        return fail("track.automation must be an array");
+      for (const Json& aj : automation->arr) {
+        if (!aj.isObject()) return fail("automation point must be an object");
+        AutomationPoint point;
+        if (!intField(aj, "id", v) || v < 1)
+          return fail("automation.id must be >= 1");
+        point.id = static_cast<int>(v);
+        maxAutomationId = std::max(maxAutomationId, point.id);
+        point.param = aj.getString("param", "");
+        if (point.param.empty() || point.param.size() > 64)
+          return fail("automation.param must be 1-64 chars");
+        if (!intField(aj, "tick", v) || v < 0 || v >= totalTicks)
+          return fail("automation.tick outside sequence");
+        point.tick = v;
+        double value = 0;
+        if (!finiteNumber(aj, "value", value) || value < 0 || value > 1)
+          return fail("automation.value must be 0-1");
+        point.value = value;
+        t.automation.push_back(point);
       }
     }
     tracks.push_back(t);
@@ -553,21 +630,28 @@ bool StateModel::loadPhase2Json(const Json& phase2, std::string* error) {
   pads_ = std::move(pads);
   nextTrackId_ = maxTrackId + 1;
   nextNoteId_ = maxNoteId + 1;
+  if (maxAutomationId >= nextAutomationId_)
+    nextAutomationId_ = maxAutomationId + 1;
   phase2Unknown_ = std::move(unknown);
   return true;
 }
 
 void StateModel::writeToSidecar(Sidecar& sidecar) const {
-  // Only the phase2 key is touched: unknown sidecar fields preserved.
+  // Only the phase2/phase3 keys are touched: unknown sidecar fields
+  // are preserved verbatim.
   sidecar.doc().set("phase2", phase2ToJson());
+  sidecar.doc().set("phase3", phase3ToJson());
 }
 bool StateModel::readFromSidecar(const Sidecar& sidecar, std::string* error) {
   const Json* phase2 = sidecar.doc().find("phase2");
-  if (!phase2) {
+  const Json* phase3 = sidecar.doc().find("phase3");
+  if (!phase2 && !phase3) {
     if (error) *error = "sidecar has no phase2 model";
     return false;
   }
-  return loadPhase2Json(*phase2, error);
+  if (phase2 && !loadPhase2Json(*phase2, error)) return false;
+  if (phase3 && !loadPhase3Json(*phase3, error)) return false;
+  return true;
 }
 
 // ------------------------------------------------------------ commands
@@ -614,22 +698,80 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
     int64_t totalTicks = static_cast<int64_t>(sequenceBars_) * kStepsPerBar *
                          kTicksPerStep;
 
-    if (name == "play") { playing_ = true; modelUpdated = true; reason = kTransportReason; }
-    else if (name == "stop") { playing_ = false; modelUpdated = true; reason = kTransportReason; }
+    if (name == "play") {
+      playing_ = true; songPlaying_ = false;
+      lastPlaybackTrigger_ = "sequence";
+      modelUpdated = true; reason = kTransportReason;
+      // F19: sequence playback triggers the global click schedule.
+      if (metronomeOn_ && metronomeGlobal_ && metronomeOnSequence_) {
+        result = Json::makeObject();
+        result.set("metronomeTrigger", Json::makeString("sequence"));
+        Json schedule = Json::makeArray();
+        for (const ClickEvent& c :
+             buildMetronomeSchedule(bpm_, sequenceBars_, countInBars_)) {
+          Json j = Json::makeObject();
+          j.set("bar", Json::makeNumber(c.bar));
+          j.set("beat", Json::makeNumber(c.beat));
+          j.set("tick", Json::makeNumber(static_cast<double>(c.tick)));
+          j.set("timeSec", Json::makeNumber(c.timeSec));
+          j.set("sound", Json::makeString(c.sound));
+          j.set("countIn", Json::makeBool(c.countIn));
+          schedule.arr.push_back(j);
+        }
+        result.set("metronomeSchedule", schedule);
+        result.set("metronomeNote", Json::makeString(
+            "Global metronome schedule (count-in first, kick on odd "
+            "beats, snare on even); click is monitor-only and stays "
+            "out of recordings."));
+        hasResult = true;
+      }
+    }
+    else if (name == "stop") {
+      playing_ = false; songPlaying_ = false;
+      modelUpdated = true; reason = kTransportReason;
+    }
     else if (name == "trigger_pad") {
       if (!finiteNumber(cmd, "pad", num) || num < 1 || num > 16) { ok = false; error = "pad must be 1-16"; }
       else {
         selectedPad_ = static_cast<int>(num);
+        lastPlaybackTrigger_ = "pad";
         modelUpdated = true;
         reason = "model only: pad trigger hook unpinned, no hardware evidence yet; "
                  "not applied to unit";
+        // F19: pad playback also triggers the global click (one bar
+        // of schedule from the trigger, after any count-in).
+        if (metronomeOn_ && metronomeGlobal_ && metronomeOnPads_) {
+          result = Json::makeObject();
+          result.set("metronomeTrigger", Json::makeString("pad"));
+          Json schedule = Json::makeArray();
+          for (const ClickEvent& c :
+               buildMetronomeSchedule(bpm_, 1, countInBars_)) {
+            Json j = Json::makeObject();
+            j.set("bar", Json::makeNumber(c.bar));
+            j.set("beat", Json::makeNumber(c.beat));
+            j.set("tick", Json::makeNumber(static_cast<double>(c.tick)));
+            j.set("timeSec", Json::makeNumber(c.timeSec));
+            j.set("sound", Json::makeString(c.sound));
+            j.set("countIn", Json::makeBool(c.countIn));
+            schedule.arr.push_back(j);
+          }
+          result.set("metronomeSchedule", schedule);
+          result.set("metronomeNote", Json::makeString(
+              "Global metronome schedule from pad trigger; click is "
+              "monitor-only and stays out of recordings."));
+          hasResult = true;
+        }
       }
     } else if (name == "set_bpm") {
       if (!finiteNumber(cmd, "bpm", num) || num < 20 || num > 300) { ok = false; error = "bpm must be 20-300"; }
       else { bpm_ = num; modelUpdated = true; reason = kTransportReason; }
     } else if (name == "select_sequence") {
+      reason = "F17 model only: stock sequence/song dispatch hook unpinned, "
+               "no hardware evidence yet; not applied to unit";
       if (!finiteNumber(cmd, "sequence", num) || num < 1 || num > 128) { ok = false; error = "sequence must be 1-128"; }
-      else { sequence_ = static_cast<int>(num); modelUpdated = true; reason = kNoteReason; }
+      else if (!loadSequenceUnlocked(static_cast<int>(num))) {
+        ok = false; error = "unknown sequence id; create it first";
+      } else modelUpdated = true;  // bars + mutes recalled (F17/F18)
     } else if (name == "select_track") {
       TrackState* t = nullptr;
       if (!trackArg(t)) ok = false;
@@ -667,6 +809,7 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
         else { t->color = color; modelUpdated = true; }
       } else if (name == "set_mute") {
         t->mute = cmd.getBool("mute", cmd.getBool("value", false));
+        syncCurrentSequenceUnlocked();  // F18: stored per sequence
         modelUpdated = true;
       } else {
         t->solo = cmd.getBool("solo", cmd.getBool("value", false));
@@ -686,13 +829,63 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
       else { ok = false; error = "set_knob_fx needs fx object or name/value"; }
       if (ok) modelUpdated = true;
     } else if (name == "set_metronome") {
-      if (cmd.has("on")) metronomeOn_ = cmd.getBool("on", metronomeOn_);
-      if (finiteNumber(cmd, "volume", num)) metronomeVolume_ = clamp01(num);
-      if (finiteNumber(cmd, "countInBars", num)) {
-        if (num < 0 || num > 2) { ok = false; error = "countInBars must be 0-2"; }
-        else countInBars_ = static_cast<int>(num);
+      reason = "F19 model only: stock metronome/click dispatch hook "
+               "unpinned, no hardware evidence yet; click is "
+               "monitor-only, kept out of recordings; not applied to unit";
+      // Validate everything before changing anything.
+      bool nextOn = metronomeOn_, nextGlobal = metronomeGlobal_;
+      bool nextPads = metronomeOnPads_, nextSeq = metronomeOnSequence_;
+      bool nextSong = metronomeOnSong_;
+      double nextVolume = metronomeVolume_;
+      int nextCountIn = countInBars_;
+      if (cmd.has("on")) nextOn = cmd.getBool("on", metronomeOn_);
+      if (cmd.has("global")) nextGlobal = cmd.getBool("global", nextGlobal);
+      if (cmd.has("wheneverPlayback"))
+        nextGlobal = cmd.getBool("wheneverPlayback", nextGlobal);
+      if (const Json* sources = cmd.find("sources")) {
+        if (!sources->isObject()) { ok = false; error = "sources must be an object"; }
+        else {
+          nextPads = sources->getBool("pads", nextPads);
+          nextSeq = sources->getBool("sequence", nextSeq);
+          nextSong = sources->getBool("song", nextSong);
+        }
       }
-      if (ok) modelUpdated = true;
+      if (cmd.has("onPads")) nextPads = cmd.getBool("onPads", nextPads);
+      if (cmd.has("onSequence")) nextSeq = cmd.getBool("onSequence", nextSeq);
+      if (cmd.has("onSong")) nextSong = cmd.getBool("onSong", nextSong);
+      if (cmd.has("volume")) {
+        if (!finiteNumber(cmd, "volume", num)) { ok = false; error = "volume must be a number"; }
+        else nextVolume = clamp01(num);
+      }
+      if (cmd.has("countInBars")) {
+        if (!finiteNumber(cmd, "countInBars", num) || num < 0 || num > 2 ||
+            num != std::floor(num)) {
+          ok = false; error = "countInBars must be 0, 1 or 2";
+        } else nextCountIn = static_cast<int>(num);
+      }
+      if (cmd.has("routing") &&
+          cmd.getString("routing", "") != "monitor-only") {
+        ok = false;
+        error = "metronome routing: only monitor-only is supported "
+                "(click stays out of recordings)";
+      }
+      if (cmd.has("excludeFromRecordings") &&
+          !cmd.getBool("excludeFromRecordings", true)) {
+        ok = false;
+        error = "metronome click must stay out of recordings";
+      }
+      if (ok) {
+        metronomeOn_ = nextOn;
+        metronomeGlobal_ = nextGlobal;
+        metronomeOnPads_ = nextPads;
+        metronomeOnSequence_ = nextSeq;
+        metronomeOnSong_ = nextSong;
+        metronomeVolume_ = nextVolume;
+        countInBars_ = nextCountIn;
+        modelUpdated = true;
+        result = metronomeToJsonUnlocked();
+        hasResult = true;
+      }
     } else if (name == "assign_sample_to_pad") {
       reason = kSampleReason;
       if (needConfirm()) {
@@ -815,6 +1008,8 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
         if (!validName(copy.name)) { ok = false; error = "name must be 1-64 chars"; }
         else {
           for (NoteState& n : copy.notes) n.id = nextNoteId_++;
+          for (AutomationPoint& point : copy.automation)
+            point.id = nextAutomationId_++;
           size_t at = static_cast<size_t>(t - tracks_.data());
           tracks_.insert(tracks_.begin() + static_cast<long>(at) + 1, copy);
           selectedTrack_ = copy.id;
@@ -870,7 +1065,11 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
           ok = false;
           error = "shrinking to " + std::to_string(ival) +
                   " bars would orphan existing notes; move or clear them first";
-        } else { sequenceBars_ = static_cast<int>(ival); modelUpdated = true; }
+        } else {
+          sequenceBars_ = static_cast<int>(ival);
+          syncCurrentSequenceUnlocked();  // F17: stored on the sequence
+          modelUpdated = true;
+        }
       }
     } else if (name == "add_note") {
       reason = kNoteReason;
@@ -895,6 +1094,13 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
         } else if (lengthTicks <= 0 || startTick + lengthTicks > totalTicks) {
           ok = false; error = "lengthTicks must be > 0 and end inside sequence";
         } else {
+          // F05 rec quantize: recorded notes snap towards the grid.
+          if (quantize_.recQuantizeEnabled) {
+            startTick = quantizeTick(startTick, quantize_.gridTicks,
+                                     quantize_.strength, quantize_.swing);
+            startTick = std::max<int64_t>(
+                0, std::min(startTick, totalTicks - lengthTicks));
+          }
           NoteState n;
           n.id = nextNoteId_++;
           n.pad = static_cast<int>(pad);
@@ -1277,7 +1483,8 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
       }
       result.set("aliasOf", Json::makeString(name));
     }
-    else {
+    else if (!applyPhase3Command(cmd, name, ok, applied, modelUpdated,
+                                 reason, error, warning, result, hasResult)) {
       ok = false;
       error = "unknown command: " + name;
     }

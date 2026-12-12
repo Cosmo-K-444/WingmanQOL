@@ -4,18 +4,29 @@ const padNames = ['Kick','Snare','Closed Hat','Open Hat','Clap','Rim','Low Tom',
 
 export function createMock() {
   const state = {
-    unit: { firmware: '1.4.0.8 (mock)', modVersion: '0.1.0-phase1', connected: true },
+    unit: { firmware: '1.4.0.8 (mock)', modVersion: '0.3.0-phase3-mock', connected: true },
     transport: { playing: false, bpm: 92, sequence: 1 },
     tracks: trackNames.map((name, i) => ({ id: i + 1, name, volume: 0.7, pan: 0, mute: false, solo: false })),
     pads: padNames.map((name, i) => ({ id: i + 1, name, volume: 0.8 })),
-    metronome: { on: true, volume: 0.6, countInBars: 1 },
+    metronome: { on: true, volume: 0.6, countInBars: 1, global: true,
+      sources: { pads: true, sequence: true, song: true },
+      routing: 'monitor-only', excludeFromRecordings: true,
+      oddBeatSound: 'kick', evenBeatSound: 'snare' },
+    companionPage: 'tracks', mpcPage: 'tracks',
+    page: { companionPage: 'tracks', mpcPage: 'tracks', syncApplied: false },
+    song: { steps: [{ id: 1, sequence: 1, repeats: 2 }, { id: 2, sequence: 2, repeats: 1 }], playing: false },
+    trackView: { track: 1, startTick: 0, endTick: 384,
+      loop: { enabled: false, startTick: 0, endTick: 384 },
+      fadeInTicks: 0, fadeOutTicks: 0 },
+    quantize: { recQuantizeEnabled: false, gridTicks: 24, strength: 1,
+      swing: 0, humanizeTicks: 6, humanizeVelocity: 8, humanizeSeed: 1 },
     routing: { direction: 'mpc_to_pc', buffer: 128, preset: 'MPC → Scarlett', helperPresent: false },
     jobs: [],
   };
   return {
     state,
     project: { name: 'Midnight Loop', path: '/Projects/Midnight Loop.wmqol', dirty: false },
-    sequences: [1, 2, 3, 4].map((n) => ({ id: n, name: `Sequence ${n}`, bars: n === 2 ? 8 : 4 })),
+    sequences: [1, 2, 3, 4].map((n) => ({ id: n, name: `Sequence ${n}`, bars: n === 2 ? 8 : 4, mutes: {} })),
     parameters: { 'knob_fx.type': 'filter', 'knob_fx.amount': 0.5, 'master.volume': 0.8 },
     selection: { track: 1, pad: 1 },
     files: new Map([

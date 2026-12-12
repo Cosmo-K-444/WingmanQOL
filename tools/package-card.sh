@@ -20,7 +20,7 @@ if [ ! -f "$BUILD/libwingmanqol.so" ]; then
   fi
 fi
 
-mkdir -p "$OUT/WingmanQOL/scripts" "$OUT/WingmanQOL/logs" "$OUT/WingmanQOL/companion"
+mkdir -p "$OUT/WingmanQOL/scripts" "$OUT/WingmanQOL/logs" "$OUT/WingmanQOL/companion" "$OUT/WingmanQOL/mcp-pc"
 cp "$ROOT/mod/scripts/autorun.sh" "$OUT/autorun.sh"
 cp "$ROOT/docs/INSTALL.md" "$OUT/READ-FIRST.md"
 cp "$ROOT/mod/scripts/supervisor.sh" "$ROOT/mod/scripts/supervisor-lib.sh" \
@@ -32,6 +32,36 @@ cp "$ROOT/mod/config/settings.conf.example" "$OUT/WingmanQOL/settings.conf"
 cp "$ROOT/mod/config/supervisor.conf.example" "$OUT/WingmanQOL/supervisor.conf"
 cp "$ROOT/mod/config/firmware-pins.conf.example" "$OUT/WingmanQOL/firmware-pins.conf"
 cp "$ROOT/mod/config/hook-points.conf.example" "$OUT/WingmanQOL/hook-points.conf"
+
+# MCP-on-PC installer package, served by the unit at
+# /api/mcp-pc/wingman-mcp-pc.zip (Settings page download). The zip
+# keeps the layout the guided installer expects: tools/mcp-pc/ next
+# to companion/mcp-server/. Individual files sit beside the zip for
+# browsing on the card. Nothing here installs anything.
+cp "$ROOT/tools/mcp-pc/install-mcp-pc.ps1" \
+   "$ROOT/tools/mcp-pc/uninstall-mcp-pc.ps1" \
+   "$ROOT/tools/mcp-pc/README.md" "$OUT/WingmanQOL/mcp-pc/"
+python3 - "$ROOT" "$OUT/WingmanQOL/mcp-pc/wingman-mcp-pc.zip" <<'PYEOF'
+import pathlib, sys, zipfile
+root = pathlib.Path(sys.argv[1])
+out = pathlib.Path(sys.argv[2])
+files = [
+    "tools/mcp-pc/install-mcp-pc.ps1",
+    "tools/mcp-pc/uninstall-mcp-pc.ps1",
+    "tools/mcp-pc/README.md",
+    "companion/mcp-server/index.mjs",
+    "companion/mcp-server/mock-state.mjs",
+    "companion/mcp-server/test.mjs",
+    "companion/mcp-server/package.json",
+    "companion/mcp-server/README.md",
+]
+with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+    for rel in files:
+        info = zipfile.ZipInfo(rel, date_time=(2026, 12, 13, 0, 0, 0))
+        info.external_attr = 0o644 << 16
+        z.writestr(info, (root / rel).read_bytes())
+print(f"mcp-pc installer zip written to {out}")
+PYEOF
 
 # Hash pins for mod files, checked by the supervisor before launch.
 ( cd "$OUT/WingmanQOL" && sha256sum libwingmanqol.so wingman-service \

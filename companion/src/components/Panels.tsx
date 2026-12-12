@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { useStore } from '../store';
 import type { FileNode } from '../types';
 import { uploadFile } from '../api';
+import Knob from './Knob';
+import { PAGES } from '../types';
 
 function Tree({ nodes, depth }: { nodes: FileNode[]; depth: number }) {
   const [open, setOpen] = useState<Record<string, boolean>>({ '/Projects': true, '/Samples': true });
@@ -54,41 +56,114 @@ export function PadsPanel() {
   </section>;
 }
 
+const panLabel = (pan: number) =>
+  pan === 0 ? 'C' : pan < 0 ? `L${Math.round(-pan * 100)}` : `R${Math.round(pan * 100)}`;
+
+/** Right inspector: contextual to the current page and selection. */
 export function InspectorPanel() {
-  const state = useStore((s) => s.state); const selectedTrack = useStore((s) => s.selectedTrack);
-  const selectedPad = useStore((s) => s.selectedPad); const setTrack = useStore((s) => s.setTrack);
-  const setPadVolume = useStore((s) => s.setPadVolume); const selectTrack = useStore((s) => s.selectTrack);
+  const state = useStore((s) => s.state);
+  const selectedTrack = useStore((s) => s.selectedTrack);
+  const selectedPad = useStore((s) => s.selectedPad);
+  const setTrack = useStore((s) => s.setTrack);
+  const setPadVolume = useStore((s) => s.setPadVolume);
+  const selectTrack = useStore((s) => s.selectTrack);
+  const selectPad = useStore((s) => s.selectPad);
+  const page = state.companionPage;
+  const pageLabel = PAGES.find((p) => p.id === page)?.label ?? page;
   const track = state.tracks.find((t) => t.id === selectedTrack) ?? state.tracks[0];
   const pad = state.pads.find((p) => p.id === selectedPad) ?? state.pads[0];
-  return <section className="panel" aria-label="Inspector and mixer">
-    <div className="panel-head"><h2>Inspector / Mixer</h2></div>
-    {track && <div className="inspector">
+  const trackPages = ['tracks', 'step-edit', 'mixer'].includes(page);
+  const padPages = ['sample', 'chop', 'tuner-key'].includes(page);
+  return <aside className="panel inspector-panel" aria-label="Inspector">
+    <div className="panel-head"><h2>Inspector</h2><span className="muted">{pageLabel}</span></div>
+    <p className="muted page-sync-note">
+      Companion page <strong>{pageLabel}</strong> · unit page{' '}
+      <strong>{PAGES.find((p) => p.id === state.mpcPage)?.label ?? state.mpcPage}</strong>
+      {' '}· sync applied: {String(state.pageSyncApplied)} (model only until
+      the unit page hooks are pinned).
+    </p>
+    {trackPages && track && <div className="inspector">
       <label>Track <select value={track.id} onChange={(e) => selectTrack(Number(e.target.value))}>
         {state.tracks.map((t) => <option key={t.id} value={t.id}>{t.id}. {t.name}</option>)}</select></label>
-      <label>Volume {Math.round(track.volume * 100)}%
-        <input type="range" min={0} max={1} step={0.01} value={track.volume} onChange={(e) => setTrack(track.id, { volume: Number(e.target.value) })} /></label>
-      <label>Pan {track.pan === 0 ? 'C' : track.pan < 0 ? `L${Math.round(-track.pan * 100)}` : `R${Math.round(track.pan * 100)}`}
-        <input type="range" min={-1} max={1} step={0.01} value={track.pan} onChange={(e) => setTrack(track.id, { pan: Number(e.target.value) })} /></label>
+      <div className="knob-row">
+        <Knob label="Volume" value={track.volume} min={0} max={1} step={0.01}
+          defaultValue={0.8} format={(v) => `${Math.round(v * 100)}%`}
+          ariaLabel={`${track.name} volume`}
+          onChange={(v) => setTrack(track.id, { volume: v })} />
+        <Knob label="Pan" value={track.pan} min={-1} max={1} step={0.01}
+          bipolar defaultValue={0} format={panLabel}
+          ariaLabel={`${track.name} pan`}
+          onChange={(v) => setTrack(track.id, { pan: v })} />
+      </div>
       <div className="row">
         <button className={track.mute ? 'toggle on' : 'toggle'} onClick={() => setTrack(track.id, { mute: !track.mute })}>Mute</button>
         <button className={track.solo ? 'toggle on solo' : 'toggle'} onClick={() => setTrack(track.id, { solo: !track.solo })}>Solo</button>
       </div>
+      <p className="muted">{track.notes.length} notes · {track.automation.length} automation points
+        {track.sample ? ` · ${track.sample}` : ''}</p>
     </div>}
-    <h3>All tracks</h3>
-    <div className="mixer">{state.tracks.map((t) => (
-      <div key={t.id} className={`strip${t.id === selectedTrack ? ' selected' : ''}`}>
-        <button className="strip-name" onClick={() => selectTrack(t.id)}>{t.id} {t.name}</button>
-        <input aria-label={`${t.name} volume`} type="range" min={0} max={1} step={0.01} value={t.volume} onChange={(e) => setTrack(t.id, { volume: Number(e.target.value) })} />
+    {padPages && pad && <div className="inspector">
+      <label>Pad <select value={pad.id} onChange={(e) => selectPad(Number(e.target.value))}>
+        {state.pads.map((p) => <option key={p.id} value={p.id}>{p.id}. {p.name}</option>)}</select></label>
+      <div className="knob-row">
+        <Knob label="Pad volume" value={pad.volume} min={0} max={1} step={0.01}
+          defaultValue={0.8} format={(v) => `${Math.round(v * 100)}%`}
+          ariaLabel={`Pad ${pad.id} volume`}
+          onChange={(v) => setPadVolume(pad.id, v)} />
+      </div>
+      {pad.sample.name
+        ? <p className="muted">{pad.sample.name} · trim {Math.round(pad.sample.trimStart * 100)}–{Math.round(pad.sample.trimEnd * 100)}%{pad.sample.loop ? ' · loop' : ''}{pad.sample.reverse ? ' · reverse' : ''}</p>
+        : <p className="muted">No sample on this pad in the model.</p>}
+    </div>}
+    {page === 'metronome' && <div className="inspector">
+      <p>Click {state.metronome.on ? 'on' : 'off'} · {Math.round(state.metronome.volume * 100)}%
+        · count-in {state.metronome.countInBars} bar{state.metronome.countInBars === 1 ? '' : 's'}</p>
+      <p className="muted">Kick on odd beats, snare on even. Monitor-only:
+        the click stays out of recordings.</p>
+    </div>}
+    {page === 'settings' && <div className="inspector">
+      <p className="muted">Connection and MCP setup live on the Settings
+        page. Unit firmware {state.unit.firmware}, mod {state.unit.modVersion}.</p>
+    </div>}
+    {['browser', 'routing', 'mirror'].includes(page) && track && pad && (
+      <div className="inspector">
+        <p className="muted">Selected track {track.id} {track.name} ·
+          pad {pad.id} {pad.name} · sequence {state.transport.sequence}
+          {' '}({state.transport.bars} bars) · {state.transport.bpm} BPM</p>
+      </div>)}
+  </aside>;
+}
+
+/** Mixer page: one strip per track, small knobs for volume and pan. */
+export function MixerPanel() {
+  const state = useStore((s) => s.state);
+  const selectedTrack = useStore((s) => s.selectedTrack);
+  const setTrack = useStore((s) => s.setTrack);
+  const selectTrack = useStore((s) => s.selectTrack);
+  return <section className="panel" aria-label="Mixer">
+    <div className="panel-head"><h2>Mixer</h2>
+      <span className="muted">{state.tracks.length} tracks · small knobs: wheel, Shift-fine, drag, double-click reset</span></div>
+    <div className="mixer-strips">{state.tracks.map((t) => (
+      <div key={t.id} className={`mixer-strip${t.id === selectedTrack ? ' selected' : ''}`}>
+        <button className="strip-name" onClick={() => selectTrack(t.id)}
+          title={`Select track ${t.id}`}>
+          {t.color && <span className="track-dot" style={{ background: t.color }} aria-hidden />}
+          {t.id} {t.name}
+        </button>
+        <Knob label="Vol" size="small" value={t.volume} min={0} max={1} step={0.01}
+          defaultValue={0.8} format={(v) => `${Math.round(v * 100)}%`}
+          ariaLabel={`${t.name} volume`}
+          onChange={(v) => setTrack(t.id, { volume: v })} />
+        <Knob label="Pan" size="small" value={t.pan} min={-1} max={1} step={0.01}
+          bipolar defaultValue={0} format={panLabel}
+          ariaLabel={`${t.name} pan`}
+          onChange={(v) => setTrack(t.id, { pan: v })} />
         <div className="row small">
-          <button className={t.mute ? 'toggle on' : 'toggle'} onClick={() => setTrack(t.id, { mute: !t.mute })}>M</button>
-          <button className={t.solo ? 'toggle on solo' : 'toggle'} onClick={() => setTrack(t.id, { solo: !t.solo })}>S</button>
+          <button className={t.mute ? 'toggle on' : 'toggle'} aria-pressed={t.mute}
+            onClick={() => setTrack(t.id, { mute: !t.mute })}>M</button>
+          <button className={t.solo ? 'toggle on solo' : 'toggle'} aria-pressed={t.solo}
+            onClick={() => setTrack(t.id, { solo: !t.solo })}>S</button>
         </div>
       </div>))}</div>
-    {pad && <div className="inspector">
-      <h3>Pad {pad.id} · {pad.name}</h3>
-      {pad.sample.name && <p className="muted">{pad.sample.name} · trim {Math.round(pad.sample.trimStart * 100)}–{Math.round(pad.sample.trimEnd * 100)}%{pad.sample.loop ? ' · loop' : ''}{pad.sample.reverse ? ' · reverse' : ''} — edit in the Sample panel.</p>}
-      <label>Pad volume {Math.round(pad.volume * 100)}%
-        <input type="range" min={0} max={1} step={0.01} value={pad.volume} onChange={(e) => setPadVolume(pad.id, Number(e.target.value))} /></label>
-    </div>}
   </section>;
 }

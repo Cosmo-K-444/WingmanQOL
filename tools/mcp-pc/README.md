@@ -5,6 +5,14 @@ Run the installer on the PC only after the go-ahead for the
 permanent MCP-on-PC install. Nothing here has touched the PC,
 the unit, or any MCP client config.
 
+- The card package serves this package from the unit:
+  - Companion **Settings** page links the download and shows a
+    copy-paste client config with the unit address.
+  - Direct URL: `http://192.168.155.1:7411/api/mcp-pc/wingman-mcp-pc.zip`
+  - The zip keeps the layout below (`tools/mcp-pc/` next to
+    `companion/mcp-server/`); unzip it and follow these steps.
+  - `READ-FIRST.md` on the card carries the same MCP line.
+
 ## What this is
 
 1. The WingmanQOL MCP server (`companion/mcp-server/`, plain

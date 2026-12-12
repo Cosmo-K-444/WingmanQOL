@@ -1,6 +1,6 @@
 # WingmanQOL MCP server
 
-Companion-only MCP server for WingmanQOL (Phase 1 + Phase 2 tools).
+Companion-only MCP server for WingmanQOL (Phase 1 + 2 + 3 tools).
 It lets an MCP client
 (such as Muse) read and control the unit through the companion, over the
 trusted network-over-USB link.
@@ -8,11 +8,14 @@ trusted network-over-USB link.
 - Plain Node 18+, no dependencies.
 - Minimal MCP JSON-RPC: `initialize`, `ping`, `tools/list`, `tools/call`.
 - Transports: stdio (default) and HTTP `POST /mcp`.
-- 52 tools: 34 v1 tools (state, transport, pads, mixer, metronome,
-  files, projects, routing, background jobs) plus 18 Phase 2 tools
-  (below).
+- 81 tools: 34 v1 tools (state, transport, pads, mixer, metronome,
+  files, projects, routing, background jobs), 18 Phase 2 tools,
+  and 29 Phase 3 / page-sync tools (below).
 - Permanent PC install package (prepared, not installed):
   `tools/mcp-pc/` in the repo — guided installer, no silent install.
+  The card package also serves it from the unit at
+  `/api/mcp-pc/wingman-mcp-pc.zip`; the companion Settings page
+  links the download and shows a copy-paste client config.
 
 ## Safety rules
 
@@ -22,6 +25,9 @@ trusted network-over-USB link.
   - `upload_sample` when it would overwrite an existing file
   - Phase 2: `duplicate_track`, `clear_track`, `delete_note`,
     `clear_notes`, `chop_sample`, `apply_sample_trim`
+  - Phase 3: `apply_selection_fades`, `quantize_notes`,
+    `humanize_notes`, `spread_notes`, `delete_sequence`,
+    `clear_song`, `erase_automation`, `clear_automation`
 - Routing refuses both-ways / loopback combinations, with an explanation,
   because they can feed the output back into the input.
 - Pad and parameter calls are rate-limited. `stop` is always allowed.
@@ -41,16 +47,39 @@ trusted network-over-USB link.
    (metadata only), `apply_sample_trim` (confirm; trims the
    sample itself).
 
-Mapping to the unit: in unit mode each Phase 2 tool posts a
+## Phase 3 + page-sync tools
+
+1. Page: `get_page`, `set_companion_page`, `set_mpc_page`
+   (sidebar pages; unit-screen sync `applied: false` until pinned).
+2. F04 Track View: `get_track_view`, `set_track_selection`,
+   `set_selection_loop`, `apply_selection_fades` (confirm).
+3. F05: `set_rec_quantize`, `quantize_notes` (confirm),
+   `humanize_notes` (confirm, deterministic seed),
+   `spread_notes` (confirm).
+4. F17 sequences/song: `create_sequence`, `rename_sequence`,
+   `duplicate_sequence`, `delete_sequence` (confirm),
+   `set_song_chain`, `add_song_step`, `remove_song_step`,
+   `move_song_step`, `clear_song` (confirm), `play_song`.
+   `get_sequences` returns sequences + song + current.
+5. F18 mutes: `get_mutes`, `set_mutes`, `clear_mutes`
+   (stored per sequence, recalled on `select_sequence`).
+6. F19 metronome: `get_metronome_schedule` (count-in first,
+   kick odd beats, snare even, monitor-only click kept out of
+   recordings); `set_metronome` also takes `global` and
+   per-source toggles.
+7. F23 automation: `get_automation`, `add_automation_point`,
+   `erase_automation` (confirm), `clear_automation` (confirm).
+
+Mapping to the unit: in unit mode each Phase 2/3 tool posts a
 same-named service command to `POST /api/command`
 (`{"command": "<tool>", ...}`) and returns the full service
 envelope — `ok`, `applied`, `modelUpdated`, `reason`, `state` —
 so a model-only change (`applied: false`) is never presented
-as applied on the unit. Until a Phase 2 service is installed
-on the unit (separate go-ahead; Phase 2 is built on the VM
-only), the unit refuses these as unknown commands and the MCP
-server surfaces that error instead of faking success. Mock
-mode exercises all 18 against in-memory state.
+as applied on the unit. Until a Phase 2/3 service is installed
+on the unit (separate go-ahead; built on the VM only), the unit
+refuses these as unknown commands and the MCP server surfaces
+that error instead of faking success. Mock mode exercises all
+of them against in-memory state.
 
 ## Run it
 
@@ -115,8 +144,9 @@ HTTP mode: start the server with `--http`, then point the client at
 npm run test:mcp   # from companion/
 ```
 
-Covers `tools/list` (exact v1 + Phase 2 list, 52 tools),
-`get_state`, `trigger_pad`, `set_bpm`, destructive-call refusal
-(including every Phase 2 confirm gate), the routing loopback
-guard, jobs, all Phase 2 tool groups, and the HTTP transport —
-all against mock state.
+Covers `tools/list` (exact v1 + Phase 2 + Phase 3 list, 81
+tools), `get_state`, `trigger_pad`, `set_bpm`, destructive-call
+refusal (including Phase 2/3 confirm gates), the routing
+loopback guard, jobs, all Phase 2 tool groups, Phase 3 page
+sync / F04 / F05 / F17 / F18 / F19 / F23, and the HTTP
+transport — all against mock state.
