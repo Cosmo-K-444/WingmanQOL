@@ -4,7 +4,9 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import assert from 'node:assert';
 
-const EXPECTED = ['get_state','get_project','get_tracks','get_pads','get_sequences','get_parameters','screenshot','play','stop','trigger_pad','set_bpm','select_sequence','select_track','select_pad','set_parameter','set_track_volume','set_pad_volume','set_mute','set_solo','set_knob_fx','set_metronome','list_files','upload_sample','download_file','load_project','save_project','assign_sample_to_pad','get_routing','set_routing_preset','set_direction','set_buffer','start_job','job_status','cancel_job'];
+const EXPECTED = ['get_state','get_project','get_tracks','get_pads','get_sequences','get_parameters','screenshot','play','stop','trigger_pad','set_bpm','select_sequence','select_track','select_pad','set_parameter','set_track_volume','set_pad_volume','set_mute','set_solo','set_knob_fx','set_metronome','list_files','upload_sample','download_file','load_project','save_project','assign_sample_to_pad','get_routing','set_routing_preset','set_direction','set_buffer','start_job','job_status','cancel_job',
+  // Phase 2
+  'rename_track','set_track_pan','duplicate_track','clear_track','get_notes','add_note','delete_note','clear_notes','get_chops','chop_sample','set_chop_point','get_tuner','set_tuner_reference','get_key','set_key','get_sample_trim','set_sample_trim','apply_sample_trim'];
 
 const child = spawn(process.execPath, ['mcp-server/index.mjs'], { env: { ...process.env, MOCK: '1' }, stdio: ['pipe', 'pipe', 'inherit'] });
 const pending = new Map(); let seq = 0;
@@ -25,7 +27,7 @@ try {
   child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
 
   const list = await rpc('tools/list', {});
-  assert.deepEqual(list.result.tools.map((t) => t.name), EXPECTED, 'tool list must match v1 exactly');
+  assert.deepEqual(list.result.tools.map((t) => t.name), EXPECTED, 'tool list must match v1 + Phase 2 exactly');
   console.log(`ok tools/list (${EXPECTED.length} tools)`);
 
   const state = data(await call('get_state'));
@@ -57,6 +59,67 @@ try {
   const job = data(await call('start_job', { type: 'stem_separation' }));
   assert.equal(data(await call('cancel_job', { id: job.id })).status, 'cancelled');
   console.log('ok jobs');
+
+  // assign_sample_to_pad is destructive on the unit, so the MCP
+  // gate must refuse it without confirm too.
+  const refusedAssign = await call('assign_sample_to_pad', { pad: 1, path: '/Samples/Drums/kick-dusty.wav' });
+  assert.equal(refusedAssign.isError, true); assert.match(refusedAssign.content[0].text, /confirm:true/);
+  console.log('ok assign_sample_to_pad confirm gate');
+
+  // --- Phase 2: tracks ---
+  assert.equal(data(await call('rename_track', { track: 1, name: 'Drums' })).track.name, 'Drums');
+  assert.equal(data(await call('set_track_pan', { track: 1, pan: -0.5 })).track.pan, -0.5);
+  assert.equal((await call('set_track_pan', { track: 1, pan: 2 })).isError, true);
+  assert.equal((await call('duplicate_track', { track: 1, targetTrack: 3 })).isError, true, 'duplicate needs confirm');
+  const dup = data(await call('duplicate_track', { track: 1, targetTrack: 3, confirm: true }));
+  assert.equal(dup.track.name, 'Drums copy'); assert.equal(dup.notes.length, 2);
+  assert.equal((await call('clear_track', { track: 3 })).isError, true, 'clear_track needs confirm');
+  const cleared = data(await call('clear_track', { track: 3, confirm: true }));
+  assert.equal(cleared.notesRemoved, 2); assert.equal(cleared.track.name, 'Track 3');
+  console.log('ok phase2 tracks');
+
+  // --- Phase 2: notes ---
+  assert.equal(data(await call('get_notes', { track: 1 })).notes.length, 2);
+  const note = data(await call('add_note', { track: 1, midi: 42, startBeat: 0.5, lengthBeats: 0.25, velocity: 0.8 })).note;
+  assert.equal(note.midi, 42);
+  assert.equal((await call('add_note', { track: 1, midi: 200, startBeat: 0, lengthBeats: 1 })).isError, true);
+  assert.equal((await call('add_note', { track: 1, midi: 42, startBeat: 0, lengthBeats: 0 })).isError, true);
+  assert.equal((await call('delete_note', { noteId: note.id })).isError, true, 'delete_note needs confirm');
+  assert.equal(data(await call('delete_note', { noteId: note.id, confirm: true })).deleted.id, note.id);
+  assert.equal((await call('clear_notes', { track: 2 })).isError, true, 'clear_notes needs confirm');
+  assert.equal(data(await call('clear_notes', { track: 2, confirm: true })).notesRemoved, 1);
+  console.log('ok phase2 notes');
+
+  // --- Phase 2: chop ---
+  assert.deepEqual(data(await call('get_chops', { pad: 14 })).chops, []);
+  assert.equal((await call('chop_sample', { pad: 14, slices: 4 })).isError, true, 'chop_sample needs confirm');
+  const chops = data(await call('chop_sample', { pad: 14, slices: 4, durationSeconds: 2, confirm: true })).chops;
+  assert.equal(chops.length, 4); assert.equal(chops[1].startSeconds, 0.5);
+  const moved = data(await call('set_chop_point', { pad: 14, index: 2, startSeconds: 0.6 })).chop;
+  assert.equal(moved.startSeconds, 0.6); assert.equal(moved.endSeconds, 1);
+  assert.equal((await call('set_chop_point', { pad: 14, index: 9, startSeconds: 0 })).isError, true);
+  console.log('ok phase2 chop');
+
+  // --- Phase 2: tuner + key ---
+  assert.equal(data(await call('get_tuner')).tuner.referenceHz, 440);
+  assert.equal(data(await call('set_tuner_reference', { referenceHz: 442 })).tuner.referenceHz, 442);
+  assert.equal((await call('set_tuner_reference', { referenceHz: 100 })).isError, true);
+  assert.equal(data(await call('get_key')).key.root, 'C');
+  const key = data(await call('set_key', { root: 'Eb', scale: 'dorian', lock: true })).key;
+  assert.deepEqual(key, { root: 'Eb', scale: 'dorian', lock: true });
+  assert.equal((await call('set_key', { root: 'H', scale: 'major' })).isError, true);
+  assert.equal((await call('set_key', { root: 'C', scale: 'whole_tone' })).isError, true);
+  console.log('ok phase2 tuner/key');
+
+  // --- Phase 2: sample trim ---
+  assert.equal(data(await call('get_sample_trim', { pad: 1 })).trim.applied, false);
+  assert.equal((await call('apply_sample_trim', { pad: 1, confirm: true })).isError, true, 'apply before set must fail');
+  const trim = data(await call('set_sample_trim', { pad: 1, startSeconds: 0.1, endSeconds: 1.2, fadeInMs: 5, fadeOutMs: 20 })).trim;
+  assert.equal(trim.endSeconds, 1.2); assert.equal(trim.applied, false);
+  assert.equal((await call('set_sample_trim', { pad: 1, startSeconds: 2, endSeconds: 1 })).isError, true);
+  assert.equal((await call('apply_sample_trim', { pad: 1 })).isError, true, 'apply_sample_trim needs confirm');
+  assert.equal(data(await call('apply_sample_trim', { pad: 1, confirm: true })).trim.applied, true);
+  console.log('ok phase2 sample trim');
 } finally {
   child.stdin.end(); child.kill();
 }

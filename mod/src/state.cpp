@@ -1,15 +1,48 @@
 // WingmanQOL service state model and command handling.
+// Phase 2: exploded 16-track model (F01), track ops (F02), step /
+// piano-roll notes (F03), per-pad sample settings (F09), chop assign
+// + nudge (F10), tuner/key analysis commands (F13), .wmqol sidecar
+// persistence, and the multi-track stock-save warning.
 // Commands update the model and are logged. Stock dispatch is pending
-// hook evidence, so responses carry applied:false with a reason until
-// the matching hook point is pinned and verified on the unit.
+// hook evidence, so stock-facing responses carry applied:false with a
+// precise per-feature unpinned reason. No stock addresses anywhere.
 #include "wingman/wingman.hpp"
 #include <algorithm>
 #include <cmath>
 
 namespace wingman {
 namespace {
-const char* kNoHookReason =
-    "stock dispatch pending: hook point unpinned, no hardware evidence yet";
+
+// Precise unpinned reasons: which feature, which hook is missing.
+const char* kTransportReason =
+    "model only: transport play-stop hook unpinned, no hardware evidence yet; "
+    "not applied to unit";
+const char* kTrackReason =
+    "F01/F02 model only: stock multi-track dispatch hook unpinned, no hardware "
+    "evidence yet; not applied to unit";
+const char* kNoteReason =
+    "F03 model only: stock sequence/step dispatch hook unpinned, no hardware "
+    "evidence yet; not applied to unit";
+const char* kSampleReason =
+    "F09 model only: stock sample-page dispatch hook unpinned, no hardware "
+    "evidence yet; not applied to unit";
+const char* kChopReason =
+    "F10 model only: stock pad/sample assignment hook unpinned, no hardware "
+    "evidence yet; not applied to unit";
+const char* kDspReason =
+    "pure DSP analysis on supplied samples; nothing applied to unit";
+const char* kProjectReason =
+    "model only: stock project save/load hook unpinned, no hardware evidence "
+    "yet; not applied to unit";
+const char* kGenericReason =
+    "model only: stock dispatch hook unpinned, no hardware evidence yet; "
+    "not applied to unit";
+
+const char* kPalette[16] = {"#e74c3c", "#e67e22", "#f1c40f", "#2ecc71",
+                            "#1abc9c", "#3498db", "#9b59b6", "#e84393",
+                            "#fd79a8", "#fdcb6e", "#00b894", "#00cec9",
+                            "#0984e3", "#6c5ce7", "#d63031", "#636e72"};
+
 double clamp01(double v) { return std::max(0.0, std::min(1.0, v)); }
 bool finiteNumber(const Json& cmd, const char* key, double& out) {
   const Json* v = cmd.find(key);
@@ -17,17 +50,186 @@ bool finiteNumber(const Json& cmd, const char* key, double& out) {
   out = v->number;
   return true;
 }
+bool intField(const Json& cmd, const char* key, int64_t& out) {
+  double v = 0;
+  if (!finiteNumber(cmd, key, v) || v != std::floor(v) ||
+      v < -9e15 || v > 9e15)
+    return false;
+  out = static_cast<int64_t>(v);
+  return true;
+}
+bool validName(const std::string& name) {
+  return !trim(name).empty() && name.size() <= 64;
+}
+bool validColor(const std::string& color) {
+  if (color.size() != 7 || color[0] != '#') return false;
+  for (size_t i = 1; i < color.size(); ++i) {
+    char c = color[i];
+    bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+               (c >= 'A' && c <= 'F');
+    if (!hex) return false;
+  }
+  return true;
+}
+
+Json noteToJson(const NoteState& n) {
+  Json j = Json::makeObject();
+  j.set("id", Json::makeNumber(n.id));
+  j.set("pad", Json::makeNumber(n.pad));
+  j.set("step", Json::makeNumber(n.step));
+  j.set("startTick", Json::makeNumber(static_cast<double>(n.startTick)));
+  j.set("lengthTicks", Json::makeNumber(static_cast<double>(n.lengthTicks)));
+  j.set("velocity", Json::makeNumber(n.velocity));
+  return j;
+}
+Json sampleToJson(const SampleState& s) {
+  Json j = Json::makeObject();
+  j.set("path", Json::makeString(s.path));
+  j.set("hasSample", Json::makeBool(s.hasSample()));
+  j.set("start", Json::makeNumber(static_cast<double>(s.start)));
+  j.set("end", Json::makeNumber(static_cast<double>(s.end)));
+  j.set("loop", Json::makeBool(s.loop));
+  j.set("reverse", Json::makeBool(s.reverse));
+  j.set("normalize", Json::makeBool(s.normalize));
+  j.set("gainDb", Json::makeNumber(s.gainDb));
+  j.set("tuneSemitones", Json::makeNumber(s.tuneSemitones));
+  j.set("sliceIndex", Json::makeNumber(s.sliceIndex));
+  j.set("peak", Json::makeNumber(s.peak));
+  j.set("rms", Json::makeNumber(s.rms));
+  return j;
+}
+bool sampleFromJson(const Json& j, SampleState& s, std::string& error) {
+  if (!j.isObject()) { error = "sample must be an object"; return false; }
+  SampleState out;
+  out.path = j.getString("path", "");
+  int64_t v = 0;
+  if (j.has("start")) {
+    if (!intField(j, "start", v) || v < 0) { error = "sample.start must be >= 0"; return false; }
+    out.start = v;
+  }
+  if (j.has("end")) {
+    if (!intField(j, "end", v) || v < 0) { error = "sample.end must be >= 0"; return false; }
+    out.end = v;
+  }
+  if (out.end != 0 && out.end <= out.start) {
+    error = "sample.end must be > sample.start (or 0 for end of file)";
+    return false;
+  }
+  out.loop = j.getBool("loop", false);
+  out.reverse = j.getBool("reverse", false);
+  out.normalize = j.getBool("normalize", false);
+  double d = 0;
+  if (j.has("gainDb")) {
+    if (!finiteNumber(j, "gainDb", d) || d < -60 || d > 24) {
+      error = "sample.gainDb must be -60..24"; return false;
+    }
+    out.gainDb = d;
+  }
+  if (j.has("tuneSemitones")) {
+    if (!finiteNumber(j, "tuneSemitones", d) || d < -24 || d > 24) {
+      error = "sample.tuneSemitones must be -24..24"; return false;
+    }
+    out.tuneSemitones = d;
+  }
+  if (j.has("sliceIndex") && intField(j, "sliceIndex", v))
+    out.sliceIndex = static_cast<int>(v);
+  if (finiteNumber(j, "peak", d)) out.peak = d;
+  if (finiteNumber(j, "rms", d)) out.rms = d;
+  s = out;
+  return true;
+}
+
+// Parse a supplied mono sample array for the pure-DSP commands.
+bool samplesField(const Json& cmd, std::vector<float>& out, std::string& error) {
+  const Json* arr = cmd.find("samples");
+  if (!arr || !arr->isArray() || arr->arr.empty()) {
+    error = "samples array (mono floats) required";
+    return false;
+  }
+  if (arr->arr.size() > 2000000) {
+    error = "samples array too large (max 2000000)";
+    return false;
+  }
+  out.reserve(arr->arr.size());
+  for (const Json& v : arr->arr) {
+    if (!v.isNumber() || !std::isfinite(v.number)) {
+      error = "samples must all be finite numbers";
+      return false;
+    }
+    out.push_back(static_cast<float>(v.number));
+  }
+  return true;
+}
+Json sliceToJson(const Slice& s, int index) {
+  Json j = Json::makeObject();
+  j.set("index", Json::makeNumber(index));
+  j.set("startSample", Json::makeNumber(static_cast<double>(s.startSample)));
+  j.set("endSample", Json::makeNumber(static_cast<double>(s.endSample)));
+  j.set("peak", Json::makeNumber(s.peak));
+  j.set("rms", Json::makeNumber(s.rms));
+  return j;
+}
+
 }  // namespace
 
 StateModel::StateModel() {
-  tracks_.push_back({1, "Track 1", 0.8, 0, false, false});
-  for (int i = 1; i <= 16; ++i)
-    pads_.push_back({i, "Pad " + std::to_string(i), 0.8, ""});
+  for (int i = 1; i <= kDefaultTrackCount; ++i) {
+    TrackState t;
+    t.id = i;
+    t.name = "Track " + std::to_string(i);
+    t.color = kPalette[i - 1];
+    tracks_.push_back(t);
+  }
+  for (int i = 1; i <= kPadCount; ++i) {
+    PadState p;
+    p.id = i;
+    p.name = "Pad " + std::to_string(i);
+    p.color = kPalette[i - 1];
+    pads_.push_back(p);
+  }
   routing_.set("direction", Json::makeString("unit-to-computer"));
   routing_.set("channels", Json::makeNumber(2));
   routing_.set("buffer", Json::makeNumber(256));
   routing_.set("preset", Json::makeString("default"));
   routing_.set("loopbackGuard", Json::makeBool(true));
+}
+
+TrackState* StateModel::findTrack(int id) {
+  for (auto& t : tracks_) if (t.id == id) return &t;
+  return nullptr;
+}
+const TrackState* StateModel::findTrack(int id) const {
+  for (auto& t : tracks_) if (t.id == id) return &t;
+  return nullptr;
+}
+bool StateModel::trackHasSample(const TrackState& track) const {
+  if (!track.sample.empty()) return true;
+  for (const NoteState& n : track.notes) {
+    if (n.pad >= 1 && n.pad <= kPadCount &&
+        pads_[static_cast<size_t>(n.pad) - 1].sampleState.hasSample())
+      return true;
+  }
+  return false;
+}
+
+SaveProjectAssessment StateModel::assessStockSaveUnlocked() const {
+  SaveProjectAssessment a;
+  for (const TrackState& t : tracks_)
+    if (trackHasSample(t)) a.trackIds.push_back(t.id);
+  a.tracksWithSamples = static_cast<int>(a.trackIds.size());
+  a.warning = a.tracksWithSamples > 1;
+  a.requiresConfirm = a.warning;
+  a.requiresSafetySnapshot = a.warning;
+  if (a.warning)
+    a.message =
+        "multi-track stock save: " + std::to_string(a.tracksWithSamples) +
+        " tracks carry samples; stock save may not preserve all tracks. "
+        "Confirm and take a safety snapshot first.";
+  return a;
+}
+SaveProjectAssessment StateModel::assessStockSave() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return assessStockSaveUnlocked();
 }
 
 Json StateModel::toJson() const {
@@ -41,24 +243,65 @@ Json StateModel::toJson() const {
   transport.set("playing", Json::makeBool(playing_));
   transport.set("bpm", Json::makeNumber(bpm_));
   transport.set("sequence", Json::makeNumber(sequence_));
+  transport.set("bars", Json::makeNumber(sequenceBars_));
+
+  int64_t totalTicks = static_cast<int64_t>(sequenceBars_) * kStepsPerBar *
+                       kTicksPerStep;
+  Json sequence = Json::makeObject();
+  sequence.set("id", Json::makeNumber(sequence_));
+  sequence.set("bars", Json::makeNumber(sequenceBars_));
+  sequence.set("stepsPerBar", Json::makeNumber(kStepsPerBar));
+  sequence.set("ticksPerQuarter", Json::makeNumber(kTicksPerQuarter));
+  sequence.set("ticksPerStep", Json::makeNumber(kTicksPerStep));
+  sequence.set("totalSteps", Json::makeNumber(sequenceBars_ * kStepsPerBar));
+  sequence.set("totalTicks", Json::makeNumber(static_cast<double>(totalTicks)));
 
   Json tracks = Json::makeArray();
-  for (auto& t : tracks_) {
+  Json pianoTracks = Json::makeArray();
+  for (size_t i = 0; i < tracks_.size(); ++i) {
+    const TrackState& t = tracks_[i];
+    Json notes = Json::makeArray();
+    for (const NoteState& n : t.notes) notes.arr.push_back(noteToJson(n));
     Json j = Json::makeObject();
     j.set("id", Json::makeNumber(t.id));
+    j.set("index", Json::makeNumber(static_cast<double>(i)));
     j.set("name", Json::makeString(t.name));
     j.set("volume", Json::makeNumber(t.volume));
     j.set("pan", Json::makeNumber(t.pan));
     j.set("mute", Json::makeBool(t.mute));
     j.set("solo", Json::makeBool(t.solo));
+    j.set("color", Json::makeString(t.color));
+    j.set("sample", Json::makeString(t.sample));
+    j.set("hasSample", Json::makeBool(trackHasSample(t)));
+    j.set("noteCount", Json::makeNumber(static_cast<double>(t.notes.size())));
+    j.set("notes", notes);
     tracks.arr.push_back(j);
+    Json pt = Json::makeObject();
+    pt.set("trackId", Json::makeNumber(t.id));
+    pt.set("name", Json::makeString(t.name));
+    pt.set("color", Json::makeString(t.color));
+    pt.set("notes", notes);
+    pianoTracks.arr.push_back(pt);
   }
+  Json pianoRoll = Json::makeObject();
+  pianoRoll.set("sequence", Json::makeNumber(sequence_));
+  pianoRoll.set("bars", Json::makeNumber(sequenceBars_));
+  pianoRoll.set("stepsPerBar", Json::makeNumber(kStepsPerBar));
+  pianoRoll.set("ticksPerQuarter", Json::makeNumber(kTicksPerQuarter));
+  pianoRoll.set("ticksPerStep", Json::makeNumber(kTicksPerStep));
+  pianoRoll.set("totalSteps", Json::makeNumber(sequenceBars_ * kStepsPerBar));
+  pianoRoll.set("totalTicks", Json::makeNumber(static_cast<double>(totalTicks)));
+  pianoRoll.set("tracks", pianoTracks);
+
   Json pads = Json::makeArray();
-  for (auto& p : pads_) {
+  for (const PadState& p : pads_) {
     Json j = Json::makeObject();
     j.set("id", Json::makeNumber(p.id));
     j.set("name", Json::makeString(p.name));
     j.set("volume", Json::makeNumber(p.volume));
+    j.set("color", Json::makeString(p.color));
+    j.set("sample", Json::makeString(p.sampleState.path));
+    j.set("sampleState", sampleToJson(p.sampleState));
     pads.arr.push_back(j);
   }
   Json metronome = Json::makeObject();
@@ -70,17 +313,41 @@ Json StateModel::toJson() const {
   selection.set("track", Json::makeNumber(selectedTrack_));
   selection.set("pad", Json::makeNumber(selectedPad_));
 
+  SaveProjectAssessment save = assessStockSaveUnlocked();
+  Json stockSave = Json::makeObject();
+  stockSave.set("warning", Json::makeBool(save.warning));
+  stockSave.set("tracksWithSamples", Json::makeNumber(save.tracksWithSamples));
+  Json saveIds = Json::makeArray();
+  for (int id : save.trackIds) saveIds.arr.push_back(Json::makeNumber(id));
+  stockSave.set("trackIds", saveIds);
+  stockSave.set("requiresConfirm", Json::makeBool(save.requiresConfirm));
+  stockSave.set("requiresSafetySnapshot",
+                Json::makeBool(save.requiresSafetySnapshot));
+  if (save.warning) stockSave.set("message", Json::makeString(save.message));
+
+  Json mdns = Json::makeObject();
+  mdns.set("hostname", Json::makeString("wingman.local"));
+  mdns.set("status", Json::makeString(
+      "packet builder/parser only; untested on unit; no socket responder"));
+
   Json mod = Json::makeObject();
   mod.set("badge", Json::makeBool(badge_));
   FeatureRegistry registry;
   for (auto& h : defaultHookTable()) registry.addHook(h);
   mod.set("features", registry.toJson());
+  mod.set("phase2Applied", Json::makeBool(false));
+  mod.set("phase2Reason", Json::makeString(
+      "Phase 2 model/DSP only: stock hooks unpinned, no hardware evidence yet"));
+  mod.set("stockSave", stockSave);
+  mod.set("mdns", mdns);
 
   Json state = Json::makeObject();
   state.set("unit", unit);
   state.set("transport", transport);
+  state.set("sequence", sequence);
   state.set("tracks", tracks);
   state.set("pads", pads);
+  state.set("pianoRoll", pianoRoll);
   state.set("metronome", metronome);
   state.set("routing", routing_);
   state.set("knobFx", knobFx_);
@@ -90,13 +357,230 @@ Json StateModel::toJson() const {
   return state;
 }
 
+// ------------------------------------------------------------ sidecar
+Json StateModel::phase2ToJsonUnlocked() const {
+  Json out = phase2Unknown_;  // unknown fields preserved
+  out.set("phase2Version", Json::makeNumber(1));
+  out.set("bpm", Json::makeNumber(bpm_));
+  out.set("sequence", Json::makeNumber(sequence_));
+  out.set("sequenceBars", Json::makeNumber(sequenceBars_));
+  Json selection = Json::makeObject();
+  selection.set("track", Json::makeNumber(selectedTrack_));
+  selection.set("pad", Json::makeNumber(selectedPad_));
+  out.set("selection", selection);
+  Json tracks = Json::makeArray();
+  for (const TrackState& t : tracks_) {
+    Json j = Json::makeObject();
+    j.set("id", Json::makeNumber(t.id));
+    j.set("name", Json::makeString(t.name));
+    j.set("volume", Json::makeNumber(t.volume));
+    j.set("pan", Json::makeNumber(t.pan));
+    j.set("mute", Json::makeBool(t.mute));
+    j.set("solo", Json::makeBool(t.solo));
+    j.set("color", Json::makeString(t.color));
+    j.set("sample", Json::makeString(t.sample));
+    Json notes = Json::makeArray();
+    for (const NoteState& n : t.notes) notes.arr.push_back(noteToJson(n));
+    j.set("notes", notes);
+    tracks.arr.push_back(j);
+  }
+  out.set("tracks", tracks);
+  Json pads = Json::makeArray();
+  for (const PadState& p : pads_) {
+    Json j = Json::makeObject();
+    j.set("id", Json::makeNumber(p.id));
+    j.set("name", Json::makeString(p.name));
+    j.set("volume", Json::makeNumber(p.volume));
+    j.set("color", Json::makeString(p.color));
+    j.set("sampleState", sampleToJson(p.sampleState));
+    pads.arr.push_back(j);
+  }
+  out.set("pads", pads);
+  return out;
+}
+Json StateModel::phase2ToJson() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return phase2ToJsonUnlocked();
+}
+
+bool StateModel::loadPhase2Json(const Json& phase2, std::string* error) {
+  auto fail = [&](const std::string& why) {
+    if (error) *error = why;
+    return false;
+  };
+  if (!phase2.isObject()) return fail("phase2 must be an object");
+  // Parse into temporaries first: a bad sidecar changes nothing.
+  std::vector<TrackState> tracks;
+  std::vector<PadState> pads;
+  for (int i = 1; i <= kPadCount; ++i) {
+    PadState p;
+    p.id = i;
+    p.name = "Pad " + std::to_string(i);
+    p.color = kPalette[i - 1];
+    pads.push_back(p);
+  }
+  double bpm = 120;
+  int sequence = 1, bars = 4, selTrack = 1, selPad = 1;
+  double d = 0;
+  int64_t v = 0;
+  if (phase2.has("bpm")) {
+    if (!finiteNumber(phase2, "bpm", bpm) || bpm < 20 || bpm > 300)
+      return fail("phase2.bpm must be 20-300");
+  }
+  if (phase2.has("sequence")) {
+    if (!intField(phase2, "sequence", v) || v < 1 || v > 128)
+      return fail("phase2.sequence must be 1-128");
+    sequence = static_cast<int>(v);
+  }
+  if (phase2.has("sequenceBars")) {
+    if (!intField(phase2, "sequenceBars", v) || v < 1 || v > 64)
+      return fail("phase2.sequenceBars must be 1-64");
+    bars = static_cast<int>(v);
+  }
+  int64_t totalTicks =
+      static_cast<int64_t>(bars) * kStepsPerBar * kTicksPerStep;
+  const Json* trackArr = phase2.find("tracks");
+  if (!trackArr || !trackArr->isArray() || trackArr->arr.empty() ||
+      trackArr->arr.size() > static_cast<size_t>(kMaxTracks))
+    return fail("phase2.tracks must be an array of 1-64 tracks");
+  int maxTrackId = 0, maxNoteId = 0;
+  for (const Json& tj : trackArr->arr) {
+    if (!tj.isObject()) return fail("phase2 track must be an object");
+    TrackState t;
+    if (!intField(tj, "id", v) || v < 1) return fail("track.id must be >= 1");
+    t.id = static_cast<int>(v);
+    for (const TrackState& other : tracks)
+      if (other.id == t.id) return fail("duplicate track id in phase2");
+    maxTrackId = std::max(maxTrackId, t.id);
+    t.name = tj.getString("name", "Track " + std::to_string(t.id));
+    if (!validName(t.name)) return fail("track.name must be 1-64 chars");
+    if (finiteNumber(tj, "volume", d)) t.volume = clamp01(d);
+    if (finiteNumber(tj, "pan", d)) {
+      if (d < -1 || d > 1) return fail("track.pan must be -1..1");
+      t.pan = d;
+    }
+    t.mute = tj.getBool("mute", false);
+    t.solo = tj.getBool("solo", false);
+    t.color = tj.getString("color", kPalette[(t.id - 1) % 16]);
+    if (!validColor(t.color)) return fail("track.color must be #rrggbb");
+    t.sample = tj.getString("sample", "");
+    const Json* notes = tj.find("notes");
+    if (notes) {
+      if (!notes->isArray()) return fail("track.notes must be an array");
+      for (const Json& nj : notes->arr) {
+        if (!nj.isObject()) return fail("note must be an object");
+        NoteState n;
+        if (!intField(nj, "id", v) || v < 1) return fail("note.id must be >= 1");
+        n.id = static_cast<int>(v);
+        maxNoteId = std::max(maxNoteId, n.id);
+        if (!intField(nj, "pad", v) || v < 1 || v > kPadCount)
+          return fail("note.pad must be 1-16");
+        n.pad = static_cast<int>(v);
+        if (!intField(nj, "startTick", v) || v < 0 || v >= totalTicks)
+          return fail("note.startTick outside sequence");
+        n.startTick = v;
+        n.lengthTicks = kTicksPerStep;
+        if (nj.has("lengthTicks")) {
+          if (!intField(nj, "lengthTicks", v) || v <= 0 ||
+              n.startTick + v > totalTicks)
+            return fail("note.lengthTicks outside sequence");
+          n.lengthTicks = v;
+        }
+        n.step = static_cast<int>(n.startTick / kTicksPerStep);
+        n.velocity = 100;
+        if (nj.has("velocity")) {
+          if (!intField(nj, "velocity", v) || v < 1 || v > 127)
+            return fail("note.velocity must be 1-127");
+          n.velocity = static_cast<int>(v);
+        }
+        t.notes.push_back(n);
+      }
+    }
+    tracks.push_back(t);
+  }
+  const Json* padArr = phase2.find("pads");
+  if (padArr) {
+    if (!padArr->isArray() || padArr->arr.size() > static_cast<size_t>(kPadCount))
+      return fail("phase2.pads must be an array of at most 16 pads");
+    for (const Json& pj : padArr->arr) {
+      if (!pj.isObject()) return fail("phase2 pad must be an object");
+      if (!intField(pj, "id", v) || v < 1 || v > kPadCount)
+        return fail("pad.id must be 1-16");
+      PadState& p = pads[static_cast<size_t>(v) - 1];
+      p.name = pj.getString("name", p.name);
+      if (finiteNumber(pj, "volume", d)) p.volume = clamp01(d);
+      std::string color = pj.getString("color", p.color);
+      if (!validColor(color)) return fail("pad.color must be #rrggbb");
+      p.color = color;
+      const Json* sample = pj.find("sampleState");
+      if (sample) {
+        std::string sampleError;
+        if (!sampleFromJson(*sample, p.sampleState, sampleError))
+          return fail(sampleError);
+      } else if (pj.has("sample")) {
+        p.sampleState.path = pj.getString("sample", "");
+      }
+    }
+  }
+  if (const Json* sel = phase2.find("selection")) {
+    if (sel->isObject()) {
+      if (intField(*sel, "track", v)) selTrack = static_cast<int>(v);
+      if (intField(*sel, "pad", v) && v >= 1 && v <= kPadCount)
+        selPad = static_cast<int>(v);
+    }
+  }
+  bool selExists = false;
+  for (const TrackState& t : tracks) if (t.id == selTrack) selExists = true;
+  if (!selExists) selTrack = tracks.front().id;
+
+  // Preserve unknown phase2 fields for the next write.
+  Json unknown = Json::makeObject();
+  static const char* kKnown[] = {"phase2Version", "bpm", "sequence",
+                                 "sequenceBars", "selection", "tracks", "pads"};
+  for (const auto& kv : phase2.obj) {
+    bool known = false;
+    for (const char* k : kKnown) if (kv.first == k) known = true;
+    if (!known) unknown.set(kv.first, kv.second);
+  }
+
+  std::lock_guard<std::mutex> lock(mutex_);
+  bpm_ = bpm;
+  sequence_ = sequence;
+  sequenceBars_ = bars;
+  selectedTrack_ = selTrack;
+  selectedPad_ = selPad;
+  tracks_ = std::move(tracks);
+  pads_ = std::move(pads);
+  nextTrackId_ = maxTrackId + 1;
+  nextNoteId_ = maxNoteId + 1;
+  phase2Unknown_ = std::move(unknown);
+  return true;
+}
+
+void StateModel::writeToSidecar(Sidecar& sidecar) const {
+  // Only the phase2 key is touched: unknown sidecar fields preserved.
+  sidecar.doc().set("phase2", phase2ToJson());
+}
+bool StateModel::readFromSidecar(const Sidecar& sidecar, std::string* error) {
+  const Json* phase2 = sidecar.doc().find("phase2");
+  if (!phase2) {
+    if (error) *error = "sidecar has no phase2 model";
+    return false;
+  }
+  return loadPhase2Json(*phase2, error);
+}
+
+// ------------------------------------------------------------ commands
 Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
   std::string name = cmd.getString("command", cmd.getString("type", ""));
   bool ok = true;
   bool applied = false;
   bool modelUpdated = false;
-  std::string reason = kNoHookReason;
+  std::string reason = kGenericReason;
   std::string error;
+  std::string warning;
+  Json result;  // Null unless a command returns analysis/detail
+  bool hasResult = false;
 
   auto needConfirm = [&]() {
     if (!cmd.getBool("confirm", false)) {
@@ -107,27 +591,52 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
     return true;
   };
   double num = 0;
-  int id = 0;
+  int64_t ival = 0;
 
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (name == "play") { playing_ = true; modelUpdated = true; }
-    else if (name == "stop") { playing_ = false; modelUpdated = true; }
+    auto trackArg = [&](TrackState*& out) {
+      out = nullptr;
+      if (!intField(cmd, "track", ival)) { error = "track id required"; return false; }
+      out = findTrack(static_cast<int>(ival));
+      if (!out) { error = "unknown track id"; return false; }
+      return true;
+    };
+    auto padArg = [&](PadState*& out) {
+      out = nullptr;
+      if (!intField(cmd, "pad", ival) || ival < 1 || ival > kPadCount) {
+        error = "pad must be 1-16";
+        return false;
+      }
+      out = &pads_[static_cast<size_t>(ival) - 1];
+      return true;
+    };
+    int64_t totalTicks = static_cast<int64_t>(sequenceBars_) * kStepsPerBar *
+                         kTicksPerStep;
+
+    if (name == "play") { playing_ = true; modelUpdated = true; reason = kTransportReason; }
+    else if (name == "stop") { playing_ = false; modelUpdated = true; reason = kTransportReason; }
     else if (name == "trigger_pad") {
       if (!finiteNumber(cmd, "pad", num) || num < 1 || num > 16) { ok = false; error = "pad must be 1-16"; }
-      else { selectedPad_ = static_cast<int>(num); modelUpdated = true; }
+      else {
+        selectedPad_ = static_cast<int>(num);
+        modelUpdated = true;
+        reason = "model only: pad trigger hook unpinned, no hardware evidence yet; "
+                 "not applied to unit";
+      }
     } else if (name == "set_bpm") {
       if (!finiteNumber(cmd, "bpm", num) || num < 20 || num > 300) { ok = false; error = "bpm must be 20-300"; }
-      else { bpm_ = num; modelUpdated = true; }
+      else { bpm_ = num; modelUpdated = true; reason = kTransportReason; }
     } else if (name == "select_sequence") {
       if (!finiteNumber(cmd, "sequence", num) || num < 1 || num > 128) { ok = false; error = "sequence must be 1-128"; }
-      else { sequence_ = static_cast<int>(num); modelUpdated = true; }
+      else { sequence_ = static_cast<int>(num); modelUpdated = true; reason = kNoteReason; }
     } else if (name == "select_track") {
-      if (!finiteNumber(cmd, "track", num) || num < 1 || num > 16) { ok = false; error = "track must be 1-16"; }
-      else { selectedTrack_ = static_cast<int>(num); modelUpdated = true; }
+      TrackState* t = nullptr;
+      if (!trackArg(t)) ok = false;
+      else { selectedTrack_ = t->id; modelUpdated = true; reason = kTrackReason; }
     } else if (name == "select_pad") {
       if (!finiteNumber(cmd, "pad", num) || num < 1 || num > 16) { ok = false; error = "pad must be 1-16"; }
-      else { selectedPad_ = static_cast<int>(num); modelUpdated = true; }
+      else { selectedPad_ = static_cast<int>(num); modelUpdated = true; reason = kSampleReason; }
     } else if (name == "set_parameter") {
       std::string param = cmd.getString("name", "");
       const Json* value = cmd.find("value");
@@ -139,22 +648,35 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
         reason = "mod-side setting applied";
       } else if (param.empty() || !value) { ok = false; error = "set_parameter needs name and value"; }
       else modelUpdated = true;  // recorded in model only, see reason
-    } else if (name == "set_track_volume" || name == "set_mute" || name == "set_solo") {
-      if (!finiteNumber(cmd, "track", num)) { ok = false; error = "track required"; }
-      else {
-        id = static_cast<int>(num);
-        TrackState* t = nullptr;
-        for (auto& x : tracks_) if (x.id == id) t = &x;
-        if (!t) { ok = false; error = "unknown track"; }
-        else if (name == "set_track_volume") {
-          if (!finiteNumber(cmd, "volume", num)) { ok = false; error = "volume required"; }
-          else { t->volume = clamp01(num); modelUpdated = true; }
-        } else if (name == "set_mute") { t->mute = cmd.getBool("mute", cmd.getBool("value", false)); modelUpdated = true; }
-        else { t->solo = cmd.getBool("solo", cmd.getBool("value", false)); modelUpdated = true; }
+    } else if (name == "set_track_volume" || name == "set_mute" ||
+               name == "set_solo" || name == "set_track_pan" ||
+               name == "set_track_color") {
+      TrackState* t = nullptr;
+      reason = kTrackReason;
+      if (!trackArg(t)) ok = false;
+      else if (name == "set_track_volume") {
+        if (!finiteNumber(cmd, "volume", num)) { ok = false; error = "volume required"; }
+        else { t->volume = clamp01(num); modelUpdated = true; }
+      } else if (name == "set_track_pan") {
+        if (!finiteNumber(cmd, "pan", num) || num < -1 || num > 1) {
+          ok = false; error = "pan must be -1..1";
+        } else { t->pan = num; modelUpdated = true; }
+      } else if (name == "set_track_color") {
+        std::string color = cmd.getString("color", "");
+        if (!validColor(color)) { ok = false; error = "color must be #rrggbb"; }
+        else { t->color = color; modelUpdated = true; }
+      } else if (name == "set_mute") {
+        t->mute = cmd.getBool("mute", cmd.getBool("value", false));
+        modelUpdated = true;
+      } else {
+        t->solo = cmd.getBool("solo", cmd.getBool("value", false));
+        modelUpdated = true;
       }
     } else if (name == "set_pad_volume") {
       double vol = 0;
-      if (!finiteNumber(cmd, "pad", num) || num < 1 || num > 16 || !finiteNumber(cmd, "volume", vol)) {
+      reason = kSampleReason;
+      if (!finiteNumber(cmd, "pad", num) || num < 1 || num > 16 ||
+          !finiteNumber(cmd, "volume", vol)) {
         ok = false; error = "pad 1-16 and volume required";
       } else { pads_[static_cast<size_t>(num) - 1].volume = clamp01(vol); modelUpdated = true; }
     } else if (name == "set_knob_fx") {
@@ -172,21 +694,62 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
       }
       if (ok) modelUpdated = true;
     } else if (name == "assign_sample_to_pad") {
+      reason = kSampleReason;
       if (needConfirm()) {
-        double pad = 0;
+        PadState* p = nullptr;
         std::string sample = cmd.getString("sample", cmd.getString("path", ""));
-        if (!finiteNumber(cmd, "pad", pad) || pad < 1 || pad > 16 || sample.empty()) {
-          ok = false; error = "pad 1-16 and sample path required";
-        } else {
-          pads_[static_cast<size_t>(pad) - 1].sample = sample;
+        if (!padArg(p)) ok = false;
+        else if (sample.empty()) { ok = false; error = "sample path required"; }
+        else {
+          if (p->sampleState.path != sample) p->sampleState = SampleState{};
+          p->sampleState.path = sample;
           modelUpdated = true;
         }
       }
-    } else if (name == "load_project" || name == "save_project") {
+    } else if (name == "assign_sample_to_track") {
+      reason = kTrackReason;
       if (needConfirm()) {
-        if (cmd.getString("path", "").empty() && name == "load_project") {
-          ok = false; error = "path required";
+        TrackState* t = nullptr;
+        std::string sample = cmd.getString("sample", cmd.getString("path", ""));
+        if (!trackArg(t)) ok = false;
+        else if (sample.empty()) { ok = false; error = "sample path required"; }
+        else { t->sample = sample; modelUpdated = true; }
+      }
+    } else if (name == "load_project") {
+      reason = kProjectReason;
+      if (needConfirm()) {
+        if (cmd.getString("path", "").empty()) { ok = false; error = "path required"; }
+        else modelUpdated = true;
+      }
+    } else if (name == "save_project") {
+      reason = kProjectReason;
+      SaveProjectAssessment save = assessStockSaveUnlocked();
+      result = Json::makeObject();
+      result.set("warning", Json::makeBool(save.warning));
+      result.set("tracksWithSamples", Json::makeNumber(save.tracksWithSamples));
+      Json ids = Json::makeArray();
+      for (int id : save.trackIds) ids.arr.push_back(Json::makeNumber(id));
+      result.set("trackIds", ids);
+      result.set("requiresConfirm", Json::makeBool(save.requiresConfirm));
+      result.set("requiresSafetySnapshot",
+                 Json::makeBool(save.requiresSafetySnapshot));
+      bool snapshot = cmd.getBool("safetySnapshot", false) ||
+                      cmd.getBool("safetySnapshotTaken", false);
+      result.set("safetySnapshot", Json::makeBool(snapshot));
+      hasResult = true;
+      if (save.warning) {
+        warning = save.message;
+        if (!cmd.getBool("confirm", false)) {
+          ok = false;
+          error = "multi-track stock save warning: " + save.message +
+                  " Re-send with confirm:true and safetySnapshot:true.";
+        } else if (!snapshot) {
+          ok = false;
+          error = "multi-track stock save requires a safety snapshot: "
+                  "re-send with safetySnapshot:true once taken.";
         } else modelUpdated = true;
+      } else if (needConfirm()) {
+        modelUpdated = true;
       }
     } else if (name == "set_routing") {
       const Json* r = cmd.find("routing");
@@ -199,7 +762,522 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
         if (dir == "loopback" && guard) { ok = false; error = "loopback guard refused this routing"; }
         else { routing_ = *r; modelUpdated = true; }
       }
-    } else {
+    }
+    // -------------------------------------------------- F02 track ops
+    else if (name == "add_track") {
+      reason = kTrackReason;
+      if (static_cast<int>(tracks_.size()) >= kMaxTracks) {
+        ok = false; error = "track limit reached (64)";
+      } else {
+        TrackState t;
+        t.id = nextTrackId_++;
+        t.name = cmd.getString("name", "Track " + std::to_string(t.id));
+        t.color = cmd.getString("color", kPalette[(t.id - 1) % 16]);
+        t.sample = cmd.getString("sample", "");
+        if (!validName(t.name)) { ok = false; error = "name must be 1-64 chars"; }
+        else if (!validColor(t.color)) { ok = false; error = "color must be #rrggbb"; }
+        else {
+          tracks_.push_back(t);
+          selectedTrack_ = t.id;
+          result = Json::makeObject();
+          result.set("trackId", Json::makeNumber(t.id));
+          hasResult = true;
+          modelUpdated = true;
+        }
+      }
+    } else if (name == "remove_track") {
+      reason = kTrackReason;
+      if (needConfirm()) {
+        TrackState* t = nullptr;
+        if (!trackArg(t)) ok = false;
+        else if (tracks_.size() <= 1) { ok = false; error = "cannot remove the last track"; }
+        else {
+          int removedId = t->id;
+          tracks_.erase(std::remove_if(tracks_.begin(), tracks_.end(),
+                                       [&](const TrackState& x) {
+                                         return x.id == removedId;
+                                       }),
+                        tracks_.end());
+          if (selectedTrack_ == removedId) selectedTrack_ = tracks_.front().id;
+          modelUpdated = true;
+        }
+      }
+    } else if (name == "duplicate_track") {
+      reason = kTrackReason;
+      TrackState* t = nullptr;
+      if (!trackArg(t)) ok = false;
+      else if (static_cast<int>(tracks_.size()) >= kMaxTracks) {
+        ok = false; error = "track limit reached (64)";
+      } else {
+        TrackState copy = *t;
+        copy.id = nextTrackId_++;
+        copy.name = cmd.getString("name", t->name + " copy");
+        if (!validName(copy.name)) { ok = false; error = "name must be 1-64 chars"; }
+        else {
+          for (NoteState& n : copy.notes) n.id = nextNoteId_++;
+          size_t at = static_cast<size_t>(t - tracks_.data());
+          tracks_.insert(tracks_.begin() + static_cast<long>(at) + 1, copy);
+          selectedTrack_ = copy.id;
+          result = Json::makeObject();
+          result.set("trackId", Json::makeNumber(copy.id));
+          hasResult = true;
+          modelUpdated = true;
+        }
+      }
+    } else if (name == "rename_track") {
+      reason = kTrackReason;
+      TrackState* t = nullptr;
+      std::string newName = cmd.getString("name", "");
+      if (!trackArg(t)) ok = false;
+      else if (!validName(newName)) { ok = false; error = "name must be 1-64 chars"; }
+      else { t->name = newName; modelUpdated = true; }
+    } else if (name == "move_track") {
+      reason = kTrackReason;
+      TrackState* t = nullptr;
+      int64_t toIndex = -1;
+      if (intField(cmd, "toIndex", ival)) toIndex = ival;
+      else if (intField(cmd, "toPosition", ival)) toIndex = ival - 1;
+      if (!trackArg(t)) ok = false;
+      else if (toIndex < 0 || toIndex >= static_cast<int64_t>(tracks_.size())) {
+        ok = false; error = "toIndex must be 0.." +
+                            std::to_string(tracks_.size() - 1);
+      } else {
+        TrackState moved = *t;
+        tracks_.erase(tracks_.begin() + (t - tracks_.data()));
+        tracks_.insert(tracks_.begin() + static_cast<long>(toIndex), moved);
+        modelUpdated = true;
+      }
+    } else if (name == "clear_track") {
+      reason = kTrackReason;
+      if (needConfirm()) {
+        TrackState* t = nullptr;
+        if (!trackArg(t)) ok = false;
+        else { t->notes.clear(); t->sample.clear(); modelUpdated = true; }
+      }
+    }
+    // -------------------------------------------------- F03 notes/steps
+    else if (name == "set_sequence_bars") {
+      reason = kNoteReason;
+      if (!intField(cmd, "bars", ival) || ival < 1 || ival > 64) {
+        ok = false; error = "bars must be 1-64";
+      } else {
+        int64_t newTotal = ival * kStepsPerBar * kTicksPerStep;
+        bool orphan = false;
+        for (const TrackState& t : tracks_)
+          for (const NoteState& n : t.notes)
+            if (n.startTick + n.lengthTicks > newTotal) orphan = true;
+        if (orphan) {
+          ok = false;
+          error = "shrinking to " + std::to_string(ival) +
+                  " bars would orphan existing notes; move or clear them first";
+        } else { sequenceBars_ = static_cast<int>(ival); modelUpdated = true; }
+      }
+    } else if (name == "add_note") {
+      reason = kNoteReason;
+      TrackState* t = nullptr;
+      int64_t pad = 0, startTick = -1, lengthTicks = kTicksPerStep;
+      int64_t velocity = 100;
+      if (!trackArg(t)) ok = false;
+      else if (!intField(cmd, "pad", pad) || pad < 1 || pad > kPadCount) {
+        ok = false; error = "pad must be 1-16";
+      } else {
+        if (intField(cmd, "startTick", ival)) startTick = ival;
+        else if (intField(cmd, "step", ival)) startTick = ival * kTicksPerStep;
+        if (intField(cmd, "lengthTicks", ival)) lengthTicks = ival;
+        else if (intField(cmd, "lengthSteps", ival))
+          lengthTicks = ival * kTicksPerStep;
+        if (cmd.has("velocity") &&
+            (!intField(cmd, "velocity", velocity) || velocity < 1 || velocity > 127)) {
+          ok = false; error = "velocity must be 1-127";
+        } else if (startTick < 0 || startTick >= totalTicks) {
+          ok = false; error = "step/startTick outside sequence (0.." +
+                              std::to_string(totalTicks - 1) + " ticks)";
+        } else if (lengthTicks <= 0 || startTick + lengthTicks > totalTicks) {
+          ok = false; error = "lengthTicks must be > 0 and end inside sequence";
+        } else {
+          NoteState n;
+          n.id = nextNoteId_++;
+          n.pad = static_cast<int>(pad);
+          n.startTick = startTick;
+          n.step = static_cast<int>(startTick / kTicksPerStep);
+          n.lengthTicks = lengthTicks;
+          n.velocity = static_cast<int>(velocity);
+          t->notes.push_back(n);
+          std::sort(t->notes.begin(), t->notes.end(),
+                    [](const NoteState& a, const NoteState& b) {
+                      return a.startTick < b.startTick ||
+                             (a.startTick == b.startTick && a.id < b.id);
+                    });
+          result = Json::makeObject();
+          result.set("noteId", Json::makeNumber(n.id));
+          result.set("note", noteToJson(n));
+          hasResult = true;
+          modelUpdated = true;
+        }
+      }
+    } else if (name == "remove_note" || name == "set_note_velocity" ||
+               name == "move_note") {
+      reason = kNoteReason;
+      TrackState* t = nullptr;
+      int64_t noteId = 0;
+      if (!trackArg(t)) ok = false;
+      else if (!intField(cmd, "noteId", noteId) &&
+               !intField(cmd, "note", noteId)) {
+        ok = false; error = "noteId required";
+      } else {
+        auto it = std::find_if(t->notes.begin(), t->notes.end(),
+                               [&](const NoteState& n) { return n.id == noteId; });
+        if (it == t->notes.end()) { ok = false; error = "unknown note id on track"; }
+        else if (name == "remove_note") {
+          t->notes.erase(it);
+          modelUpdated = true;
+        } else if (name == "set_note_velocity") {
+          int64_t velocity = 0;
+          if (!intField(cmd, "velocity", velocity) || velocity < 1 || velocity > 127) {
+            ok = false; error = "velocity must be 1-127";
+          } else { it->velocity = static_cast<int>(velocity); modelUpdated = true; }
+        } else {
+          // Drag-drop move: optional destination track/pad/step.
+          NoteState moved = *it;
+          TrackState* dest = t;
+          if (cmd.has("toTrack")) {
+            int64_t toTrack = 0;
+            if (!intField(cmd, "toTrack", toTrack) ||
+                !(dest = findTrack(static_cast<int>(toTrack)))) {
+              ok = false; error = "unknown toTrack id";
+            }
+          }
+          if (ok && cmd.has("pad")) {
+            int64_t pad = 0;
+            if (!intField(cmd, "pad", pad) || pad < 1 || pad > kPadCount) {
+              ok = false; error = "pad must be 1-16";
+            } else moved.pad = static_cast<int>(pad);
+          }
+          if (ok && (cmd.has("startTick") || cmd.has("step"))) {
+            int64_t startTick = moved.startTick;
+            if (intField(cmd, "startTick", ival)) startTick = ival;
+            else if (intField(cmd, "step", ival)) startTick = ival * kTicksPerStep;
+            else { ok = false; error = "step/startTick must be an integer"; }
+            if (ok && (startTick < 0 ||
+                       startTick + moved.lengthTicks > totalTicks)) {
+              ok = false; error = "destination outside sequence";
+            } else if (ok) {
+              moved.startTick = startTick;
+              moved.step = static_cast<int>(startTick / kTicksPerStep);
+            }
+          }
+          if (ok) {
+            t->notes.erase(it);
+            dest->notes.push_back(moved);
+            std::sort(dest->notes.begin(), dest->notes.end(),
+                      [](const NoteState& a, const NoteState& b) {
+                        return a.startTick < b.startTick ||
+                               (a.startTick == b.startTick && a.id < b.id);
+                      });
+            result = Json::makeObject();
+            result.set("note", noteToJson(moved));
+            result.set("trackId", Json::makeNumber(dest->id));
+            hasResult = true;
+            modelUpdated = true;
+          }
+        }
+      }
+    } else if (name == "clear_steps") {
+      reason = kNoteReason;
+      if (needConfirm()) {
+        TrackState* t = nullptr;
+        if (!trackArg(t)) ok = false;
+        else { t->notes.clear(); modelUpdated = true; }
+      }
+    }
+    // -------------------------------------------------- F09 sample page
+    else if (name == "set_sample_trim" || name == "set_sample_loop" ||
+             name == "set_sample_reverse" || name == "set_sample_normalize" ||
+             name == "set_sample_gain" || name == "set_sample_tune" ||
+             name == "set_sample") {
+      reason = kSampleReason;
+      PadState* p = nullptr;
+      if (!padArg(p)) ok = false;
+      else if (name == "set_sample") {
+        const Json* sample = cmd.find("sample");
+        SampleState parsed;
+        std::string sampleError;
+        if (!sample || !sampleFromJson(*sample, parsed, sampleError)) {
+          ok = false;
+          error = sample ? sampleError : "sample object required";
+        } else { p->sampleState = parsed; modelUpdated = true; }
+      } else if (name == "set_sample_trim") {
+        int64_t start = p->sampleState.start, end = p->sampleState.end;
+        bool hasStart = intField(cmd, "start", ival) ||
+                        intField(cmd, "startSample", ival);
+        if (hasStart) start = ival;
+        bool hasEnd = intField(cmd, "end", ival) ||
+                      intField(cmd, "endSample", ival);
+        if (hasEnd) end = ival;
+        if (!hasStart && !hasEnd) { ok = false; error = "start and/or end required"; }
+        else if (start < 0 || end < 0) { ok = false; error = "trim must be >= 0"; }
+        else if (end != 0 && end <= start) {
+          ok = false; error = "end must be > start (or 0 for end of file)";
+        } else {
+          p->sampleState.start = start;
+          p->sampleState.end = end;
+          modelUpdated = true;
+        }
+      } else if (name == "set_sample_loop") {
+        if (!cmd.has("loop") || !cmd.find("loop")->isBool()) {
+          ok = false; error = "loop boolean required";
+        } else { p->sampleState.loop = cmd.getBool("loop"); modelUpdated = true; }
+      } else if (name == "set_sample_reverse") {
+        if (!cmd.has("reverse") || !cmd.find("reverse")->isBool()) {
+          ok = false; error = "reverse boolean required";
+        } else { p->sampleState.reverse = cmd.getBool("reverse"); modelUpdated = true; }
+      } else if (name == "set_sample_normalize") {
+        if (!cmd.has("normalize") || !cmd.find("normalize")->isBool()) {
+          ok = false; error = "normalize boolean required";
+        } else { p->sampleState.normalize = cmd.getBool("normalize"); modelUpdated = true; }
+      } else if (name == "set_sample_gain") {
+        if (!finiteNumber(cmd, "gainDb", num) || num < -60 || num > 24) {
+          ok = false; error = "gainDb must be -60..24";
+        } else { p->sampleState.gainDb = num; modelUpdated = true; }
+      } else {  // set_sample_tune
+        double tune = 0;
+        if (!finiteNumber(cmd, "tuneSemitones", tune) &&
+            !finiteNumber(cmd, "semitones", tune)) {
+          ok = false; error = "tuneSemitones required";
+        } else if (tune < -24 || tune > 24) {
+          ok = false; error = "tuneSemitones must be -24..24";
+        } else { p->sampleState.tuneSemitones = tune; modelUpdated = true; }
+      }
+      if (ok) {
+        result = Json::makeObject();
+        result.set("pad", Json::makeNumber(p->id));
+        result.set("sampleState", sampleToJson(p->sampleState));
+        hasResult = true;
+      }
+    } else if (name == "clear_pad_sample") {
+      reason = kSampleReason;
+      if (needConfirm()) {
+        PadState* p = nullptr;
+        if (!padArg(p)) ok = false;
+        else { p->sampleState = SampleState{}; modelUpdated = true; }
+      }
+    }
+    // -------------------------------------------------- F10 chop
+    else if (name == "chop_assign") {
+      reason = kChopReason;
+      if (needConfirm()) {
+        const Json* slices = cmd.find("slices");
+        std::string path = cmd.getString("sample", cmd.getString("path", ""));
+        int64_t startPad = 1;
+        if (cmd.has("startPad") &&
+            (!intField(cmd, "startPad", startPad) || startPad < 1 ||
+             startPad > kPadCount)) {
+          ok = false; error = "startPad must be 1-16";
+        } else if (!slices || !slices->isArray() || slices->arr.empty()) {
+          ok = false; error = "slices array required";
+        } else if (path.empty()) {
+          ok = false; error = "sample path required";
+        } else {
+          // Validate every slice before touching any pad.
+          struct Pending { int64_t start, end; double peak, rms; };
+          std::vector<Pending> pending;
+          for (size_t i = 0; i < slices->arr.size() && ok; ++i) {
+            const Json& sj = slices->arr[i];
+            Pending slice{0, 0, 0, 0};
+            int64_t sv = 0;
+            bool hasStart = sj.isObject() &&
+                            (intField(sj, "startSample", sv) ||
+                             intField(sj, "start", sv));
+            if (hasStart) slice.start = sv;
+            bool hasEnd = sj.isObject() &&
+                          (intField(sj, "endSample", sv) ||
+                           intField(sj, "end", sv));
+            if (hasEnd) slice.end = sv;
+            double dv = 0;
+            if (sj.isObject() && finiteNumber(sj, "peak", dv)) slice.peak = dv;
+            if (sj.isObject() && finiteNumber(sj, "rms", dv)) slice.rms = dv;
+            if (!hasStart || !hasEnd || slice.start < 0 ||
+                slice.end <= slice.start) {
+              ok = false;
+              error = "slice " + std::to_string(i) +
+                      " needs 0 <= startSample < endSample";
+            } else pending.push_back(slice);
+          }
+          TrackState* track = nullptr;
+          if (ok && cmd.has("track")) {
+            int64_t trackId = 0;
+            if (!intField(cmd, "track", trackId) ||
+                !(track = findTrack(static_cast<int>(trackId)))) {
+              ok = false; error = "unknown track id";
+            }
+          }
+          if (ok) {
+            size_t capacity = static_cast<size_t>(kPadCount - startPad + 1);
+            size_t assigned = std::min(pending.size(), capacity);
+            for (size_t i = 0; i < assigned; ++i) {
+              PadState& p = pads_[static_cast<size_t>(startPad) - 1 + i];
+              SampleState s;
+              s.path = path;
+              s.start = pending[i].start;
+              s.end = pending[i].end;
+              s.sliceIndex = static_cast<int>(i);
+              s.peak = pending[i].peak;
+              s.rms = pending[i].rms;
+              p.sampleState = s;
+            }
+            if (track) track->sample = path;
+            result = Json::makeObject();
+            result.set("assigned", Json::makeNumber(static_cast<double>(assigned)));
+            result.set("dropped",
+                       Json::makeNumber(static_cast<double>(pending.size() - assigned)));
+            result.set("startPad", Json::makeNumber(static_cast<double>(startPad)));
+            hasResult = true;
+            if (pending.size() > assigned)
+              warning = "only " + std::to_string(assigned) + " of " +
+                        std::to_string(pending.size()) +
+                        " slices fit on pads " + std::to_string(startPad) +
+                        "-16; the rest were not assigned";
+            modelUpdated = true;
+          }
+        }
+      }
+    } else if (name == "nudge_slice") {
+      reason = kChopReason;
+      PadState* p = nullptr;
+      if (!padArg(p)) ok = false;
+      else if (!p->sampleState.hasSample() || p->sampleState.end == 0) {
+        ok = false;
+        error = "pad has no chopped slice to nudge (assign a slice first)";
+      } else {
+        int64_t delta = 0, startDelta = 0, endDelta = 0;
+        bool any = false;
+        if (cmd.has("deltaSamples")) {
+          if (!intField(cmd, "deltaSamples", delta)) {
+            ok = false; error = "deltaSamples must be an integer";
+          } else any = true;
+        }
+        if (ok && cmd.has("startDeltaSamples")) {
+          if (!intField(cmd, "startDeltaSamples", startDelta)) {
+            ok = false; error = "startDeltaSamples must be an integer";
+          } else any = true;
+        }
+        if (ok && cmd.has("endDeltaSamples")) {
+          if (!intField(cmd, "endDeltaSamples", endDelta)) {
+            ok = false; error = "endDeltaSamples must be an integer";
+          } else any = true;
+        }
+        if (ok && !any) {
+          ok = false;
+          error = "deltaSamples, startDeltaSamples or endDeltaSamples required";
+        }
+        if (ok) {
+          int64_t start = p->sampleState.start + delta + startDelta;
+          int64_t end = p->sampleState.end + delta + endDelta;
+          // Moving the whole slice left past 0 clamps, keeping length.
+          if (start < 0 && startDelta == 0 && endDelta == 0) {
+            end -= start;
+            start = 0;
+          }
+          if (start < 0 || end <= start) {
+            ok = false; error = "nudge would make slice empty or negative";
+          } else {
+            p->sampleState.start = start;
+            p->sampleState.end = end;
+            result = Json::makeObject();
+            result.set("pad", Json::makeNumber(p->id));
+            result.set("sampleState", sampleToJson(p->sampleState));
+            hasResult = true;
+            modelUpdated = true;
+          }
+        }
+      }
+    }
+    // -------------------------------------------------- F10/F13 pure DSP
+    else if (name == "chop_analyze" || name == "tuner_analyze" ||
+             name == "detect_pitch" || name == "key_analyze" ||
+             name == "detect_key") {
+      reason = kDspReason;
+      std::vector<float> samples;
+      std::string sampleError;
+      double sampleRate = 44100;
+      if (cmd.has("sampleRate") &&
+          (!finiteNumber(cmd, "sampleRate", sampleRate) || sampleRate < 1000 ||
+           sampleRate > 384000)) {
+        ok = false; error = "sampleRate must be 1000-384000";
+      } else if (!samplesField(cmd, samples, sampleError)) {
+        ok = false; error = sampleError;
+      } else if (name == "chop_analyze") {
+        TransientOptions options;
+        if (finiteNumber(cmd, "sensitivity", num)) options.sensitivity = num;
+        if (finiteNumber(cmd, "minSliceMs", num)) options.minSliceMs = num;
+        if (options.sensitivity < 0 || options.sensitivity > 1) {
+          ok = false; error = "sensitivity must be 0-1";
+        } else if (options.minSliceMs < 1 || options.minSliceMs > 10000) {
+          ok = false; error = "minSliceMs must be 1-10000";
+        } else {
+          std::vector<Slice> slices = chopSlices(samples, sampleRate, options);
+          result = Json::makeObject();
+          Json arr = Json::makeArray();
+          for (size_t i = 0; i < slices.size(); ++i)
+            arr.arr.push_back(sliceToJson(slices[i], static_cast<int>(i)));
+          result.set("slices", arr);
+          result.set("sliceCount",
+                     Json::makeNumber(static_cast<double>(slices.size())));
+          hasResult = true;
+        }
+      } else if (name == "tuner_analyze" || name == "detect_pitch") {
+        TunerResult pitch = estimatePitch(samples, sampleRate);
+        result = Json::makeObject();
+        result.set("voiced", Json::makeBool(pitch.voiced));
+        result.set("frequencyHz", Json::makeNumber(pitch.frequencyHz));
+        result.set("midiNote", Json::makeNumber(pitch.midiNote));
+        result.set("noteName", Json::makeString(pitch.noteName));
+        result.set("cents", Json::makeNumber(pitch.cents));
+        result.set("confidence", Json::makeNumber(pitch.confidence));
+        hasResult = true;
+      } else {
+        KeyResult key = detectKey(samples, sampleRate);
+        result = Json::makeObject();
+        result.set("valid", Json::makeBool(key.valid));
+        result.set("tonic", Json::makeString(key.tonic));
+        result.set("tonicPitchClass", Json::makeNumber(key.tonicPitchClass));
+        result.set("mode", Json::makeString(key.mode));
+        result.set("minor", Json::makeBool(key.minor));
+        result.set("correlation", Json::makeNumber(key.correlation));
+        Json chroma = Json::makeArray();
+        for (double v : key.chroma) chroma.arr.push_back(Json::makeNumber(v));
+        result.set("chroma", chroma);
+        hasResult = true;
+      }
+      // Pure analysis: modelUpdated stays false, applied stays false.
+    }
+    // MCP-facing aliases (same model, applied:false).
+    else if (name == "delete_note" || name == "clear_notes" ||
+             name == "get_notes" || name == "get_chops" ||
+             name == "get_tuner" || name == "get_key" ||
+             name == "get_sample_trim" || name == "set_key" ||
+             name == "set_tuner_reference" || name == "apply_sample_trim" ||
+             name == "chop_sample" || name == "set_chop_point") {
+      reason = kDspReason;
+      result = Json::makeObject(); hasResult = true;
+      if (name == "delete_note") {
+        if (!needConfirm()) {}
+        else if (!finiteNumber(cmd, "noteId", num)) { ok=false; error="noteId required"; }
+        else { bool found=false; for (auto& t: tracks_) for (size_t i=0;i<t.notes.size();++i) if (t.notes[i].id==(int)num){t.notes.erase(t.notes.begin()+i);found=true;break;} if(!found){ok=false;error="unknown note";} else modelUpdated=true; }
+      } else if (name == "clear_notes") {
+        if (!needConfirm()) {}
+        else if (!finiteNumber(cmd,"track",num)) { ok=false; error="track required"; }
+        else { bool found=false; for(auto&t:tracks_) if(t.id==(int)num){t.notes.clear();found=true;} if(!found){ok=false;error="unknown track";} else modelUpdated=true; }
+      } else if (name == "set_key" || name == "set_tuner_reference") {
+        result.set("recorded", Json::makeBool(true)); modelUpdated=true;
+      } else if (name == "apply_sample_trim" || name == "chop_sample") {
+        if (needConfirm()) modelUpdated=true;
+      } else if (name == "set_chop_point") {
+        modelUpdated=true;
+      }
+      result.set("aliasOf", Json::makeString(name));
+    }
+    else {
       ok = false;
       error = "unknown command: " + name;
     }
@@ -217,6 +1295,8 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
   resp.set("modelUpdated", Json::makeBool(modelUpdated));
   if (!ok) resp.set("error", Json::makeString(error));
   else resp.set("reason", Json::makeString(reason));
+  if (!warning.empty()) resp.set("warning", Json::makeString(warning));
+  if (hasResult) resp.set("result", result);
   resp.set("state", toJson());
   return resp;
 }

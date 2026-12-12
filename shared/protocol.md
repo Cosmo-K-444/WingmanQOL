@@ -1,7 +1,18 @@
 # WingmanQOL companion protocol
 
-On-unit HTTP/WebSocket service, Phase 1 skeleton.
+On-unit HTTP/WebSocket service, Phase 1 skeleton + Phase 2 model/DSP.
 Shared by the mod service and the companion app.
+
+Phase 2 is a testable model + pure DSP only:
+
+- Exploded 16-track model, track ops, step/piano-roll notes,
+  per-pad sample settings, chop assign/nudge, tuner/key analysis,
+  `.wmqol` sidecar persistence, multi-track stock-save warning.
+- Stock dispatch is still unpinned: stock-facing commands return
+  `applied: false` with a precise per-feature reason (below).
+  No stock addresses are fabricated anywhere.
+- mDNS is a pure packet builder/parser only, **untested on unit**;
+  no socket responder runs yet.
 
 ## Transport
 
@@ -9,6 +20,9 @@ Shared by the mod service and the companion app.
   - See `shared/usb-gadget.md`.
 - Address: `wingman.local` by mDNS, fallback `192.168.155.1`.
   - Both are config values on the card, not constants.
+  - The mDNS A-record response builder/parser exists in the mod
+    core (`buildMdnsResponse` / `parseMdnsResponse`), labelled
+    untested on unit; state reports it under `mod.mdns`.
 - Port: 7411 by default, `service.port` in settings.
 - Auth: none. The service is reachable only via the USB network
   link (192.168.155.1); anyone with USB access to the unit can
@@ -24,10 +38,31 @@ and after every command.
 {
   "unit": {"firmware": "1.4.0.8", "modVersion": "0.1.0-phase0-1",
            "connected": true},
-  "transport": {"playing": false, "bpm": 120, "sequence": 1},
-  "tracks": [{"id": 1, "name": "Track 1", "volume": 0.8, "pan": 0,
-              "mute": false, "solo": false}],
-  "pads": [{"id": 1, "name": "Pad 1", "volume": 0.8}],
+  "transport": {"playing": false, "bpm": 120, "sequence": 1, "bars": 4},
+  "sequence": {"id": 1, "bars": 4, "stepsPerBar": 16,
+               "ticksPerQuarter": 96, "ticksPerStep": 24,
+               "totalSteps": 64, "totalTicks": 1536},
+  "tracks": [{
+    "id": 1, "index": 0, "name": "Track 1", "volume": 0.8, "pan": 0,
+    "mute": false, "solo": false, "color": "#e74c3c", "sample": "",
+    "hasSample": false, "noteCount": 1,
+    "notes": [{"id": 1, "pad": 1, "step": 0, "startTick": 0,
+               "lengthTicks": 24, "velocity": 100}]
+  }],
+  "pads": [{
+    "id": 1, "name": "Pad 1", "volume": 0.8, "color": "#e74c3c",
+    "sample": "kick.wav",
+    "sampleState": {"path": "kick.wav", "hasSample": true,
+                    "start": 0, "end": 0, "loop": false,
+                    "reverse": false, "normalize": false,
+                    "gainDb": 0, "tuneSemitones": 0,
+                    "sliceIndex": -1, "peak": 0, "rms": 0}
+  }],
+  "pianoRoll": {"sequence": 1, "bars": 4, "stepsPerBar": 16,
+                "ticksPerQuarter": 96, "ticksPerStep": 24,
+                "totalSteps": 64, "totalTicks": 1536,
+                "tracks": [{"trackId": 1, "name": "Track 1",
+                            "color": "#e74c3c", "notes": ["..."]}]},
   "metronome": {"on": false, "volume": 0.5, "countInBars": 1},
   "routing": {"direction": "unit-to-computer", "channels": 2,
               "buffer": 256, "preset": "default",
@@ -36,11 +71,24 @@ and after every command.
 }
 ```
 
-Extra fields may appear (`selection`, `knobFx`, `mod`).
-Clients must ignore fields they do not know.
-`mod.features` reports each stock-facing feature as
-`{"enabled": bool, "reason": string}` — fail-closed status,
-so the companion can show why a control is inert.
+- F01: 16 tracks by default (ids 1–16), each exploded with
+  `id/index/name/volume/pan/mute/solo/color/sample/hasSample/notes`.
+- F03: notes are `{id, pad, step, startTick, lengthTicks, velocity}`;
+  `step` is the 16th-note index derived from `startTick`
+  (24 ticks/step, 96 ticks/quarter). `pianoRoll` mirrors the same
+  notes per track for piano-roll rendering.
+- F09: each pad carries `sampleState`
+  `{path, start, end, loop, reverse, normalize, gainDb,
+  tuneSemitones, sliceIndex, peak, rms}`.
+  `end: 0` means "to end of file". Trim is in samples, end exclusive.
+- Extra fields may appear (`selection`, `knobFx`, `mod`).
+  Clients must ignore fields they do not know.
+- `mod.features` reports each stock-facing feature as
+  `{"enabled": bool, "reason": string}` — fail-closed status,
+  so the companion can show why a control is inert.
+- `mod.phase2Applied` is `false` with `mod.phase2Reason` until
+  stock hooks are pinned. `mod.stockSave` carries the live
+  multi-track save assessment; `mod.mdns` labels mDNS status.
 
 ## Commands
 
@@ -54,19 +102,29 @@ Response:
 
 ```json
 {"ok": true, "command": "set_bpm", "applied": false,
- "modelUpdated": true, "reason": "stock dispatch pending: ...",
+ "modelUpdated": true,
+ "reason": "model only: transport play-stop hook unpinned, ...",
  "state": { "...": "full state after the command" }}
 ```
 
 - `applied: true` means the change reached the unit.
 - `applied: false` with `modelUpdated: true` means the service
   model changed but stock dispatch is still pending hook evidence.
-  - This is the Phase 0/1 skeleton state for stock-facing commands.
+  - Reasons are precise per feature, e.g.
+    `F03 model only: stock sequence/step dispatch hook unpinned,
+    no hardware evidence yet; not applied to unit`.
   - Clients must not present model-only changes as unit changes.
+- Pure DSP analysis commands return `applied: false`,
+  `modelUpdated: false`, and a `result` object.
+- Some commands return `result` detail (new track/note ids,
+  assigned slice counts, save assessment) and/or a `warning`
+  string (multi-track save, slices that did not fit).
 - Every write returns the resulting state, so callers verify
   instead of assuming.
 - Destructive commands require `"confirm": true` in the body.
-  Without it: `400` and nothing changes.
+  Without it: `ok: false` and nothing changes.
+
+### Transport / selection / mixer
 
 | Command | Fields | Confirm |
 | --- | --- | --- |
@@ -75,19 +133,117 @@ Response:
 | `trigger_pad` | `pad` 1–16 | no |
 | `set_bpm` | `bpm` 20–300 | no |
 | `select_sequence` | `sequence` 1–128 | no |
-| `select_track` | `track` 1–16 | no |
+| `select_track` | `track` id | no |
 | `select_pad` | `pad` 1–16 | no |
 | `set_parameter` | `name`, `value` | no |
 | `set_track_volume` | `track`, `volume` 0–1 | no |
+| `set_track_pan` | `track`, `pan` −1..1 | no |
+| `set_track_color` | `track`, `color` `#rrggbb` | no |
 | `set_pad_volume` | `pad`, `volume` 0–1 | no |
 | `set_mute` | `track`, `mute` | no |
 | `set_solo` | `track`, `solo` | no |
 | `set_knob_fx` | `fx` object, or `name` + `value` | no |
 | `set_metronome` | `on`, `volume`, `countInBars` 0–2 | no |
 | `set_routing` | `routing` object, loopback guard enforced | no |
+
+### F02 track ops
+
+| Command | Fields | Confirm |
+| --- | --- | --- |
+| `add_track` | `name?`, `color?`, `sample?` (max 64 tracks) | no |
+| `remove_track` | `track` (last track cannot be removed) | yes |
+| `duplicate_track` | `track`, `name?` (notes copied, fresh note ids) | no |
+| `rename_track` | `track`, `name` 1–64 chars | no |
+| `move_track` | `track`, `toIndex` 0-based (or `toPosition` 1-based) | no |
+| `clear_track` | `track` (clears notes + track sample) | yes |
+| `assign_sample_to_track` | `track`, `sample` path | yes |
+
+### F03 steps / piano roll
+
+| Command | Fields | Confirm |
+| --- | --- | --- |
+| `add_note` | `track`, `pad` 1–16, `step` or `startTick`, `lengthTicks`/`lengthSteps?`, `velocity` 1–127 | no |
+| `remove_note` | `track`, `noteId` | no |
+| `set_note_velocity` | `track`, `noteId`, `velocity` 1–127 | no |
+| `move_note` | `track`, `noteId`, `toTrack?`, `step`/`startTick?`, `pad?` (drag-drop) | no |
+| `clear_steps` | `track` | yes |
+| `set_sequence_bars` | `bars` 1–64 (refused if it would orphan notes) | no |
+
+### F09 sample page
+
+| Command | Fields | Confirm |
+| --- | --- | --- |
 | `assign_sample_to_pad` | `pad`, `sample` path | yes |
+| `set_sample_trim` | `pad`, `start`/`startSample`, `end`/`endSample` (samples, end exclusive, 0 = EOF) | no |
+| `set_sample_loop` | `pad`, `loop` bool | no |
+| `set_sample_reverse` | `pad`, `reverse` bool | no |
+| `set_sample_normalize` | `pad`, `normalize` bool | no |
+| `set_sample_gain` | `pad`, `gainDb` −60..24 | no |
+| `set_sample_tune` | `pad`, `tuneSemitones` −24..24 | no |
+| `set_sample` | `pad`, `sample` object (whole sampleState) | no |
+| `clear_pad_sample` | `pad` | yes |
+
+Invalid values (trim `end <= start`, out-of-range gain/tune, …)
+are refused with `ok: false` and nothing changes.
+
+### F10 chop
+
+| Command | Fields | Confirm |
+| --- | --- | --- |
+| `chop_analyze` | `samples` mono floats, `sampleRate?`, `sensitivity` 0–1, `minSliceMs` | no |
+| `chop_assign` | `sample` path, `slices[]`, `startPad?`, `track?` | yes |
+| `nudge_slice` | `pad`, `deltaSamples` and/or `startDeltaSamples`, `endDeltaSamples` | no |
+
+- `chop_analyze` is pure DSP (energy/onset transient detection):
+  `result.slices[]` is `{index, startSample, endSample, peak, rms}`,
+  end exclusive. Nothing is modelled or applied.
+- `chop_assign` auto-assigns slices to pads from `startPad`
+  (default 1), at most to pad 16; `result` reports
+  `assigned`/`dropped`, with a `warning` when slices did not fit.
+  Each pad's `sampleState` records path, trim, `sliceIndex`,
+  `peak`, `rms`. Confirm is required: it overwrites pads.
+- `nudge_slice` shifts a pad's slice; moving the whole slice
+  left past 0 clamps at 0 keeping its length. A nudge that would
+  empty the slice is refused.
+
+### F13 tuner / key (pure DSP)
+
+| Command | Fields | Confirm |
+| --- | --- | --- |
+| `tuner_analyze` (alias `detect_pitch`) | `samples`, `sampleRate?` | no |
+| `key_analyze` (alias `detect_key`) | `samples`, `sampleRate?` | no |
+
+- Tuner: autocorrelation pitch.
+  `result` = `{voiced, frequencyHz, midiNote, noteName, cents,
+  confidence}`; silence/no confident pitch gives `voiced: false`.
+- Key: chroma histogram vs major/minor key profiles.
+  `result` = `{valid, tonic, tonicPitchClass, mode, minor,
+  correlation, chroma[12]}` (pitch classes C first).
+- `samples` is a mono float array (max 2,000,000 entries);
+  `sampleRate` defaults to 44100, range 1000–384000.
+
+### Project save/load + multi-track warning
+
+| Command | Fields | Confirm |
+| --- | --- | --- |
 | `load_project` | `path` | yes |
-| `save_project` | `path` | yes |
+| `save_project` | `path?`, `safetySnapshot?` | yes |
+
+Stock save is the risky path for a multi-track project: when
+more than one track carries samples (track sample, or notes
+whose pads have samples), `save_project`:
+
+1. Returns a `warning` plus `result`
+   `{warning, tracksWithSamples, trackIds, requiresConfirm,
+   requiresSafetySnapshot, safetySnapshot}`.
+2. Is refused (`ok: false`) unless the body carries both
+   `"confirm": true` and `"safetySnapshot": true` (the caller
+   asserting a safety snapshot was taken first).
+3. Even then stays `applied: false` — the stock save/load hook
+   is unpinned, so nothing is written to the unit yet.
+
+With at most one sampled track, `confirm: true` alone suffices.
+The live assessment is always in state at `mod.stockSave`.
 
 Special case: `set_parameter` with `name: "overlay.badge"` and a
 boolean value is the harmless mod-side toggle. It applies for real
@@ -95,6 +251,18 @@ boolean value is the harmless mod-side toggle. It applies for real
 
 Rate guidance for clients: pad and parameter spam should be
 throttled client-side; `stop` is always allowed.
+
+## Sidecar (`.wmqol`)
+
+The Phase 2 model persists in the project sidecar under the
+`phase2` key: `{phase2Version, bpm, sequence, sequenceBars,
+selection, tracks[], pads[]}` with the same shapes as state.
+
+- Writing touches only `phase2`; unknown sidecar fields are
+  preserved verbatim, and unknown fields inside `phase2` are
+  preserved across a load/rewrite cycle.
+- Loading validates everything before changing the model;
+  an invalid `phase2` is refused and the model is unchanged.
 
 ## Files
 

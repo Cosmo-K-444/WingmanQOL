@@ -1,6 +1,5 @@
 import { useEffect, useRef } from 'react';
 import { useStore } from '../store';
-import { sequences } from '../mock';
 
 export default function Timeline() {
   const ref = useRef<HTMLCanvasElement>(null);
@@ -9,7 +8,7 @@ export default function Timeline() {
   const selectedTrack = useStore((s) => s.selectedTrack);
   const selectTrack = useStore((s) => s.selectTrack);
   const setPlayhead = useStore((s) => s.setPlayhead);
-  const bars = sequences.find((q) => q.id === state.transport.sequence)?.bars ?? 4;
+  const bars = state.transport.bars;
   const totalBeats = bars * 4;
 
   useEffect(() => {
@@ -38,14 +37,20 @@ export default function Timeline() {
         c.fillRect(0, y, w, rowH);
         c.fillStyle = t.mute ? '#6b7280' : '#dbe2ee';
         c.fillText(`${t.id}. ${t.name}`.slice(0, 18), 8, y + rowH / 2);
-        // Placeholder clips derived from track id until note data lands in a later phase.
-        for (let bar = 0; bar < bars; bar++) {
-          if ((t.id * 3 + bar * 5) % 4 === 0) continue;
-          const x = labelW + bar * 4 * beatW + 3, cw = 4 * beatW - 6;
-          c.fillStyle = t.mute ? '#39404e' : `hsl(${(t.id * 47) % 360} 45% 38%)`;
-          c.beginPath(); c.roundRect(x, y + 5, cw, rowH - 10, 4); c.fill();
-          c.fillStyle = 'rgba(255,255,255,.75)';
-          for (let n = 0; n < 8; n++) if ((t.id + n + bar) % 3 !== 0) c.fillRect(x + 6 + n * (cw - 12) / 8, y + 9 + ((t.id * n) % 10), Math.max(3, beatW / 3), 3);
+        // Real Phase 2 notes from state: x = step, height/alpha = velocity.
+        const totalSteps = bars * 16;
+        const stepW = gridW / totalSteps;
+        for (const n of t.notes) {
+          if (n.step >= totalSteps) continue;
+          const x = labelW + n.step * stepW + 1;
+          const wNote = Math.max(3, n.lengthSteps * stepW - 2);
+          const hNote = 6 + n.velocity * (rowH - 14);
+          c.fillStyle = t.mute ? '#39404e' : (t.color || `hsl(${(t.id * 47) % 360} 55% ${38 + n.velocity * 22}%)`);
+          c.beginPath(); c.roundRect(x, y + (rowH - hNote) / 2, wNote, hNote, 2); c.fill();
+        }
+        if (t.notes.length === 0) {
+          c.fillStyle = '#525b6b';
+          c.fillText('no notes', labelW + 6, y + rowH / 2);
         }
       });
       const px = labelW + (playheadBeat % totalBeats) * beatW;
@@ -59,7 +64,7 @@ export default function Timeline() {
 
   return (
     <section className="panel timeline-panel" aria-label="Timeline">
-      <div className="panel-head"><h2>Timeline</h2><span className="muted">Sequence {state.transport.sequence} · {bars} bars · click a row to select, ruler area to seek</span></div>
+      <div className="panel-head"><h2>Timeline</h2><span className="muted">Sequence {state.transport.sequence} · {bars} bars · notes from state · click a row to select, ruler area to seek</span></div>
       <div className="timeline-scroll">
         <canvas ref={ref} onClick={(e) => {
           const r = e.currentTarget.getBoundingClientRect();

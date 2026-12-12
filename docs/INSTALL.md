@@ -1,4 +1,4 @@
-# WingmanQOL install — Phase 0/1 skeleton
+# WingmanQOL install — Phase 0/1 skeleton + Phase 2 (prepared, not installed)
 
 Read this fully before the first card test.
 
@@ -199,6 +199,14 @@ Verified on hardware 12 Dec 2026 (firmware 1.4.0.8):
    - Just open `http://192.168.155.1:7411/` on the computer
      connected by USB. It connects automatically; there is
      nothing to enter.
+   - `wingman.local` (mDNS): planned / in the service-side
+     code path, **untested on the unit**. If
+     `http://wingman.local:7411/` resolves, it should reach
+     the same service — but do not debug mDNS before the IP
+     works. The fallback IP `192.168.155.1` is the reliable
+     address and the one to report results against. Windows
+     may need a Bonjour/mDNS resolver for `.local` names;
+     that is a computer-side issue, not a unit fault.
    - No auth: the service is reachable only via the USB
      network link (192.168.155.1); anyone with USB access
      to the unit can use the API.
@@ -219,6 +227,129 @@ Verified on hardware 12 Dec 2026 (firmware 1.4.0.8):
 
 Unit quirks found 12 Dec 2026: `head` in a pipeline and
 `od -An -tx1` fail on the unit; the supervisor avoids both.
+
+## Phase 2 — built on the VM, NOT installed
+
+Status, plainly:
+
+- Phase 2 is built/prepared on the VM only.
+- Nothing Phase 2 is installed on the unit or the PC.
+- Nothing below runs anywhere until the explicit go-ahead
+  for the Phase 2 install. This section is the plan for
+  that day, written down in advance.
+- Phase 2 scope in this package:
+  1. MCP tools for tracks, notes, chop, tuner, key and
+     sample trim (18 new, 52 total), destructive ones
+     behind `confirm: true`, mapping to same-named
+     service commands (`POST /api/command`).
+  2. Permanent MCP server on the PC
+     (`tools/mcp-pc/`, guided installer, no silent install).
+  3. Screen-mirror probe tooling (`tools/mirror-probe/`).
+     Evidence so far: no `/dev/fb*`, DRM over SPI, stock
+     `az0x-webserver` on port 7447, not plain HTTP.
+     The screenshot placeholder stays until a frame
+     source is pinned.
+  4. `wingman.local` mDNS name (see Step 6): planned /
+     in the service-side code path, untested on the unit,
+     fallback IP `192.168.155.1` stays authoritative.
+
+### Warnings before any Phase 2 hardware test
+
+- **Throwaway project only.** Same rule as Phase 0/1:
+  do not open a project you care about.
+- **Stock-save warning:** do not press Save in stock on
+  a real project during Phase 2 tests.
+  - Phase 2 commands may update the WingmanQOL service
+    model before they are proven to reach stock
+    (`applied: false, modelUpdated: true`).
+  - A stock save writes the stock project as stock sees
+    it, which may not include model-only changes — and
+    saving over a good project to "keep" a test change
+    can destroy the last known-good copy.
+  - Test changes live and die in the throwaway project.
+    If a change matters, it gets re-done deliberately
+    after the exit criteria below pass.
+- Destructive MCP tools (`duplicate_track`, `clear_track`,
+  `delete_note`, `clear_notes`, `chop_sample`,
+  `apply_sample_trim`, plus `load_project`, `save_project`,
+  `assign_sample_to_pad`) refuse without `confirm: true`.
+  That gate is a seatbelt, not a substitute for the
+  throwaway-project rule.
+- Card out / No at boot = stock, as before. Phase 2
+  changes nothing about rollback.
+
+### Install steps (later, only after the go-ahead)
+
+1. Re-read the plain warnings at the top of this file
+   and the Phase 2 warnings above.
+2. Confirm firmware is still **1.4.0.8** on the unit.
+   Any other firmware = stop; pins first, install later.
+3. Package the card with the Phase 2 build
+   (`tools/package-card.sh <output-folder>`), keeping
+   your existing `settings.conf`.
+4. Copy `autorun.sh` + `WingmanQOL/` to the card exactly
+   as in Step 3 (root route or boot-launcher folder,
+   kept together). If an `autorun.sh` that is not
+   WingmanQOL's is already at the card root, stop and
+   report back before overwriting it.
+5. Boot with a **throwaway project**, answer **Yes**.
+   Expect stock UI within seconds, as in Step 5.
+   A blank screen beyond ~30 seconds is a failure:
+   power off, card out, boot stock, send the logs.
+6. Check the service from the computer by USB:
+   - `http://192.168.155.1:7411/` loads the companion.
+   - `GET /api/state` returns state JSON, firmware 1.4.0.8.
+   - Only then, optionally, try `http://wingman.local:7411/`
+     and record whether mDNS resolves. IP first, name second.
+7. Install the permanent MCP server on the PC:
+   - Follow `tools/mcp-pc/README.md` exactly
+     (`-WhatIf` preview first, type `INSTALL`, merge the
+     config example into the MCP client yourself).
+   - Check the client lists 52 `wingman-qol` tools.
+8. Exercise Phase 2 in the throwaway project, one group
+   at a time, checking the service envelope each time:
+   tracks, notes, chop, tuner, key, sample trim.
+   - `applied: true` = reached the unit.
+   - `applied: false, modelUpdated: true` = model only;
+     record it as such, never as a unit change.
+   - Destructive tools: first call without `confirm`
+     must be refused; then call with `confirm: true`.
+9. Mirror probe, only if separately agreed:
+   `python3 tools/mirror-probe/probe_mirror.py --dry-run`
+   first, then the real run; send the JSON report back
+   unedited. Placeholder stays either way until pinned.
+10. Power off normally. Send back the logs and results
+    listed under "What to report back" below, plus the
+    Phase 2 checklist results.
+
+### Hardware exit criteria
+
+Phase 2 counts as working on hardware only when all of
+these are observed on the unit, not inferred from the VM:
+
+1. Boot with Yes: stock UI within seconds, stock process
+   verified in `supervisor.log`, no blank-screen hang.
+2. Companion loads at `http://192.168.155.1:7411/` and
+   `/api/state` reports firmware 1.4.0.8.
+3. `wingman.local` result recorded either way (resolves
+   and serves, or does not); fallback IP works regardless.
+4. MCP client on the PC lists 52 tools from the permanent
+   install, and `get_state` answers against the unit.
+5. Each Phase 2 group (tracks, notes, chop, tuner, key,
+   sample trim) exercised in the throwaway project with
+   the envelope recorded; anything `applied: false` is
+   listed as model-only, not claimed as working.
+6. Every destructive Phase 2 tool refused without
+   `confirm: true` and accepted with it.
+7. Stock UI stays responsive throughout; playback and
+   stock save/load of the throwaway project still work.
+8. No writes outside `WingmanQOL/` and `.wmqol` sidecars.
+9. No at boot and card-out both give fully stock behaviour.
+10. Logs (`supervisor.log`, `wingman.log`, `capture.txt`)
+    and the mirror-probe JSON (if run) sent back.
+
+Anything short of that is "Phase 2 partially verified",
+with the failing items named — not a pass.
 
 ## Rollback
 

@@ -7,17 +7,37 @@ Stock workflow stays in charge; WingmanQOL rides alongside it.
 - Project sidecar extension: `.wmqol`
 - Companion transport: network-over-USB at `192.168.155.1:7411`, no auth
   (USB link only; anyone with USB access to the unit can use the API)
+- `wingman.local` (mDNS) is planned / in the service-side code
+  path but **untested on the unit**. The fallback IP
+  `192.168.155.1` is the reliable address; use the name only
+  once mDNS is proven on hardware, and fall back to the IP
+  if it does not resolve.
 - MCP server in the companion, high priority from Phase 1
 
-## Status: Phase 0 + 1 skeleton
+## Status: Phase 0 + 1 skeleton, Phase 2 prepared on VM
 
 1. Phase 0 foundations and safety: supervisor, settings, sidecar,
    safety net, fail-closed mod library skeleton.
 2. Phase 1 companion link + MCP: on-unit HTTP/WebSocket service,
-   React companion with mock mode, MCP server with 34 v1 tools.
-3. Stock-facing features stay off until pinned on real hardware.
+   React companion with mock mode, MCP server (34 v1 tools).
+   Verified on hardware 12 Dec 2026 (firmware 1.4.0.8).
+3. Phase 2 is built/prepared on the VM only and **not
+   installed** on the unit or the PC:
+   - 18 more MCP tools (tracks, notes, chop, tuner, key,
+     sample trim; 52 total), destructive ones confirm-gated,
+     mapping to same-named service commands.
+   - Permanent MCP-on-PC package in `tools/mcp-pc/`
+     (guided installer, no silent install).
+   - Screen-mirror probe tooling in `tools/mirror-probe/`
+     (evidence: no `/dev/fb*`, DRM over SPI, stock
+     `az0x-webserver` on port 7447, not plain HTTP;
+     screenshot placeholder stays).
+   - Install steps and hardware exit criteria:
+     [docs/INSTALL.md](docs/INSTALL.md), Phase 2 section.
+     Nothing Phase 2 runs anywhere until the go-ahead.
+4. Stock-facing features stay off until pinned on real hardware.
    Unknown firmware build = mod off, stock runs. By design.
-4. Nothing is flashed. Card out = stock. "No" at boot = stock.
+5. Nothing is flashed. Card out = stock. "No" at boot = stock.
 
 ## Layout
 
@@ -25,7 +45,9 @@ Stock workflow stays in charge; WingmanQOL rides alongside it.
 2. `companion/` — React + Vite + TypeScript + Zustand companion,
    plus the MCP server in `companion/mcp-server/`.
 3. `shared/` — protocol and USB gadget design shared by both sides.
-4. `tools/` — build and card packaging scripts.
+4. `tools/` — build and card packaging scripts, plus the
+   prepared `mcp-pc/` installer package and `mirror-probe/`
+   tooling (both VM-only until the go-ahead).
 5. `docs/` — install and test instructions.
 6. `tests/` — unit tests and mock fixtures.
 

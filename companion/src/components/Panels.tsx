@@ -21,17 +21,21 @@ export function BrowserPanel() {
   const unitUrl = useStore((s) => s.unitUrl);
   const addMockFile = useStore((s) => s.addMockFile); const note = useStore((s) => s.note);
   const log = useStore((s) => s.log);
-  return <section className="panel" aria-label="Browser">
+  const [chosen, setChosen] = useState('');
+  return <section className="panel browser-panel" aria-label="Browser">
     <div className="panel-head"><h2>Browser</h2><span className="muted">{mode === 'mock' ? 'mock files' : 'unit files'}</span></div>
     <Tree nodes={files} depth={0} />
-    <label className="upload">Upload sample
-      <input type="file" accept="audio/*,.wav,.mp3,.aif,.aiff,.flac" onChange={(e) => {
+    <div className="upload">
+      <label htmlFor="sample-upload">Upload sample</label>
+      <input id="sample-upload" className="file-input" type="file" accept="audio/*,.wav,.mp3,.aif,.aiff,.flac" onChange={(e) => {
         const f = e.target.files?.[0]; if (!f) return;
+        setChosen(f.name);
         if (mode === 'mock') { addMockFile(f.name); note(`Mock upload added ${f.name} to /Samples`); }
         else uploadFile(unitUrl, '/Samples', f).then(() => note(`Uploaded ${f.name}`)).catch((err: Error) => note(err.message));
         e.target.value = '';
       }} />
-    </label>
+      {chosen && <span className="chosen-file" title={chosen}>{chosen}</span>}
+    </div>
     <div className="log" aria-live="polite">{log.map((l, i) => <p key={i}>{l}</p>)}</div>
   </section>;
 }
@@ -45,6 +49,7 @@ export function PadsPanel() {
       <button key={p.id} className={`pad${p.id === activePad ? ' active' : ''}${p.id === selectedPad ? ' selected' : ''}`}
         onPointerDown={() => triggerPad(p.id)} aria-label={`Trigger pad ${p.id} ${p.name}`}>
         <strong>{p.id}</strong><span>{p.name}</span>
+        {p.sample.name && <small className="pad-sample" title={p.sample.path}>{p.sample.name}</small>}
       </button>))}</div>
   </section>;
 }
@@ -81,6 +86,7 @@ export function InspectorPanel() {
       </div>))}</div>
     {pad && <div className="inspector">
       <h3>Pad {pad.id} · {pad.name}</h3>
+      {pad.sample.name && <p className="muted">{pad.sample.name} · trim {Math.round(pad.sample.trimStart * 100)}–{Math.round(pad.sample.trimEnd * 100)}%{pad.sample.loop ? ' · loop' : ''}{pad.sample.reverse ? ' · reverse' : ''} — edit in the Sample panel.</p>}
       <label>Pad volume {Math.round(pad.volume * 100)}%
         <input type="range" min={0} max={1} step={0.01} value={pad.volume} onChange={(e) => setPadVolume(pad.id, Number(e.target.value))} /></label>
     </div>}

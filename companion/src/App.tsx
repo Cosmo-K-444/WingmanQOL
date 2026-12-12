@@ -5,6 +5,7 @@ import { metronomeClick } from './audio';
 import Timeline from './components/Timeline';
 import BottomTabs from './components/BottomTabs';
 import { BrowserPanel, InspectorPanel, PadsPanel } from './components/Panels';
+import { AppliedBanner, ChopPanel, SamplePanel, StepEditPanel, TrackViewPanel, TunerPanel } from './components/Phase2Panels';
 
 function Transport() {
   const s = useStore();
@@ -33,7 +34,7 @@ function Transport() {
     </div>
     <div className="row wrap status">
       <span className={s.mode === 'connected' ? 'badge ok' : 'badge'}>{s.mode === 'connected' ? 'Unit connected' : 'Mock mode'}</span>
-      <span className="badge">MCP: 34 tools</span>
+      <span className="badge">Phase 2</span>
       <span className="muted" aria-live="polite">{s.status}</span>
     </div>
     <form className="connect row wrap" onSubmit={(e) => { e.preventDefault(); void s.connect(); }}>
@@ -52,13 +53,12 @@ function Transport() {
 function usePlayhead() {
   const playing = useStore((s) => s.state.transport.playing);
   const bpm = useStore((s) => s.state.transport.bpm);
-  const sequence = useStore((s) => s.state.transport.sequence);
+  const bars = useStore((s) => s.state.transport.bars);
   const metronome = useStore((s) => s.state.metronome);
   const mode = useStore((s) => s.mode);
   const lastBeat = useRef(-1);
   useEffect(() => {
     if (!playing) { lastBeat.current = -1; return; }
-    const bars = sequences.find((q) => q.id === sequence)?.bars ?? 4;
     const total = bars * 4;
     let raf = 0; let prev = performance.now();
     const tick = (now: number) => {
@@ -72,7 +72,7 @@ function usePlayhead() {
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [playing, bpm, sequence, metronome, mode]);
+  }, [playing, bpm, bars, metronome, mode]);
 }
 
 export default function App() {
@@ -92,12 +92,23 @@ export default function App() {
   const cols = [showBrowser ? `${leftW}px 6px` : '', 'minmax(0,1fr)', showInspector ? `6px ${rightW}px` : ''].filter(Boolean).join(' ');
   return <div className="app">
     <Transport />
+    <AppliedBanner />
     <main className="workspace" style={{ gridTemplateColumns: cols }}>
       {showBrowser && <><BrowserPanel /><div className="divider" role="separator" aria-label="Resize browser panel" onPointerDown={drag(setLeftW)} /></>}
-      <div className="centre"><Timeline /><PadsPanel /></div>
+      <div className="centre">
+        <Timeline />
+        <TrackViewPanel />
+        <StepEditPanel />
+        <PadsPanel />
+        <div className="phase2-grid">
+          <SamplePanel />
+          <ChopPanel />
+          <TunerPanel />
+        </div>
+      </div>
       {showInspector && <><div className="divider" role="separator" aria-label="Resize mixer panel" onPointerDown={drag(setRightW, true)} /><InspectorPanel /></>}
     </main>
     {showBottom && <BottomTabs />}
-    <footer className="muted">WingmanQOL Phase 1 companion · connects automatically over the USB network link · mock mode if no unit is reachable</footer>
+    <footer className="muted">WingmanQOL Phase 2 companion · connects automatically over the USB network link · mock mode if no unit is reachable</footer>
   </div>;
 }

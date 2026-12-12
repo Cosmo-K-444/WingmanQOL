@@ -1,8 +1,12 @@
 // WingmanQOL mod unit tests. Plain asserts, no framework.
 // Covers: settings unknown-key preservation, sidecar roundtrip,
 // open API (no auth), path guard, hook verification fail-closed, build-id
-// check, safety snapshot, autosave queue, state commands, HTTP routes.
+// check, safety snapshot, autosave queue, state commands, HTTP routes,
+// Phase 2: 16-track model/track ops/notes/sample settings/chop assign/
+// nudge, stock-save warning, .wmqol phase2 round-trip, synthetic-audio
+// DSP (click train, 440 Hz tuner, C major key), mDNS packet round-trip.
 #include "wingman/wingman.hpp"
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -21,6 +25,31 @@ static int checks = 0;
       std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, msg);  \
     }                                                           \
   } while (0)
+
+static Json runCmd(StateModel& state, const std::string& json) {
+  Json cmd;
+  jsonParse(json, cmd);
+  return state.applyCommand(cmd);
+}
+static bool approx(double a, double b, double tol) {
+  return std::fabs(a - b) <= tol;
+}
+static std::vector<float> sineWave(double freq, double seconds, double sr) {
+  std::vector<float> out(static_cast<size_t>(sr * seconds));
+  for (size_t i = 0; i < out.size(); ++i)
+    out[i] = static_cast<float>(0.6 * std::sin(2 * M_PI * freq * i / sr));
+  return out;
+}
+static Json samplesCommand(const char* command, const std::vector<float>& samples,
+                           double sr) {
+  Json cmd = Json::makeObject();
+  cmd.set("command", Json::makeString(command));
+  cmd.set("sampleRate", Json::makeNumber(sr));
+  Json arr = Json::makeArray();
+  for (float v : samples) arr.arr.push_back(Json::makeNumber(v));
+  cmd.set("samples", arr);
+  return cmd;
+}
 
 static std::string makeTempRoot() {
   auto dir = fs::temp_directory_path() / "wingman-test-card";
@@ -215,6 +244,483 @@ int main() {
     CHECK(!state.applyCommand(bad).getBool("ok"), "out-of-range bpm refused");
     jsonParse("{\"command\":\"frobnicate\"}", bad);
     CHECK(!state.applyCommand(bad).getBool("ok"), "unknown command refused");
+  }
+
+  // ---- Phase 2 F01: 16 exploded tracks by default
+  {
+    StateModel state;
+    Json s = state.toJson();
+    const Json* tracks = s.find("tracks");
+    CHECK(tracks && tracks->arr.size() == 16, "F01: 16 tracks by default");
+    const Json& t1 = tracks->arr[0];
+    CHECK(t1.getNumber("id") == 1 && t1.getString("name") == "Track 1" &&
+              approx(t1.getNumber("volume"), 0.8, 1e-9) &&
+              t1.getNumber("pan") == 0 && !t1.getBool("mute") &&
+              !t1.getBool("solo") && t1.getString("color").size() == 7 &&
+              t1.has("sample") && t1.find("notes")->arr.empty(),
+          "F01: track exploded (id/name/volume/pan/mute/solo/color/sample/notes)");
+    CHECK(s.find("pianoRoll") &&
+              s.find("pianoRoll")->getNumber("totalSteps") == 64 &&
+              s.find("pianoRoll")->getNumber("ticksPerStep") == 24 &&
+              s.find("sequence")->getNumber("bars") == 4,
+          "F03: piano-roll/sequence geometry in state");
+    const Json& pad1 = s.find("pads")->arr[0];
+    CHECK(pad1.find("sampleState") &&
+              !pad1.find("sampleState")->getBool("hasSample"),
+          "F09: pad sampleState in state");
+    CHECK(!s.find("mod")->getBool("phase2Applied") &&
+              s.find("mod")->find("mdns")->getString("status").find(
+                  "untested on unit") != std::string::npos,
+          "phase2 applied:false + mDNS labelled untested on unit");
+  }
+
+  // ---- Phase 2 F02/F03: track ops + notes
+  {
+    StateModel state;
+    Json resp = runCmd(state, "{\"command\":\"add_note\",\"track\":1,\"pad\":1,"
+                              "\"step\":0,\"velocity\":90}");
+    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
+              resp.getString("reason").find("F03") != std::string::npos &&
+              resp.getString("reason").find("unpinned") != std::string::npos,
+          "add_note model-only with precise F03 unpinned reason");
+    int noteId = static_cast<int>(resp.find("result")->getNumber("noteId"));
+    resp = runCmd(state, "{\"command\":\"add_note\",\"track\":1,\"pad\":2,\"step\":4}");
+    CHECK(resp.getBool("ok"), "second note added");
+    CHECK(!runCmd(state, "{\"command\":\"add_note\",\"track\":1,\"pad\":17,\"step\":0}")
+               .getBool("ok"),
+          "add_note pad 17 refused");
+    CHECK(!runCmd(state, "{\"command\":\"add_note\",\"track\":1,\"pad\":1,\"step\":64}")
+               .getBool("ok"),
+          "add_note step beyond sequence refused");
+    CHECK(!runCmd(state, "{\"command\":\"add_note\",\"track\":1,\"pad\":1,\"step\":1,"
+                         "\"velocity\":0}")
+               .getBool("ok"),
+          "add_note velocity 0 refused");
+    resp = runCmd(state, "{\"command\":\"set_note_velocity\",\"track\":1,\"noteId\":" +
+                             std::to_string(noteId) + ",\"velocity\":127}");
+    CHECK(resp.getBool("ok"), "set_note_velocity ok");
+    CHECK(!runCmd(state, "{\"command\":\"set_note_velocity\",\"track\":1,\"noteId\":" +
+                             std::to_string(noteId) + ",\"velocity\":128}")
+               .getBool("ok"),
+          "velocity 128 refused");
+    // Drag-drop move: track 1 -> track 2, step 8, pad 3.
+    resp = runCmd(state, "{\"command\":\"move_note\",\"track\":1,\"noteId\":" +
+                             std::to_string(noteId) +
+                             ",\"toTrack\":2,\"step\":8,\"pad\":3}");
+    CHECK(resp.getBool("ok"), "move_note drag-drop ok");
+    Json s = state.toJson();
+    CHECK(s.find("tracks")->arr[0].find("notes")->arr.size() == 1 &&
+              s.find("tracks")->arr[1].find("notes")->arr.size() == 1 &&
+              s.find("tracks")->arr[1].find("notes")->arr[0].getNumber("step") == 8 &&
+              s.find("tracks")->arr[1].find("notes")->arr[0].getNumber("pad") == 3 &&
+              s.find("tracks")->arr[1].find("notes")->arr[0].getNumber("startTick") == 192,
+          "moved note landed on track 2 step 8 pad 3");
+    CHECK(s.find("pianoRoll")->find("tracks")->arr[1].find("notes")->arr.size() == 1,
+          "piano roll mirrors notes");
+    // Duplicate keeps notes under fresh note ids.
+    resp = runCmd(state, "{\"command\":\"duplicate_track\",\"track\":2}");
+    int copyId = static_cast<int>(resp.find("result")->getNumber("trackId"));
+    s = state.toJson();
+    CHECK(resp.getBool("ok") && s.find("tracks")->arr.size() == 17 &&
+              s.find("tracks")->arr[2].getNumber("id") == copyId &&
+              s.find("tracks")->arr[2].find("notes")->arr.size() == 1 &&
+              s.find("tracks")->arr[2].find("notes")->arr[0].getNumber("id") != noteId,
+          "duplicate_track inserts copy with fresh note ids");
+    resp = runCmd(state, "{\"command\":\"rename_track\",\"track\":" +
+                             std::to_string(copyId) + ",\"name\":\"Bass copy\"}");
+    CHECK(resp.getBool("ok") &&
+              state.toJson().find("tracks")->arr[2].getString("name") == "Bass copy",
+          "rename_track ok");
+    CHECK(!runCmd(state, "{\"command\":\"rename_track\",\"track\":1,\"name\":\"\"}")
+               .getBool("ok"),
+          "empty rename refused");
+    resp = runCmd(state, "{\"command\":\"move_track\",\"track\":" +
+                             std::to_string(copyId) + ",\"toIndex\":0}");
+    CHECK(resp.getBool("ok") &&
+              state.toJson().find("tracks")->arr[0].getNumber("id") == copyId,
+          "move_track to front ok");
+    CHECK(!runCmd(state, "{\"command\":\"move_track\",\"track\":1,\"toIndex\":99}")
+               .getBool("ok"),
+          "move_track out of range refused");
+    resp = runCmd(state, "{\"command\":\"add_track\",\"name\":\"Extra\",\"color\":\"#112233\"}");
+    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
+              resp.getString("reason").find("F01/F02") != std::string::npos,
+          "add_track model-only with F01/F02 reason");
+    CHECK(!runCmd(state, "{\"command\":\"remove_track\",\"track\":1}").getBool("ok"),
+          "remove_track without confirm refused");
+    resp = runCmd(state, "{\"command\":\"remove_track\",\"track\":" +
+                             std::to_string(copyId) + ",\"confirm\":true}");
+    CHECK(resp.getBool("ok") && state.toJson().find("tracks")->arr.size() == 17,
+          "remove_track with confirm ok");
+    CHECK(!runCmd(state, "{\"command\":\"clear_steps\",\"track\":1}").getBool("ok"),
+          "clear_steps without confirm refused");
+    resp = runCmd(state, "{\"command\":\"clear_steps\",\"track\":1,\"confirm\":true}");
+    CHECK(resp.getBool("ok") &&
+              state.toJson().find("tracks")->arr[0].find("notes")->arr.empty(),
+          "clear_steps with confirm ok");
+    resp = runCmd(state, "{\"command\":\"clear_track\",\"track\":2,\"confirm\":true}");
+    CHECK(resp.getBool("ok"), "clear_track with confirm ok");
+    resp = runCmd(state, "{\"command\":\"remove_note\",\"track\":99,\"noteId\":1}");
+    CHECK(!resp.getBool("ok"), "remove_note unknown track refused");
+    // Sequence bars: shrink that would orphan notes is refused.
+    runCmd(state, "{\"command\":\"add_note\",\"track\":1,\"pad\":1,\"step\":31}");
+    resp = runCmd(state, "{\"command\":\"set_sequence_bars\",\"bars\":1}");
+    CHECK(!resp.getBool("ok"), "bar shrink orphaning notes refused");
+    resp = runCmd(state, "{\"command\":\"set_sequence_bars\",\"bars\":2}");
+    CHECK(resp.getBool("ok") &&
+              state.toJson().find("pianoRoll")->getNumber("totalSteps") == 32,
+          "set_sequence_bars ok");
+  }
+
+  // ---- Phase 2 F09: per-pad sample settings + validation
+  {
+    StateModel state;
+    Json resp = runCmd(state, "{\"command\":\"assign_sample_to_pad\",\"pad\":1,"
+                              "\"sample\":\"kick.wav\",\"confirm\":true}");
+    CHECK(resp.getBool("ok"), "assign sample to pad ok");
+    resp = runCmd(state, "{\"command\":\"set_sample_trim\",\"pad\":1,"
+                         "\"start\":100,\"end\":5000}");
+    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
+              resp.getString("reason").find("F09") != std::string::npos,
+          "set_sample_trim model-only with F09 reason");
+    CHECK(!runCmd(state, "{\"command\":\"set_sample_trim\",\"pad\":1,"
+                         "\"start\":6000,\"end\":5000}")
+               .getBool("ok"),
+          "trim end <= start refused");
+    CHECK(!runCmd(state, "{\"command\":\"set_sample_trim\",\"pad\":1,\"start\":-5}")
+               .getBool("ok"),
+          "negative trim refused");
+    CHECK(runCmd(state, "{\"command\":\"set_sample_loop\",\"pad\":1,\"loop\":true}")
+              .getBool("ok"),
+          "set_sample_loop ok");
+    CHECK(runCmd(state, "{\"command\":\"set_sample_reverse\",\"pad\":1,\"reverse\":true}")
+              .getBool("ok"),
+          "set_sample_reverse ok");
+    CHECK(runCmd(state,
+                 "{\"command\":\"set_sample_normalize\",\"pad\":1,\"normalize\":true}")
+              .getBool("ok"),
+          "set_sample_normalize ok");
+    CHECK(runCmd(state, "{\"command\":\"set_sample_gain\",\"pad\":1,\"gainDb\":-6.5}")
+              .getBool("ok"),
+          "set_sample_gain ok");
+    CHECK(!runCmd(state, "{\"command\":\"set_sample_gain\",\"pad\":1,\"gainDb\":99}")
+               .getBool("ok"),
+          "gainDb out of range refused");
+    CHECK(runCmd(state,
+                 "{\"command\":\"set_sample_tune\",\"pad\":1,\"tuneSemitones\":-12}")
+              .getBool("ok"),
+          "set_sample_tune ok");
+    CHECK(!runCmd(state,
+                  "{\"command\":\"set_sample_tune\",\"pad\":1,\"tuneSemitones\":25}")
+               .getBool("ok"),
+          "tune out of range refused");
+    Json s = state.toJson();
+    const Json* sample = s.find("pads")->arr[0].find("sampleState");
+    CHECK(sample->getString("path") == "kick.wav" &&
+              sample->getNumber("start") == 100 &&
+              sample->getNumber("end") == 5000 && sample->getBool("loop") &&
+              sample->getBool("reverse") && sample->getBool("normalize") &&
+              approx(sample->getNumber("gainDb"), -6.5, 1e-9) &&
+              sample->getNumber("tuneSemitones") == -12,
+          "sample settings exploded in state");
+    resp = runCmd(state, "{\"command\":\"set_sample\",\"pad\":2,\"sample\":{"
+                         "\"path\":\"snare.wav\",\"start\":10,\"end\":0,"
+                         "\"gainDb\":3}}");
+    CHECK(resp.getBool("ok") &&
+              state.toJson().find("pads")->arr[1].find("sampleState")
+                      ->getString("path") == "snare.wav",
+          "set_sample object ok");
+    CHECK(!runCmd(state, "{\"command\":\"set_sample\",\"pad\":2,\"sample\":{"
+                         "\"path\":\"x.wav\",\"start\":50,\"end\":50}}")
+               .getBool("ok"),
+          "set_sample invalid trim refused");
+  }
+
+  // ---- Phase 2 F10: chop assign to 16 pads + nudge
+  {
+    StateModel state;
+    std::string slices;
+    for (int i = 0; i < 20; ++i) {
+      if (i) slices += ",";
+      slices += "{\"startSample\":" + std::to_string(i * 1000) +
+                ",\"endSample\":" + std::to_string(i * 1000 + 800) +
+                ",\"peak\":0.9,\"rms\":0.2}";
+    }
+    std::string cmd = "{\"command\":\"chop_assign\",\"sample\":\"loop.wav\","
+                      "\"slices\":[" + slices + "]}";
+    CHECK(!runCmd(state, cmd).getBool("ok"),
+          "chop_assign without confirm refused (overwrites pads)");
+    cmd = "{\"command\":\"chop_assign\",\"sample\":\"loop.wav\",\"confirm\":true,"
+          "\"track\":1,\"slices\":[" + slices + "]}";
+    Json resp = runCmd(state, cmd);
+    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
+              resp.getString("reason").find("F10") != std::string::npos &&
+              resp.find("result")->getNumber("assigned") == 16 &&
+              resp.find("result")->getNumber("dropped") == 4 &&
+              resp.has("warning"),
+          "chop_assign fits 16 pads, reports 4 dropped with warning");
+    Json s = state.toJson();
+    const Json* pad16 = s.find("pads")->arr[15].find("sampleState");
+    CHECK(pad16->getString("path") == "loop.wav" &&
+              pad16->getNumber("start") == 15000 &&
+              pad16->getNumber("sliceIndex") == 15 &&
+              approx(pad16->getNumber("peak"), 0.9, 1e-9),
+          "slice 15 landed on pad 16 with trim/peak");
+    CHECK(s.find("tracks")->arr[0].getString("sample") == "loop.wav",
+          "chop_assign track sample recorded");
+    // Nudge whole slice left past zero clamps, length preserved.
+    resp = runCmd(state, "{\"command\":\"nudge_slice\",\"pad\":2,"
+                         "\"deltaSamples\":-5000}");
+    const Json* nudged = resp.find("result")->find("sampleState");
+    CHECK(resp.getBool("ok") && nudged->getNumber("start") == 0 &&
+              nudged->getNumber("end") == 800,
+          "nudge_slice clamps at 0 keeping length");
+    resp = runCmd(state, "{\"command\":\"nudge_slice\",\"pad\":3,"
+                         "\"startDeltaSamples\":100,\"endDeltaSamples\":-100}");
+    nudged = resp.find("result")->find("sampleState");
+    CHECK(resp.getBool("ok") && nudged->getNumber("start") == 2100 &&
+              nudged->getNumber("end") == 2700,
+          "nudge_slice edge deltas ok");
+    CHECK(!runCmd(state, "{\"command\":\"nudge_slice\",\"pad\":3,"
+                         "\"startDeltaSamples\":10000}")
+               .getBool("ok"),
+          "nudge making slice empty refused");
+    StateModel fresh;
+    CHECK(!runCmd(fresh, "{\"command\":\"nudge_slice\",\"pad\":1,"
+                         "\"deltaSamples\":10}")
+               .getBool("ok"),
+          "nudge with no slice refused");
+    CHECK(!runCmd(state, "{\"command\":\"chop_assign\",\"sample\":\"x.wav\","
+                         "\"confirm\":true,\"slices\":[{\"startSample\":10,"
+                         "\"endSample\":10}]}")
+               .getBool("ok"),
+          "chop_assign empty slice refused");
+  }
+
+  // ---- Phase 2: multi-track stock-save warning logic
+  {
+    StateModel state;
+    CHECK(!state.assessStockSave().warning, "no samples: no save warning");
+    runCmd(state, "{\"command\":\"assign_sample_to_pad\",\"pad\":1,"
+                  "\"sample\":\"kick.wav\",\"confirm\":true}");
+    runCmd(state, "{\"command\":\"add_note\",\"track\":1,\"pad\":1,\"step\":0}");
+    CHECK(!state.assessStockSave().warning,
+          "one track with samples: no warning");
+    Json resp = runCmd(state, "{\"command\":\"save_project\",\"confirm\":true}");
+    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
+              !resp.find("result")->getBool("warning"),
+          "single-track save: confirm only, model-only");
+    runCmd(state, "{\"command\":\"assign_sample_to_pad\",\"pad\":2,"
+                  "\"sample\":\"snare.wav\",\"confirm\":true}");
+    runCmd(state, "{\"command\":\"add_note\",\"track\":2,\"pad\":2,\"step\":4}");
+    SaveProjectAssessment a = state.assessStockSave();
+    CHECK(a.warning && a.tracksWithSamples == 2 && a.requiresConfirm &&
+              a.requiresSafetySnapshot && a.trackIds.size() == 2,
+          "two tracks with samples: warning + confirm + snapshot required");
+    resp = runCmd(state, "{\"command\":\"save_project\",\"confirm\":true}");
+    CHECK(!resp.getBool("ok") && resp.has("warning") &&
+              resp.find("result")->getBool("requiresSafetySnapshot") &&
+              resp.getString("error").find("safety snapshot") != std::string::npos,
+          "multi-track save without snapshot flag refused with warning");
+    resp = runCmd(state, "{\"command\":\"save_project\",\"safetySnapshot\":true}");
+    CHECK(!resp.getBool("ok"), "multi-track save without confirm refused");
+    resp = runCmd(state, "{\"command\":\"save_project\",\"confirm\":true,"
+                         "\"safetySnapshot\":true}");
+    CHECK(resp.getBool("ok") && !resp.getBool("applied") && resp.has("warning"),
+          "multi-track save with confirm+snapshot ok, still applied:false");
+    Json s = state.toJson();
+    CHECK(s.find("mod")->find("stockSave")->getBool("warning"),
+          "stock-save warning visible in state");
+  }
+
+  // ---- Phase 2: .wmqol sidecar round-trip, unknown fields preserved
+  {
+    StateModel state;
+    runCmd(state, "{\"command\":\"rename_track\",\"track\":1,\"name\":\"Drums\"}");
+    runCmd(state, "{\"command\":\"add_note\",\"track\":1,\"pad\":1,\"step\":0,"
+                  "\"velocity\":111}");
+    runCmd(state, "{\"command\":\"assign_sample_to_pad\",\"pad\":1,"
+                  "\"sample\":\"kick.wav\",\"confirm\":true}");
+    runCmd(state, "{\"command\":\"set_sample_trim\",\"pad\":1,\"start\":5,\"end\":99}");
+    std::string path = root + "/Projects/TestProj [ProjectData]/phase2.wmqol";
+    Sidecar sidecar;
+    CHECK(sidecar.load(path), "phase2 sidecar fresh load");
+    sidecar.doc().set("futureField", Json::makeString("keep me"));
+    state.writeToSidecar(sidecar);
+    sidecar.doc().find("phase2")->set("futurePhase2", Json::makeString("keep too"));
+    CHECK(sidecar.save(path), "phase2 sidecar save");
+    Sidecar loaded;
+    CHECK(loaded.load(path), "phase2 sidecar reload");
+    StateModel restored;
+    std::string err;
+    CHECK(restored.readFromSidecar(loaded, &err), "phase2 model restored");
+    Json s = restored.toJson();
+    CHECK(s.find("tracks")->arr.size() == 16 &&
+              s.find("tracks")->arr[0].getString("name") == "Drums" &&
+              s.find("tracks")->arr[0].find("notes")->arr.size() == 1 &&
+              s.find("tracks")->arr[0].find("notes")->arr[0]
+                      .getNumber("velocity") == 111 &&
+              s.find("pads")->arr[0].find("sampleState")->getString("path") ==
+                  "kick.wav" &&
+              s.find("pads")->arr[0].find("sampleState")->getNumber("end") == 99,
+          "sidecar round-trip: tracks/notes/sample restored");
+    restored.writeToSidecar(loaded);
+    CHECK(loaded.doc().getString("futureField") == "keep me" &&
+              loaded.doc().find("phase2")->getString("futurePhase2") == "keep too",
+          "unknown sidecar + phase2 fields preserved across rewrite");
+    // Bad phase2 changes nothing.
+    Json bad;
+    jsonParse("{\"tracks\":[{\"id\":1,\"notes\":[{\"id\":1,\"pad\":99,"
+              "\"startTick\":0}]}]}", bad);
+    CHECK(!restored.loadPhase2Json(bad, &err) &&
+              restored.toJson().find("tracks")->arr[0].getString("name") == "Drums",
+          "invalid phase2 refused, model unchanged");
+    Sidecar empty;
+    CHECK(!restored.readFromSidecar(empty, &err),
+          "sidecar without phase2 refused");
+  }
+
+  // ---- Phase 2 F10/F13 DSP: synthetic audio
+  {
+    const double sr = 44100;
+    // Click train: 8 decaying bursts, 0.25 s apart from 0.1 s.
+    std::vector<float> clicks(static_cast<size_t>(sr * 2.2), 0);
+    for (int c = 0; c < 8; ++c) {
+      size_t at = static_cast<size_t>(sr * (0.1 + 0.25 * c));
+      for (size_t i = 0; i < 2000 && at + i < clicks.size(); ++i)
+        clicks[at + i] += static_cast<float>(
+            0.9 * std::exp(-static_cast<double>(i) / 300.0) *
+            std::sin(2 * M_PI * 1800 * i / sr));
+    }
+    std::vector<int64_t> onsets = detectTransients(clicks, sr, {0.5, 50});
+    CHECK(onsets.size() == 8, "click train: 8 transients detected");
+    bool onTime = onsets.size() == 8;
+    for (int c = 0; c < 8 && onTime; ++c)
+      onTime = std::llabs(onsets[c] -
+                          static_cast<int64_t>(sr * (0.1 + 0.25 * c))) < 300;
+    CHECK(onTime, "click train: onsets at the clicks");
+    std::vector<Slice> slices = chopSlices(clicks, sr, {0.5, 50});
+    CHECK(slices.size() == 8 && slices[0].peak > 0.8 && slices[0].rms > 0 &&
+              slices[0].endSample == slices[1].startSample,
+          "chop: 8 contiguous slices with peak/RMS");
+    // minSliceMs spacing is enforced.
+    std::vector<float> fast(static_cast<size_t>(sr), 0);
+    for (int c = 0; c < 10; ++c) {
+      size_t at = static_cast<size_t>(sr * 0.05) +
+                  c * static_cast<size_t>(sr * 0.03);
+      for (size_t i = 0; i < 500; ++i)
+        fast[at + i] += static_cast<float>(
+            0.9 * std::exp(-static_cast<double>(i) / 80.0));
+    }
+    CHECK(detectTransients(fast, sr, {0.5, 100}).size() < 10 &&
+              detectTransients(fast, sr, {0.5, 10}).size() == 10,
+          "minSliceMs enforces minimum slice spacing");
+    std::vector<float> silence(static_cast<size_t>(sr), 0);
+    CHECK(detectTransients(silence, sr).empty() &&
+              chopSlices(silence, sr).empty(),
+          "silence: no transients, no slices");
+    // Tuner: sine 440 -> A4, sine C4 -> C4, silence unvoiced.
+    TunerResult pitch = estimatePitch(sineWave(440, 1, sr), sr);
+    CHECK(pitch.voiced && approx(pitch.frequencyHz, 440, 2) &&
+              pitch.noteName == "A4" && pitch.midiNote == 69 &&
+              std::fabs(pitch.cents) < 10 && pitch.confidence > 0.9,
+          "tuner: 440 Hz sine is A4 in tune");
+    pitch = estimatePitch(sineWave(261.63, 1, sr), sr);
+    CHECK(pitch.voiced && pitch.noteName == "C4" &&
+              approx(pitch.frequencyHz, 261.63, 2),
+          "tuner: 261.63 Hz sine is C4");
+    CHECK(!estimatePitch(silence, sr).voiced, "tuner: silence unvoiced");
+    // Key: C major scale -> C major; A natural minor -> A minor.
+    auto scaleOf = [&](const int* notes, int count) {
+      std::vector<float> out;
+      for (int i = 0; i < count; ++i) {
+        double f = 440 * std::pow(2.0, (notes[i] - 69) / 12.0);
+        std::vector<float> note = sineWave(f, 0.3, sr);
+        out.insert(out.end(), note.begin(), note.end());
+      }
+      return out;
+    };
+    int cMajor[] = {60, 62, 64, 65, 67, 69, 71, 72};
+    KeyResult key = detectKey(scaleOf(cMajor, 8), sr);
+    CHECK(key.valid && key.tonic == "C" && key.mode == "major" &&
+              key.chroma.size() == 12 && key.correlation > 0.7,
+          "key: C major scale detected as C major");
+    int aMinor[] = {57, 59, 60, 62, 64, 65, 67, 69};
+    key = detectKey(scaleOf(aMinor, 8), sr);
+    CHECK(key.valid && key.tonic == "A" && key.mode == "minor",
+          "key: A minor scale detected as A minor");
+    CHECK(!detectKey(silence, sr).valid, "key: silence invalid");
+    // DSP through commands: pure analysis, nothing applied/modelled.
+    StateModel state;
+    Json resp = state.applyCommand(samplesCommand("tuner_analyze",
+                                                  sineWave(440, 0.5, sr), sr));
+    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
+              !resp.getBool("modelUpdated") &&
+              resp.find("result")->getString("noteName") == "A4",
+          "tuner_analyze command returns A4, applied:false");
+    resp = state.applyCommand(samplesCommand("chop_analyze", clicks, sr));
+    CHECK(resp.getBool("ok") &&
+              resp.find("result")->getNumber("sliceCount") == 8,
+          "chop_analyze command returns 8 slices");
+    resp = state.applyCommand(samplesCommand("key_analyze",
+                                             scaleOf(cMajor, 8), sr));
+    CHECK(resp.getBool("ok") &&
+              resp.find("result")->getString("tonic") == "C" &&
+              resp.find("result")->getString("mode") == "major",
+          "key_analyze command returns C major");
+    Json badCmd = samplesCommand("tuner_analyze", sineWave(440, 0.1, sr), 10);
+    CHECK(!state.applyCommand(badCmd).getBool("ok"),
+          "DSP command bad sampleRate refused");
+  }
+
+  // ---- Phase 2 mDNS: pure packet builder/parser (untested on unit)
+  {
+    std::vector<uint8_t> ip;
+    CHECK(parseIpv4("192.168.155.1", ip) && ip.size() == 4 && ip[0] == 192 &&
+              ip[3] == 1,
+          "parseIpv4 ok");
+    CHECK(!parseIpv4("192.168.155.999", ip) && !parseIpv4("wingman.local", ip),
+          "parseIpv4 rejects bad input");
+    parseIpv4("192.168.155.1", ip);
+    std::vector<uint8_t> packet = buildMdnsResponse("wingman.local", ip, 120);
+    CHECK(packet.size() == 41 && packet[2] == 0x84 && packet[3] == 0x00 &&
+              packet[4] == 0 && packet[5] == 0 &&   // QDCOUNT 0
+              packet[6] == 0 && packet[7] == 1 &&   // ANCOUNT 1
+              packet[12] == 7 && packet[20] == 5 && packet[26] == 0,
+          "mDNS response header + wingman.local labels");
+    MdnsARecord rec;
+    std::string err;
+    bool parsed = parseMdnsResponse(packet, rec, &err);
+    CHECK(parsed && rec.name == "wingman.local" && rec.type == 1 &&
+              rec.recordClass == 1 && rec.cacheFlush && rec.ttlSeconds == 120 &&
+              rec.ipv4 == ip,
+          "mDNS response round-trips through parser");
+    std::vector<uint8_t> truncated(packet.begin(), packet.begin() + 20);
+    CHECK(!parseMdnsResponse(truncated, rec, &err),
+          "mDNS truncated packet refused");
+    std::vector<uint8_t> query = {0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0,
+                                  7, 'w', 'i', 'n', 'g', 'm', 'a', 'n',
+                                  5, 'l', 'o', 'c', 'a', 'l', 0,
+                                  0, 1, 0, 1};
+    CHECK(!parseMdnsResponse(query, rec, &err),
+          "mDNS query is not parsed as a response");
+    CHECK(mdnsQueryAsksFor(query, "wingman.local", true) &&
+              !mdnsQueryAsksFor(packet, "wingman.local"),
+          "mdnsQueryAsksFor matches query, not response");
+    // Compressed answer name (pointer back to the question).
+    std::vector<uint8_t> compressed = {0, 0, 0x84, 0, 0, 1, 0, 1, 0, 0, 0, 0,
+                                       7, 'w', 'i', 'n', 'g', 'm', 'a', 'n',
+                                       5, 'l', 'o', 'c', 'a', 'l', 0,
+                                       0, 1, 0, 1,
+                                       0xc0, 0x0c, 0, 1, 0x80, 0x01,
+                                       0, 0, 0, 60, 0, 4, 192, 168, 155, 1};
+    parsed = parseMdnsResponse(compressed, rec, &err);
+    CHECK(parsed && rec.name == "wingman.local" && rec.ttlSeconds == 60 &&
+              rec.ipv4 == ip,
+          "mDNS parser follows name compression");
+    CHECK(buildMdnsResponse("bad..name", ip).empty() &&
+              buildMdnsResponse("wingman.local", {1, 2, 3}).empty(),
+          "mDNS builder rejects bad hostname/IP");
   }
 
   // ---- HTTP service routes via handleRequest

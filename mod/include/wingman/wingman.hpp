@@ -15,7 +15,7 @@
 
 namespace wingman {
 
-inline const char* kModVersion = "0.1.0-phase0-1";
+inline const char* kModVersion = "0.2.0-phase2-vm";
 inline const char* kTargetFirmware = "1.4.0.8";
 inline const char* kModFolderName = "WingmanQOL";
 inline const char* kSidecarExtension = ".wmqol";
@@ -225,26 +225,182 @@ std::string sha1Hex(const std::string& input);       // for WebSocket handshake
 std::string base64Encode(const std::string& input);  // for WebSocket handshake
 std::string webSocketAcceptKey(const std::string& clientKey);
 
+// ---------------------------------------------------------------- DSP (Phase 2)
+// Pure, synthetic-testable DSP in src/dsp.cpp. No stock addresses, no
+// unit IO: callers supply mono float samples in [-1, 1] (values outside
+// are tolerated) and a sample rate. Analysis results are model data
+// only until a stock hook is pinned with hardware evidence.
+struct Slice {
+  int64_t startSample = 0;  // inclusive
+  int64_t endSample = 0;    // exclusive
+  double peak = 0;          // max |sample| in [start, end)
+  double rms = 0;           // RMS in [start, end)
+};
+struct TransientOptions {
+  double sensitivity = 0.5;  // 0 (only huge onsets) .. 1 (very eager)
+  double minSliceMs = 50;    // minimum spacing between onsets
+};
+// Energy/onset transient detection. Returns onset sample positions,
+// ascending, at least minSliceMs apart. Empty/silent input -> empty.
+std::vector<int64_t> detectTransients(const std::vector<float>& samples,
+                                      double sampleRate,
+                                      const TransientOptions& options = {});
+// Chop at detected onsets: one slice per onset to the next onset (or
+// end of audio), with peak/RMS per slice. No onset but non-silent
+// audio -> one whole-file slice. Silent/empty -> no slices.
+std::vector<Slice> chopSlices(const std::vector<float>& samples,
+                              double sampleRate,
+                              const TransientOptions& options = {});
+Slice measureSlice(const std::vector<float>& samples, int64_t start, int64_t end);
+
+struct TunerResult {
+  bool voiced = false;       // false = silence / no confident pitch
+  double frequencyHz = 0;
+  int midiNote = -1;         // nearest equal-tempered note, 69 = A4
+  std::string noteName;      // e.g. "A4", "C#3"; empty when unvoiced
+  double cents = 0;          // deviation from midiNote, -50..+50
+  double confidence = 0;     // normalised autocorrelation peak, 0..1
+};
+// Autocorrelation pitch estimate (F13 tuner).
+TunerResult estimatePitch(const std::vector<float>& samples, double sampleRate,
+                          double minHz = 50, double maxHz = 1000);
+
+struct KeyResult {
+  bool valid = false;
+  int tonicPitchClass = -1;  // 0 = C .. 11 = B
+  std::string tonic;         // e.g. "C", "F#"
+  bool minor = false;
+  std::string mode;          // "major" / "minor"
+  double correlation = 0;    // Krumhansl-Schmuckler profile correlation
+  std::vector<double> chroma;  // 12 pitch-class weights, C first
+};
+// Chroma histogram (dominant pitch classes per frame, Goertzel).
+std::vector<double> chromaHistogram(const std::vector<float>& samples,
+                                    double sampleRate);
+// Key detection: chroma vs major/minor key profiles (F13).
+KeyResult detectKeyFromChroma(const std::vector<double>& chroma);
+KeyResult detectKey(const std::vector<float>& samples, double sampleRate);
+
+// ---------------------------------------------------------------- mDNS (pure)
+// Packet builder/parser for a wingman.local A-record response.
+// UNTESTED ON UNIT: no socket responder is started by this code; these
+// are pure byte functions so the wire format is host-testable first.
+bool parseIpv4(const std::string& text, std::vector<uint8_t>& out4);
+std::vector<uint8_t> buildMdnsResponse(const std::string& hostname,
+                                       const std::vector<uint8_t>& ipv4,
+                                       uint32_t ttlSeconds = 120,
+                                       uint16_t queryId = 0);
+struct MdnsARecord {
+  std::string name;
+  uint16_t type = 0;
+  uint16_t recordClass = 0;  // cache-flush bit stripped
+  bool cacheFlush = false;
+  uint32_t ttlSeconds = 0;
+  std::vector<uint8_t> ipv4;  // 4 bytes
+};
+// Parse the first A record answer; handles name compression pointers.
+bool parseMdnsResponse(const std::vector<uint8_t>& packet, MdnsARecord& out,
+                       std::string* error = nullptr);
+// True when packet is a standard query asking for hostname (any type,
+// or A when requireA). Pure; for a future responder, untested on unit.
+bool mdnsQueryAsksFor(const std::vector<uint8_t>& packet,
+                      const std::string& hostname, bool requireA = false);
+
 // ---------------------------------------------------------------- state model
-struct TrackState { int id; std::string name; double volume = 0.8; double pan = 0; bool mute = false; bool solo = false; };
-struct PadState { int id; std::string name; double volume = 0.8; std::string sample; };
+// Phase 2 model (F01/F02/F03/F09/F10): exploded tracks, per-track
+// notes (step sequencer / piano roll), per-pad sample settings.
+// Everything here is model-only: stock dispatch stays applied:false
+// with a precise per-feature unpinned reason until hardware evidence
+// pins the matching hook. No stock addresses are fabricated.
+inline const int kTicksPerQuarter = 96;
+inline const int kStepsPerBar = 16;                       // 16th notes
+inline const int kTicksPerStep = kTicksPerQuarter / 4;    // 24
+inline const int kDefaultTrackCount = 16;
+inline const int kMaxTracks = 64;
+inline const int kPadCount = 16;
+
+struct NoteState {
+  int id = 0;
+  int pad = 1;             // 1-16
+  int step = 0;            // 16th-note step index, derived from startTick
+  int64_t startTick = 0;
+  int64_t lengthTicks = kTicksPerStep;
+  int velocity = 100;      // 1-127
+};
+struct SampleState {
+  std::string path;        // empty = no sample assigned
+  int64_t start = 0;       // trim start, samples (inclusive)
+  int64_t end = 0;         // trim end, samples (exclusive); 0 = to EOF
+  bool loop = false;
+  bool reverse = false;
+  bool normalize = false;
+  double gainDb = 0;           // -60..+24
+  double tuneSemitones = 0;    // -24..+24
+  int sliceIndex = -1;         // chop slice this came from, -1 = none
+  double peak = 0;             // measured at chop time, 0 = unknown
+  double rms = 0;
+  bool hasSample() const { return !path.empty(); }
+};
+struct TrackState {
+  int id = 0;
+  std::string name;
+  double volume = 0.8;
+  double pan = 0;          // -1..+1
+  bool mute = false;
+  bool solo = false;
+  std::string color;       // hex, e.g. "#e74c3c"
+  std::string sample;      // track-level sample path, may be empty
+  std::vector<NoteState> notes;
+};
+struct PadState {
+  int id = 0;
+  std::string name;
+  double volume = 0.8;
+  std::string color;
+  SampleState sampleState;
+};
+
+// Stock-save safety assessment: saving a multi-track project through
+// stock is the risky path (stock may only keep one track's samples),
+// so >1 track carrying samples demands confirm + a safety snapshot.
+struct SaveProjectAssessment {
+  bool warning = false;
+  int tracksWithSamples = 0;
+  std::vector<int> trackIds;
+  bool requiresConfirm = false;
+  bool requiresSafetySnapshot = false;
+  std::string message;
+};
 
 class StateModel {
  public:
   StateModel();
   Json toJson() const;
   // Apply one command object to the model. Response shape:
-  // {ok, applied, modelUpdated, reason?, state}. "applied" is true only
-  // when the change reached the unit (mod-side toggle) — stock dispatch
-  // stays applied:false until its hook is pinned with hardware evidence.
+  // {ok, applied, modelUpdated, reason?, error?, warning?, result?,
+  // state}. "applied" is true only when the change reached the unit
+  // (mod-side toggle) — stock dispatch stays applied:false with a
+  // precise unpinned reason until its hook is pinned with evidence.
   Json applyCommand(const Json& command, Logger* logger = nullptr);
   void setBadge(bool on) { badge_ = on; }
   bool badge() const { return badge_; }
   void setConnected(bool c) { connected_ = c; }
+
+  SaveProjectAssessment assessStockSave() const;
+
+  // .wmqol sidecar persistence of the Phase 2 model. Writing touches
+  // only doc["phase2"], so unknown sidecar fields survive verbatim;
+  // unknown fields inside "phase2" are also preserved on re-write.
+  Json phase2ToJson() const;
+  bool loadPhase2Json(const Json& phase2, std::string* error = nullptr);
+  void writeToSidecar(Sidecar& sidecar) const;
+  bool readFromSidecar(const Sidecar& sidecar, std::string* error = nullptr);
+
  private:
   bool playing_ = false;
   double bpm_ = 120;
   int sequence_ = 1;
+  int sequenceBars_ = 4;
   int selectedTrack_ = 1;
   int selectedPad_ = 1;
   bool badge_ = true;
@@ -252,11 +408,20 @@ class StateModel {
   bool metronomeOn_ = false;
   double metronomeVolume_ = 0.5;
   int countInBars_ = 1;
+  int nextTrackId_ = kDefaultTrackCount + 1;
+  int nextNoteId_ = 1;
   std::vector<TrackState> tracks_;
   std::vector<PadState> pads_;
   Json routing_ = Json::makeObject();
   Json knobFx_ = Json::makeObject();
+  Json phase2Unknown_ = Json::makeObject();  // preserved unknown fields
   mutable std::mutex mutex_;
+
+  TrackState* findTrack(int id);
+  const TrackState* findTrack(int id) const;
+  bool trackHasSample(const TrackState& track) const;
+  SaveProjectAssessment assessStockSaveUnlocked() const;
+  Json phase2ToJsonUnlocked() const;
 };
 
 // ---------------------------------------------------------------- service

@@ -10,3 +10,33 @@ export function previewPad(id: number, volume: number) {
   else { const a = ac(), o = a.createOscillator(), g = a.createGain(); o.type = 'triangle'; o.frequency.value = 220 * Math.pow(2, (id % 12) / 12); g.gain.setValueAtTime(v * 0.6, a.currentTime); g.gain.exponentialRampToValueAtTime(0.001, a.currentTime + 0.35); o.connect(g).connect(a.destination); o.start(); o.stop(a.currentTime + 0.4); }
 }
 export function metronomeClick(beatInBar: number, volume: number) { if (beatInBar % 2 === 0) kick(volume * 0.8); else noise(volume * 0.7, 0.14, 2000); }
+
+/** Short pitched tone preview for a MIDI pitch (pencil edits, tuner). */
+export function previewPitch(midi: number, volume = 0.5) {
+  const a = ac(), o = a.createOscillator(), g = a.createGain();
+  o.type = 'triangle';
+  o.frequency.value = 440 * Math.pow(2, (midi - 69) / 12);
+  g.gain.setValueAtTime(Math.max(0.01, Math.min(1, volume)) * 0.5, a.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001, a.currentTime + 0.3);
+  o.connect(g).connect(a.destination);
+  o.start(); o.stop(a.currentTime + 0.35);
+}
+
+/**
+ * Chop-slice audition placeholder: a click plus a short tone whose pitch
+ * rises with slice index and whose length follows the slice length.
+ * This is NOT the sample audio — the companion has no sample bytes until
+ * download/playback lands; the UI labels it as a placeholder.
+ */
+export function auditionSlicePlaceholder(index: number, start: number, end: number, volume = 0.6) {
+  const v = Math.max(0.01, Math.min(1, volume));
+  noise(v * 0.5, 0.03, 3000); // transient click at the slice head
+  const a = ac(), o = a.createOscillator(), g = a.createGain();
+  const dur = Math.max(0.08, Math.min(0.8, (end - start) * 2));
+  o.type = 'sine';
+  o.frequency.value = 220 * Math.pow(2, ((index - 1) % 12) / 12);
+  g.gain.setValueAtTime(v * 0.45, a.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001, a.currentTime + dur);
+  o.connect(g).connect(a.destination);
+  o.start(); o.stop(a.currentTime + dur + 0.05);
+}

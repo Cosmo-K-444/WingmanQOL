@@ -1,28 +1,75 @@
-import type { UnitState } from './types';
+import { normalizeState, type CommandResult, type UnitState } from './types';
+
 const trim = (u: string) => u.replace(/\/+$/, '');
-export async function fetchState(base: string): Promise<UnitState> {
+
+export async function fetchState(base: string, fallback?: UnitState): Promise<UnitState> {
   const r = await fetch(`${trim(base)}/api/state`);
   if (!r.ok) throw new Error(`State request failed (${r.status})`);
-  return (await r.json()) as UnitState;
+  return normalizeState(await r.json(), fallback);
 }
-export async function sendCommand(base: string, cmd: Record<string, unknown>): Promise<void> {
-  const r = await fetch(`${trim(base)}/api/command`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cmd) });
-  if (!r.ok) throw new Error(`Command ${String(cmd.type)} failed (${r.status})`);
+
+/**
+ * POST a command and return the service's verdict. A 400 with a JSON body
+ * ({ok:false, applied:false, error, state}) is a real answer, not a
+ * transport failure, so it is returned rather than thrown — the UI shows
+ * the applied/reason banner from it. Only network failures and non-JSON
+ * responses throw.
+ */
+export async function sendCommand(base: string, cmd: Record<string, unknown>): Promise<CommandResult> {
+  const type = String(cmd.type ?? cmd.command ?? '');
+  // Send both spellings: the protocol names the field "command", earlier
+  // companion builds used "type"; the service accepts either.
+  const body = { command: type, ...cmd };
+  const r = await fetch(`${trim(base)}/api/command`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  let data: Record<string, unknown> | null = null;
+  try { data = (await r.json()) as Record<string, unknown>; } catch { /* non-JSON */ }
+  if (!data) throw new Error(`Command ${type} failed (${r.status}, no JSON response)`);
+  return {
+    ok: data.ok === true,
+    command: typeof data.command === 'string' ? data.command : type,
+    applied: data.applied === true,
+    modelUpdated: data.modelUpdated === true,
+    reason: typeof data.reason === 'string' ? data.reason : undefined,
+    error: typeof data.error === 'string' ? data.error : undefined,
+    warning: typeof data.warning === 'string' ? data.warning : undefined,
+    result: data.result,
+    state: data.state,
+  };
 }
+
 export async function fetchScreenshot(base: string): Promise<string> {
   const r = await fetch(`${trim(base)}/api/screenshot`);
   if (!r.ok) throw new Error(`Screenshot failed (${r.status})`);
   return URL.createObjectURL(await r.blob());
 }
+
 export async function uploadFile(base: string, path: string, file: File): Promise<void> {
   const fd = new FormData(); fd.append('file', file);
   const r = await fetch(`${trim(base)}/api/upload?path=${encodeURIComponent(path)}`, { method: 'POST', body: fd });
   if (!r.ok) throw new Error(`Upload failed (${r.status})`);
 }
-export function openEvents(base: string, onState: (s: UnitState) => void, onClose: () => void): WebSocket {
+
+export function openEvents(base: string, onState: (raw: unknown) => void, onClose: () => void): WebSocket {
   const wsBase = trim(base).replace(/^http/, 'ws');
   const ws = new WebSocket(`${wsBase}/api/events`);
-  ws.onmessage = (ev) => { try { const m = JSON.parse(String(ev.data)) as { state?: UnitState } & UnitState; onState(m.state ?? m); } catch { /* ignore non-JSON frames */ } };
+  ws.onmessage = (ev) => {
+    try {
+      const m = JSON.parse(String(ev.data)) as { state?: unknown };
+      onState(m.state ?? m);
+    } catch { /* ignore non-JSON frames */ }
+  };
   ws.onclose = onClose;
   return ws;
+}
+
+/** Download raw file bytes from the unit card (for chop analysis). */
+export async function downloadFileBytes(base: string, path: string): Promise<ArrayBuffer> {
+  const rel = path.replace(/^\/+/, '');
+  const r = await fetch(`${trim(base)}/api/files/download?path=${encodeURIComponent(rel)}`);
+  if (!r.ok) throw new Error(`Download ${rel} failed (${r.status})`);
+  return r.arrayBuffer();
 }
