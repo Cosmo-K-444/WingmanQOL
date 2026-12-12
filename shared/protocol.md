@@ -10,17 +10,14 @@ Shared by the mod service and the companion app.
 - Address: `wingman.local` by mDNS, fallback `192.168.155.1`.
   - Both are config values on the card, not constants.
 - Port: 7411 by default, `service.port` in settings.
-- Auth: `Authorization: Bearer <token>` on every `/api` route.
-  - Token lives in `WingmanQOL/token.txt` on the card.
-  - Compared in constant time. No token file = no service.
-  - WebSocket may pass `?token=` instead, because browser
-    WebSocket clients cannot always set headers.
-- Wrong or missing token: `401 {"ok":false,"error":"unauthorized"}`.
+- Auth: none. The service is reachable only via the USB network
+  link (192.168.155.1); anyone with USB access to the unit can
+  use the API. Path guards and destructive-confirm gates remain.
 
 ## State
 
 `GET /api/state` returns the state snapshot.
-`WS /api/events` pushes `{"type":"state","state":{...}}` on connect
+`WS /api/events` — WebSocket upgrade, no auth.
 and after every command.
 
 ```json
@@ -126,7 +123,7 @@ framebuffer source is pinned with hardware evidence:
 
 ## Events
 
-`WS /api/events` — WebSocket upgrade, token as header or `?token=`.
+`WS /api/events` — WebSocket upgrade, no auth.
 
 - Server pushes state events as above.
 - Client pings are answered with pongs.

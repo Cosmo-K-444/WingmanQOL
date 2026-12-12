@@ -7,11 +7,11 @@ import { previewPad } from './audio';
 export type Mode = 'mock' | 'connected';
 export type BottomTab = 'mirror' | 'audinaut' | 'mcp';
 interface Store {
-  state: UnitState; mode: Mode; unitUrl: string; token: string; status: string;
+  state: UnitState; mode: Mode; unitUrl: string; status: string;
   selectedTrack: number; selectedPad: number; playheadBeat: number; activePad: number | null;
   files: FileNode[]; bottomTab: BottomTab; showBrowser: boolean; showInspector: boolean; showBottom: boolean;
   helperStatus: string; log: string[];
-  setUnitUrl: (v: string) => void; setToken: (v: string) => void; setBottomTab: (t: BottomTab) => void;
+  setUnitUrl: (v: string) => void; setBottomTab: (t: BottomTab) => void;
   togglePanel: (p: 'showBrowser' | 'showInspector' | 'showBottom') => void;
   applyState: (s: UnitState) => void; note: (m: string) => void;
   command: (cmd: Record<string, unknown>, apply: (s: UnitState) => UnitState) => void;
@@ -27,11 +27,11 @@ interface Store {
 }
 let ws: WebSocket | null = null;
 export const useStore = create<Store>((set, get) => ({
-  state: mockState(), mode: 'mock', unitUrl: 'http://wingman.local', token: '', status: 'Mock mode — no unit needed',
+  state: mockState(), mode: 'mock', unitUrl: typeof window !== 'undefined' && window.location.protocol.startsWith('http') ? window.location.origin : 'http://192.168.155.1:7411', status: 'Connecting to unit…',
   selectedTrack: 1, selectedPad: 1, playheadBeat: 0, activePad: null,
   files: mockFiles, bottomTab: 'mirror', showBrowser: true, showInspector: true, showBottom: true,
-  helperStatus: 'Not checked yet', log: ['Mock mode is the default. Connect to a unit when one is on the USB link.'],
-  setUnitUrl: (v) => set({ unitUrl: v }), setToken: (v) => set({ token: v }),
+  helperStatus: 'Not checked yet', log: ['Connecting to the unit automatically; mock mode if unreachable.'],
+  setUnitUrl: (v) => set({ unitUrl: v }),
   setBottomTab: (t) => set({ bottomTab: t, showBottom: true }),
   togglePanel: (p) => set((s) => ({ [p]: !s[p] }) as Partial<Store>),
   applyState: (s) => set({ state: s }),
@@ -39,7 +39,7 @@ export const useStore = create<Store>((set, get) => ({
   command: (cmd, apply) => {
     set((s) => ({ state: apply(structuredClone(s.state)) }));
     if (get().mode === 'connected') {
-      sendCommand(get().unitUrl, get().token, cmd).catch((e: Error) => get().note(e.message));
+      sendCommand(get().unitUrl, cmd).catch((e: Error) => get().note(e.message));
     }
   },
   play: () => get().command({ type: 'play' }, (s) => { s.transport.playing = true; return s; }),
@@ -63,12 +63,12 @@ export const useStore = create<Store>((set, get) => ({
   addMockFile: (name) => set((s) => ({ files: s.files.map((f) => f.path === '/Samples' ? { ...f, children: [...(f.children ?? []), { name, path: `/Samples/${name}`, kind: 'file' as const }] } : f) })),
   setHelperStatus: (helperStatus, present) => set((s) => ({ helperStatus, state: present === undefined ? s.state : { ...s.state, routing: { ...s.state.routing, helperPresent: present } } })),
   connect: async () => {
-    const { unitUrl, token } = get();
+    const { unitUrl } = get();
     set({ status: `Connecting to ${unitUrl}…` });
     try {
-      const s = await fetchState(unitUrl, token);
+      const s = await fetchState(unitUrl);
       ws?.close();
-      ws = openEvents(unitUrl, token, (next) => set({ state: next }), () => { if (get().mode === 'connected') set({ status: 'Event stream closed — state may be stale' }); });
+      ws = openEvents(unitUrl, (next) => set({ state: next }), () => { if (get().mode === 'connected') set({ status: 'Event stream closed — state may be stale' }); });
       set({ state: { ...s, unit: { ...s.unit, connected: true } }, mode: 'connected', status: `Connected to ${unitUrl}` });
       get().note('Connected. Commands now go to the unit.');
     } catch (e) {

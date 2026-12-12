@@ -1,6 +1,6 @@
 // WingmanQOL mod unit tests. Plain asserts, no framework.
 // Covers: settings unknown-key preservation, sidecar roundtrip,
-// token auth, path guard, hook verification fail-closed, build-id
+// open API (no auth), path guard, hook verification fail-closed, build-id
 // check, safety snapshot, autosave queue, state commands, HTTP routes.
 #include "wingman/wingman.hpp"
 #include <cstdio>
@@ -107,15 +107,7 @@ int main() {
     CHECK(!loaded.load(path, &err), "corrupt sidecar refused");
   }
 
-  // ---- token auth
-  CHECK(bearerTokenOk("Bearer s3cret-token", "s3cret-token"), "good token accepted");
-  CHECK(!bearerTokenOk("Bearer s3cret-tokex", "s3cret-token"), "wrong token refused");
-  CHECK(!bearerTokenOk("Bearer short", "s3cret-token"), "short token refused");
-  CHECK(!bearerTokenOk("", "s3cret-token"), "missing header refused");
-  CHECK(!bearerTokenOk("Bearer anything", ""), "empty configured token never authenticates");
-  CHECK(constantTimeEquals("abc", "abc") && !constantTimeEquals("abc", "abd") &&
-            !constantTimeEquals("abc", "abcd"),
-        "constant-time compare basics");
+  // ---- no auth: API open on the USB link (checked in service tests)
   CHECK(sha1Hex("abc") == "a9993e364706816aba3e25717850c26c9cd0d89d", "sha1 vector");
   CHECK(webSocketAcceptKey("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=",
         "websocket accept key vector");
@@ -229,54 +221,53 @@ int main() {
   {
     ServiceConfig config;
     config.cardRoot = root;
-    config.token = "test-token";
     config.port = 0;
     Logger logger(root + "/WingmanQOL/logs/wingman.log");
     Service service(config, &logger);
 
     std::string noAuth = service.handleRequest(
         "GET /api/state HTTP/1.1\r\nHost: x\r\n\r\n");
-    CHECK(noAuth.find("401") != std::string::npos, "no token = 401");
+    CHECK(noAuth.find("200") != std::string::npos, "no auth header = 200, open API");
 
     std::string state = service.handleRequest(
-        "GET /api/state HTTP/1.1\r\nAuthorization: Bearer test-token\r\n\r\n");
+        "GET /api/state HTTP/1.1\r\n\r\n");
     CHECK(state.find("200") != std::string::npos &&
               state.find("\"transport\"") != std::string::npos,
-          "state route with token");
+          "state route open, no auth");
 
     std::string body = "{\"command\":\"set_bpm\",\"bpm\":128}";
     std::string cmd = service.handleRequest(
-        "POST /api/command HTTP/1.1\r\nAuthorization: Bearer test-token\r\n"
+        "POST /api/command HTTP/1.1\r\n"
         "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body);
     CHECK(cmd.find("\"applied\":false") != std::string::npos,
           "command response carries applied:false");
 
     std::string upload = service.handleRequest(
         "POST /api/files/upload?path=WingmanQOL/uploads/a.wav HTTP/1.1\r\n"
-        "Authorization: Bearer test-token\r\nContent-Length: 4\r\n\r\nRIFF");
+        "Content-Length: 4\r\n\r\nRIFF");
     CHECK(upload.find("200") != std::string::npos, "upload into WingmanQOL ok");
     CHECK(fs::exists(root + "/WingmanQOL/uploads/a.wav"), "upload landed");
 
     std::string evil = service.handleRequest(
         "POST /api/files/upload?path=Projects/evil.xpj HTTP/1.1\r\n"
-        "Authorization: Bearer test-token\r\nContent-Length: 4\r\n\r\nEVIL");
+        "Content-Length: 4\r\n\r\nEVIL");
     CHECK(evil.find("403") != std::string::npos, "upload outside guard refused");
     CHECK(!fs::exists(root + "/Projects/evil.xpj"), "refused upload not written");
 
     std::string traversal = service.handleRequest(
         "GET /api/files/download?path=..%2F..%2Fetc%2Fpasswd HTTP/1.1\r\n"
-        "Authorization: Bearer test-token\r\n\r\n");
+        "\r\n");
     CHECK(traversal.find("403") != std::string::npos, "download traversal refused");
 
     std::string shot = service.handleRequest(
-        "GET /api/screenshot HTTP/1.1\r\nAuthorization: Bearer test-token\r\n\r\n");
+        "GET /api/screenshot HTTP/1.1\r\n\r\n");
     CHECK(shot.find("X-Wingman-Placeholder: true") != std::string::npos &&
               shot.find("placeholder") != std::string::npos,
           "screenshot clearly labelled placeholder");
 
     bool upgrade = false;
     std::string ws = service.handleRequest(
-        "GET /api/events HTTP/1.1\r\nAuthorization: Bearer test-token\r\n"
+        "GET /api/events HTTP/1.1\r\n"
         "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n", &upgrade);
     CHECK(upgrade && ws.find("101") != std::string::npos, "websocket upgrade ok");
   }

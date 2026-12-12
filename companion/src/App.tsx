@@ -37,8 +37,7 @@ function Transport() {
       <span className="muted" aria-live="polite">{s.status}</span>
     </div>
     <form className="connect row wrap" onSubmit={(e) => { e.preventDefault(); void s.connect(); }}>
-      <label className="inline">Unit <input value={s.unitUrl} onChange={(e) => s.setUnitUrl(e.target.value)} placeholder="http://wingman.local" /></label>
-      <label className="inline">Token <input type="password" value={s.token} onChange={(e) => s.setToken(e.target.value)} autoComplete="off" placeholder="unit token" /></label>
+      <label className="inline">Unit <input value={s.unitUrl} onChange={(e) => s.setUnitUrl(e.target.value)} placeholder="http://192.168.155.1:7411" /></label>
       <button type="submit">Connect</button>
       <button type="button" onClick={s.useMock}>Use mock</button>
     </form>
@@ -78,6 +77,7 @@ function usePlayhead() {
 
 export default function App() {
   usePlayhead();
+  useEffect(() => { void useStore.getState().connect(); }, []);
   const showBrowser = useStore((s) => s.showBrowser);
   const showInspector = useStore((s) => s.showInspector);
   const showBottom = useStore((s) => s.showBottom);
@@ -98,6 +98,6 @@ export default function App() {
       {showInspector && <><div className="divider" role="separator" aria-label="Resize mixer panel" onPointerDown={drag(setRightW, true)} /><InspectorPanel /></>}
     </main>
     {showBottom && <BottomTabs />}
-    <footer className="muted">WingmanQOL Phase 1 companion · mock mode is the default · network-over-USB at wingman.local when a unit is connected · token auth on every unit request</footer>
+    <footer className="muted">WingmanQOL Phase 1 companion · connects automatically over the USB network link · mock mode if no unit is reachable</footer>
   </div>;
 }

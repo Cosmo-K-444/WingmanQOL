@@ -69,7 +69,7 @@ WingmanQOL/
   do not split them. Capture v1 was taken this way.
 - Do not rename the `WingmanQOL` folder.
 - Settings survive updates: replace scripts and library,
-  keep `settings.conf` and `token.txt`.
+  keep `settings.conf`.
 
 ## Step 4: build identity — DONE 12 Dec 2026
 
@@ -192,16 +192,17 @@ does not provide them.
 Verified on hardware 12 Dec 2026 (firmware 1.4.0.8):
 
 1. `service.enabled=true` ships in `settings.conf`.
-   Boot with Yes. The supervisor creates
-   `WingmanQOL/token.txt` if missing/empty, copies the
-   service binary to `/tmp` (card mount is noexec), starts
-   it non-blocking, and still relaunches stock.
+   Boot with Yes. The supervisor copies the service binary
+   to `/tmp` (card mount is noexec), starts it non-blocking,
+   and still relaunches stock.
 2. Companion page, served from the unit:
-   - Open `http://192.168.155.1:7411/` on the computer
-     connected by USB. Expect the WingmanQOL Companion.
-   - Enter the token from `WingmanQOL/token.txt` when the
-     companion asks. Keep the token private.
-3. API checks, with header `Authorization: Bearer <token>`:
+   - Just open `http://192.168.155.1:7411/` on the computer
+     connected by USB. It connects automatically; there is
+     nothing to enter.
+   - No auth: the service is reachable only via the USB
+     network link (192.168.155.1); anyone with USB access
+     to the unit can use the API.
+3. API checks, no auth header needed:
    - `GET /api/state` returns state JSON (firmware 1.4.0.8).
    - `GET /api/files?path=WingmanQOL` lists the mod folder.
    - `POST /api/command` with `{"command":"play"}` returns
@@ -212,8 +213,8 @@ Verified on hardware 12 Dec 2026 (firmware 1.4.0.8):
      exists on the unit; the stock remote-screen service
      listens on port 7447 and is not plain HTTP, so the
      real frame source is not pinned yet.
-   - `/api/events` is a WebSocket; token via `?token=`.
-4. No token, or a wrong token, must return `401`.
+   - `/api/events` is a WebSocket, no auth.
+4. All routes answer without any credential.
 5. Stock UI/process must keep running throughout.
 
 Unit quirks found 12 Dec 2026: `head` in a pipeline and

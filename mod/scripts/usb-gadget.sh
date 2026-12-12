@@ -28,7 +28,7 @@ plan "add rndis.usb0 for Windows hosts, with OS descriptors"
 plan "link network functions into the existing configuration"
 plan "assign $USB_NET_ADDRESS/$USB_NET_PREFIX to the gadget net interface"
 plan "advertise mDNS name $MDNS_NAME pointing at $USB_NET_ADDRESS"
-plan "service stays token-authenticated regardless of network route"
+plan "service has no auth; USB network link is the boundary"
 
 if [ "$APPLY" != "1" ]; then
   echo "dry-run: nothing changed. Re-run with --apply only on the unit,"

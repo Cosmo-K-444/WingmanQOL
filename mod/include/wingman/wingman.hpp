@@ -220,12 +220,7 @@ class AutosaveQueue {
   void* threadImpl_ = nullptr;
 };
 
-// ---------------------------------------------------------------- auth
-bool constantTimeEquals(const std::string& a, const std::string& b);
-// Parses "Authorization: Bearer <token>" and compares in constant time.
-// Empty configured token never authenticates (fail closed).
-bool bearerTokenOk(const std::string& authorizationHeader,
-                   const std::string& configuredToken);
+// ---------------------------------------------------------------- hashes
 std::string sha1Hex(const std::string& input);       // for WebSocket handshake
 std::string base64Encode(const std::string& input);  // for WebSocket handshake
 std::string webSocketAcceptKey(const std::string& clientKey);
@@ -267,7 +262,6 @@ class StateModel {
 // ---------------------------------------------------------------- service
 struct ServiceConfig {
   std::string cardRoot;       // writes guarded under here
-  std::string token;          // empty = refuse to start
   std::string bindAddress = "0.0.0.0";
   int port = 7411;
   std::string firmware = kTargetFirmware;

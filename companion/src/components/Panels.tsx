@@ -18,7 +18,7 @@ function Tree({ nodes, depth }: { nodes: FileNode[]; depth: number }) {
 
 export function BrowserPanel() {
   const files = useStore((s) => s.files); const mode = useStore((s) => s.mode);
-  const unitUrl = useStore((s) => s.unitUrl); const token = useStore((s) => s.token);
+  const unitUrl = useStore((s) => s.unitUrl);
   const addMockFile = useStore((s) => s.addMockFile); const note = useStore((s) => s.note);
   const log = useStore((s) => s.log);
   return <section className="panel" aria-label="Browser">
@@ -28,7 +28,7 @@ export function BrowserPanel() {
       <input type="file" accept="audio/*,.wav,.mp3,.aif,.aiff,.flac" onChange={(e) => {
         const f = e.target.files?.[0]; if (!f) return;
         if (mode === 'mock') { addMockFile(f.name); note(`Mock upload added ${f.name} to /Samples`); }
-        else uploadFile(unitUrl, token, '/Samples', f).then(() => note(`Uploaded ${f.name}`)).catch((err: Error) => note(err.message));
+        else uploadFile(unitUrl, '/Samples', f).then(() => note(`Uploaded ${f.name}`)).catch((err: Error) => note(err.message));
         e.target.value = '';
       }} />
     </label>

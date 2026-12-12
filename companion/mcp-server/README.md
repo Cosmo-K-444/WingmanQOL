@@ -33,21 +33,22 @@ MOCK=1 node index.mjs --http     # http://127.0.0.1:47822/mcp
 Against a real unit:
 
 ```sh
-UNIT_URL=http://wingman.local WINGMAN_TOKEN=<unit-token> MCP_TOKEN=<mcp-token> node index.mjs --http
+UNIT_URL=http://192.168.155.1:7411 node index.mjs --http
 ```
 
 Environment:
 
 - `MOCK=1` — force mock state (also the default when `UNIT_URL` is unset)
-- `UNIT_URL` — unit base URL, e.g. `http://wingman.local`
-- `WINGMAN_TOKEN` — Bearer token for the unit API
-- `MCP_TOKEN` — Bearer token clients must send to the HTTP endpoint
+- `UNIT_URL` — unit base URL, e.g. `http://192.168.155.1:7411`
+- No auth anywhere: the unit API is reachable only via the USB
+  network link, and the MCP HTTP endpoint binds 127.0.0.1 only.
+  Anyone with USB access to the unit can use the unit API.
 - `MCP_HTTP_PORT` — HTTP port, default `47822`
 
 ## Connect Muse (example)
 
 Stdio, mock mode — adjust the path to where this folder lives on your
-computer. No real tokens in this example; keep yours out of shared files.
+computer.
 
 ```json
 {
@@ -65,14 +66,12 @@ Against a unit, replace the env with:
 
 ```json
 "env": {
-  "UNIT_URL": "http://wingman.local",
-  "WINGMAN_TOKEN": "<unit-token>"
+  "UNIT_URL": "http://192.168.155.1:7411"
 }
 ```
 
 HTTP mode: start the server with `--http`, then point the client at
-`http://127.0.0.1:47822/mcp` with header
-`Authorization: Bearer <mcp-token>`.
+`http://127.0.0.1:47822/mcp`. No auth header needed.
 
 ## Test
 
@@ -82,4 +81,4 @@ npm run test:mcp   # from companion/
 
 Covers `tools/list` (exact v1 list), `get_state`, `trigger_pad`,
 `set_bpm`, destructive-call refusal, the routing loopback guard, jobs,
-and HTTP token auth — all against mock state.
+and the HTTP transport — all against mock state.

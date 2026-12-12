@@ -1,7 +1,8 @@
 // WingmanQOL on-unit HTTP/WebSocket service.
-// POSIX sockets only, no external dependencies. Token auth on every
-// /api route. Writes pass the path guard: WingmanQOL/ folder and
-// .wmqol sidecars only.
+// POSIX sockets only, no external dependencies. No auth: reachable
+// only via the USB network link (192.168.155.1); anyone with USB
+// access to the unit can use the API. Writes pass the path guard:
+// WingmanQOL/ folder and .wmqol sidecars only.
 #include "wingman/wingman.hpp"
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -20,7 +21,7 @@ std::string httpResponse(int status, const std::string& contentType,
                          const std::string& body,
                          const std::string& extraHeaders = "") {
   const char* text = status == 200 ? "OK" : status == 400 ? "Bad Request"
-                     : status == 401 ? "Unauthorized" : status == 403 ? "Forbidden"
+                     : status == 403 ? "Forbidden"
                      : status == 404 ? "Not Found" : status == 405 ? "Method Not Allowed"
                                      : "Error";
   return "HTTP/1.1 " + std::to_string(status) + " " + text +
@@ -79,16 +80,8 @@ std::string Service::route(const std::string& method, const std::string& path,
                            const std::map<std::string, std::string>& headers,
                            const std::string& body, bool* upgrade, std::string* wsKey) {
   if (upgrade) *upgrade = false;
-  auto authIt = headers.find("authorization");
-  std::string auth = authIt == headers.end() ? "" : authIt->second;
-  // WebSocket clients cannot always set headers; allow ?token= there only.
-  bool authed = bearerTokenOk(auth, config_.token);
-  if (!authed && path == "/api/events") {
-    auto t = query.find("token");
-    if (t != query.end() && !config_.token.empty())
-      authed = constantTimeEquals(t->second, config_.token);
-  }
-  // Companion static page: page/assets only, no data. API stays authed.
+  (void)headers;
+  // Companion static page: page/assets only, no data.
   if ((method == "GET" || method == "HEAD") && path.rfind("/api/", 0) != 0) {
     std::string rel = (path == "/" || path.empty()) ? "index.html" : path.substr(1);
     if (rel.find("..") == std::string::npos) {
@@ -104,8 +97,6 @@ std::string Service::route(const std::string& method, const std::string& path,
     }
     return jsonResponse(404, errorJson("companion file not found"));
   }
-  if (!authed) return jsonResponse(401, errorJson("unauthorized"));
-
   if (path == "/api/state" && method == "GET") {
     state_.setConnected(true);
     return jsonResponse(200, state_.toJson());
@@ -254,10 +245,6 @@ void Service::broadcastState() {
 }
 
 bool Service::start() {
-  if (config_.token.empty()) {
-    if (logger_) logger_->error("service refused to start: no token configured");
-    return false;
-  }
   listenFd_ = ::socket(AF_INET, SOCK_STREAM, 0);
   if (listenFd_ < 0) return false;
   int yes = 1;

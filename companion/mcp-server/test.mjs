@@ -61,10 +61,10 @@ try {
   child.stdin.end(); child.kill();
 }
 
-// HTTP transport + token auth
+// HTTP transport, no auth
 const port = 47999;
 const http = spawn(process.execPath, ['mcp-server/index.mjs', '--http'], {
-  env: { ...process.env, MOCK: '1', MCP_HTTP_PORT: String(port), MCP_TOKEN: 'test-token' }, stdio: ['ignore', 'ignore', 'inherit'],
+  env: { ...process.env, MOCK: '1', MCP_HTTP_PORT: String(port) }, stdio: ['ignore', 'ignore', 'inherit'],
 });
 try {
   let health;
@@ -72,14 +72,12 @@ try {
     try { const r = await fetch(`http://127.0.0.1:${port}/health`); if (r.ok) health = await r.json(); } catch { await new Promise((r) => setTimeout(r, 100)); }
   }
   assert.equal(health.tools, EXPECTED.length);
-  const noAuth = await fetch(`http://127.0.0.1:${port}/mcp`, { method: 'POST', body: '{}' });
-  assert.equal(noAuth.status, 401);
   const ok = await fetch(`http://127.0.0.1:${port}/mcp`, {
-    method: 'POST', headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
   });
   assert.equal((await ok.json()).result.tools.length, EXPECTED.length);
-  console.log('ok HTTP transport + token auth');
+  console.log('ok HTTP transport, no auth');
 } finally { http.kill(); }
 
 console.log('MCP TEST PASS');

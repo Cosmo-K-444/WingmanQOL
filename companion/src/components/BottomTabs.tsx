@@ -8,7 +8,7 @@ const MCP_ENDPOINT = 'http://127.0.0.1:47822/mcp';
 
 function Mirror() {
   const state = useStore((s) => s.state); const mode = useStore((s) => s.mode);
-  const unitUrl = useStore((s) => s.unitUrl); const token = useStore((s) => s.token);
+  const unitUrl = useStore((s) => s.unitUrl);
   const command = useStore((s) => s.command); const note = useStore((s) => s.note);
   const [shot, setShot] = useState<string | null>(null);
   const tap = (key: string) => { command({ type: 'remote_tap', key }, (s) => s); note(`Remote tap: ${key}`); };
@@ -25,7 +25,7 @@ function Mirror() {
     <div className="remote">
       <button onClick={() => {
         if (mode === 'mock') { note('Mock mode: no live frame to fetch.'); return; }
-        fetchScreenshot(unitUrl, token).then(setShot).catch((e: Error) => note(e.message));
+        fetchScreenshot(unitUrl).then(setShot).catch((e: Error) => note(e.message));
       }}>Refresh frame</button>
       <div className="dpad">
         <span /><button onClick={() => tap('up')}>↑</button><span />
@@ -109,7 +109,7 @@ function Mcp() {
     <div className="row wrap">
       <code>{MCP_ENDPOINT}</code>
       <button onClick={() => { void navigator.clipboard?.writeText(MCP_ENDPOINT); note('MCP endpoint copied.'); }}>Copy endpoint</button>
-      <span className="muted">Token auth: set MCP_TOKEN on the server and send it as a Bearer token. Never share the token.</span>
+      <span className="muted">No auth: MCP/unit API reachable only via the USB network link; anyone with USB access to the unit can use it.</span>
     </div>
     <p className="muted">{MCP_TOOLS.length} tools. Destructive calls (load/save project, overwriting upload) need <code>confirm: true</code>. Routing refuses loopback combinations.</p>
     <ul className="tool-list">{MCP_TOOLS.map((t) => <li key={t}><code>{t}</code></li>)}</ul>

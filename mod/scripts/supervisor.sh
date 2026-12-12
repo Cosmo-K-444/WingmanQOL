@@ -47,17 +47,13 @@ STOCK_HASH=$(wm_stock_binary_hash "$STOCK_APP" || echo "")
 FIRMWARE=$(wm_classify_firmware "$STOCK_HASH" "$MOD_DIR/firmware-pins.conf")
 wm_log "$MOD_DIR" "stock hash=${STOCK_HASH:-unreadable} firmware=$FIRMWARE"
 
-# 2. Badge toggle proof + splash marker + token (WingmanQOL only).
+# 2. Badge toggle proof + splash marker (WingmanQOL only).
 mkdir -p "$MOD_DIR/logs"
 printf 'WingmanQOL starting, firmware %s\n' "$FIRMWARE" > "$MOD_DIR/splash.marker"
 badge=$(sed -n 's/^overlay\.badge=//p' "$MOD_DIR/settings.conf" 2>/dev/null)
 wm_log "$MOD_DIR" "overlay badge ${badge:-true}"
 if [ "$FIRMWARE" = "1.4.0.8" ] && wm_verify_mod_pins "$MOD_DIR" "$MOD_DIR/mod-pins.conf"; then
   wm_log "$MOD_DIR" "firmware 1.4.0.8 pinned, mod pins ok; skeleton: no preload yet"
-  if [ ! -s "$MOD_DIR/token.txt" ] && [ "${WINGMAN_DRY_RUN:-0}" != "1" ]; then
-    head -c 32 /dev/urandom 2>/dev/null | sha256sum | cut -d' ' -f1 > "$MOD_DIR/token.txt"
-    wm_log "$MOD_DIR" "generated companion token (WingmanQOL/token.txt)"
-  fi
 else
   wm_log "$MOD_DIR" "unknown firmware or pin check failed; mod off"
 fi
@@ -66,10 +62,10 @@ fi
 svc_enabled=$(grep '^service.enabled=' "$MOD_DIR/settings.conf" 2>/dev/null | cut -d= -f2)
 svc_port=$(grep '^service.port=' "$MOD_DIR/settings.conf" 2>/dev/null | cut -d= -f2)
 svc_bind=$(grep '^service.bind=' "$MOD_DIR/settings.conf" 2>/dev/null | cut -d= -f2)
-if [ "$svc_enabled" = "true" ] && [ -s "$MOD_DIR/token.txt" ] && [ -x "$MOD_DIR/wingman-service" ] && [ "${WINGMAN_DRY_RUN:-0}" != "1" ]; then
+if [ "$svc_enabled" = "true" ] && [ -x "$MOD_DIR/wingman-service" ] && [ "${WINGMAN_DRY_RUN:-0}" != "1" ]; then
   if [ -f "$MOD_DIR/logs/service.pid" ]; then kill "$(cat "$MOD_DIR/logs/service.pid" 2>/dev/null)" 2>/dev/null || true; fi
   cp "$MOD_DIR/wingman-service" /tmp/wingman-service 2>/dev/null && chmod +x /tmp/wingman-service
-  nohup /tmp/wingman-service "$CARD_ROOT" "$(cat "$MOD_DIR/token.txt")" "${svc_port:-7411}" "${svc_bind:-0.0.0.0}" >> "$MOD_DIR/logs/service.log" 2>&1 &
+  nohup /tmp/wingman-service "$CARD_ROOT" "${svc_port:-7411}" "${svc_bind:-0.0.0.0}" >> "$MOD_DIR/logs/service.log" 2>&1 &
   echo $! > "$MOD_DIR/logs/service.pid"
   wm_log "$MOD_DIR" "companion service started pid=$! port=${svc_port:-7411}"
 else

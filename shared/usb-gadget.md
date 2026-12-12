@@ -7,7 +7,8 @@ and MIDI.
 
 1. Stock audio and MIDI functions stay exactly as shipped.
 2. We only add a network function to the composite gadget.
-3. The on-unit service is token-authenticated on every route.
+3. The on-unit service has no auth; the USB network link is the
+   boundary. Anyone with USB access to the unit can use the API.
 4. The gadget script is dry-run by default.
    - Applying is a deliberate, on-unit step after capture.
    - Nothing in this repo runs it against a real gadget.
@@ -27,7 +28,7 @@ and MIDI.
 - Service port: 7411 by default, `service.port` in settings.
 - Trusted computer only:
   - Developer Mode also exposes other USB services.
-  - Our token check applies regardless of route.
+  - Our service has no auth, so physical USB access is the gate.
 
 ## Capture first, on the unit
 

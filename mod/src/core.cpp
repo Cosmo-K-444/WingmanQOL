@@ -401,24 +401,7 @@ void AutosaveQueue::stopWorker() {
   }
 }
 
-// ---------------------------------------------------------------- auth + hashes
-bool constantTimeEquals(const std::string& a, const std::string& b) {
-  size_t n = a.size() > b.size() ? a.size() : b.size();
-  unsigned diff = static_cast<unsigned>(a.size() ^ b.size());
-  for (size_t i = 0; i < n; ++i) {
-    unsigned ca = i < a.size() ? static_cast<unsigned char>(a[i]) : 0;
-    unsigned cb = i < b.size() ? static_cast<unsigned char>(b[i]) : 0;
-    diff |= ca ^ cb;
-  }
-  return diff == 0;
-}
-bool bearerTokenOk(const std::string& header, const std::string& configured) {
-  if (configured.empty()) return false;
-  const std::string prefix = "Bearer ";
-  if (header.compare(0, prefix.size(), prefix) != 0) return false;
-  return constantTimeEquals(trim(header.substr(prefix.size())), configured);
-}
-
+// ---------------------------------------------------------------- hashes
 namespace {
 struct Sha1 {
   uint32_t h[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};

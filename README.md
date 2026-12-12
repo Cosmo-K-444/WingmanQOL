@@ -5,7 +5,8 @@ Stock workflow stays in charge; WingmanQOL rides alongside it.
 
 - Firmware target: **1.4.0.8**
 - Project sidecar extension: `.wmqol`
-- Companion transport: network-over-USB, `wingman.local`, token auth
+- Companion transport: network-over-USB at `192.168.155.1:7411`, no auth
+  (USB link only; anyone with USB access to the unit can use the API)
 - MCP server in the companion, high priority from Phase 1
 
 ## Status: Phase 0 + 1 skeleton

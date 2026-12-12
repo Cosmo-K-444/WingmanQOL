@@ -4,15 +4,13 @@
 // over stdio (newline-delimited) and HTTP POST /mcp. No external dependencies,
 // so it runs anywhere Node 18+ runs, including offline.
 // Modes: MOCK=1 (or no UNIT_URL) serves in-memory mock state.
-//        UNIT_URL=http://wingman.local + WINGMAN_TOKEN=<unit token> proxies the unit API.
-// HTTP auth: set MCP_TOKEN and send "Authorization: Bearer <token>".
+//        UNIT_URL=http://192.168.155.1:7411 proxies the unit API.
+// No auth: unit API reachable only via the USB network link.
 import { createServer } from 'node:http';
 import { createInterface } from 'node:readline';
 import { createMock, clone } from './mock-state.mjs';
 
 const UNIT_URL = (process.env.UNIT_URL || '').replace(/\/+$/, '');
-const UNIT_TOKEN = process.env.WINGMAN_TOKEN || '';
-const MCP_TOKEN = process.env.MCP_TOKEN || '';
 const MOCK = process.env.MOCK === '1' || !UNIT_URL;
 const mock = createMock();
 
@@ -81,7 +79,7 @@ function rateLimit(name) {
 }
 
 async function unit(path, opts = {}) {
-  const r = await fetch(`${UNIT_URL}${path}`, { ...opts, headers: { Authorization: `Bearer ${UNIT_TOKEN}`, 'Content-Type': 'application/json', ...(opts.headers || {}) } });
+  const r = await fetch(`${UNIT_URL}${path}`, { ...opts, headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) } });
   if (!r.ok) fail(`Unit request ${path} failed (${r.status})`);
   return r;
 }
@@ -160,7 +158,7 @@ async function callUnitTool(name, args) {
     case 'upload_sample': {
       const fd = new FormData();
       fd.append('file', new Blob([Buffer.from(args.contentBase64 || '', 'base64')]), String(args.path).split('/').pop());
-      const r = await fetch(`${UNIT_URL}/api/upload?path=${encodeURIComponent(args.path)}`, { method: 'POST', headers: { Authorization: `Bearer ${UNIT_TOKEN}` }, body: fd });
+      const r = await fetch(`${UNIT_URL}/api/upload?path=${encodeURIComponent(args.path)}`, { method: 'POST', body: fd });
       if (!r.ok) fail(`Upload failed (${r.status}) — if the file exists, retry with confirm:true.`);
       return { uploaded: args.path };
     }
@@ -205,7 +203,6 @@ if (process.argv.includes('--http')) {
     const send = (code, body) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(body ? JSON.stringify(body) : ''); };
     if (req.method === 'GET' && req.url === '/health') return send(200, { ok: true, mode: MOCK ? 'mock' : 'unit', tools: TOOLS.length });
     if (req.method !== 'POST' || !req.url.startsWith('/mcp')) return send(404, { error: 'not found' });
-    if (MCP_TOKEN && req.headers.authorization !== `Bearer ${MCP_TOKEN}`) return send(401, { error: 'unauthorized' });
     let data = '';
     req.on('data', (c) => { data += c; if (data.length > 25 * 1024 * 1024) req.destroy(); });
     req.on('end', async () => {

@@ -7,8 +7,8 @@
 //   3. Register hook points. All ship unpinned, so every stock-facing
 //      feature stays off.
 //   4. The one harmless toggle: overlay badge on/off, from settings.
-//   5. Start the companion service only when enabled in settings and
-//      a token file exists. No token = no service.
+//   5. Start the companion service when enabled in settings. No auth:
+//      reachable only via the USB network link.
 #include "wingman/wingman.hpp"
 #include <cstdlib>
 #include <memory>
@@ -69,16 +69,8 @@ extern "C" void wingman_init() {
     g_logger->info("service disabled in settings");
     return;
   }
-  std::string token;
-  readFile(guard.modDir() + "/token.txt", token);
-  token = trim(token);
-  if (token.empty()) {
-    g_logger->warn("service not started: token.txt missing or empty");
-    return;
-  }
   ServiceConfig config;
   config.cardRoot = cardRoot;
-  config.token = token;
   config.port = std::atoi(settings.get("service.port", "7411").c_str());
   config.bindAddress = settings.get("service.bind", "0.0.0.0");
   g_service = std::make_unique<Service>(config, g_logger.get());

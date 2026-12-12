@@ -7,10 +7,12 @@ editor and Muse can control it through the companion.
 - React + Vite + TypeScript + Zustand.
 - Responsive, dockable panels. No fixed layout positions.
   - Windows first, then Mac, then phone browser (stacked layout).
-- Served from the unit in the finished setup, reached over
-  network-over-USB at `wingman.local`, with token auth.
-- **Mock mode is the default.** With no unit connected, the app runs on
-  simulated state, so the whole UI can be tried anywhere.
+- Served from the unit, reached over network-over-USB at
+  `http://192.168.155.1:7411/`. It connects automatically on open.
+- No auth: reachable only via the USB network link; anyone with USB
+  access to the unit can use the API.
+- If no unit is reachable, the app falls back to mock mode
+  (simulated state), so the whole UI can be tried anywhere.
 
 ## Open the mock preview
 
@@ -21,7 +23,7 @@ npm run dev
 ```
 
 Then open the printed URL (usually `http://localhost:5173/`).
-No unit, token, or account is needed — mock mode loads automatically.
+No unit or account is needed — mock mode loads if no unit answers.
 
 Production build and preview:
 
@@ -35,7 +37,7 @@ npm run preview   # usually http://localhost:4173/
 - Top transport bar
   - Play / stop, BPM, sequence select.
   - Metronome on/off, click volume, count-in (off / 1 / 2 bars).
-  - Connection and MCP status, unit URL + token entry, mock switch.
+  - Connection and MCP status, unit URL, mock switch.
   - Panel toggles for Browser, Mixer, and the bottom panels.
 - Left browser panel
   - File tree, sample upload (mock uploads land in `/Samples`).
@@ -64,10 +66,11 @@ npm run preview   # usually http://localhost:4173/
 
 ## Connecting to a unit
 
-Enter the unit URL (default `http://wingman.local`) and its token in
-the transport bar, then press Connect. The app then:
+Just open `http://192.168.155.1:7411/` — the companion is served by
+the unit and connects automatically, nothing to enter. (Unit URL in
+the transport bar can be changed for other setups.) The app then:
 
-- `GET /api/state` — initial snapshot, Bearer token.
+- `GET /api/state` — initial snapshot, no auth.
 - `WS /api/events` — pushed state updates.
 - `POST /api/command` — `{ "type": ... }` for play, pads, mixer, etc.
 - `GET /api/files?path=`, `POST /api/upload?path=`,

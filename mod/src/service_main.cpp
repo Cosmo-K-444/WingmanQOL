@@ -1,20 +1,19 @@
 // Standalone service runner for host testing and mock-unit work.
-// Usage: wingman-service <card-root> <token> [port] [bind-address]
+// Usage: wingman-service <card-root> [port] [bind-address]
 #include "wingman/wingman.hpp"
 #include <chrono>
 #include <cstdio>
 #include <thread>
 
 int main(int argc, char** argv) {
-  if (argc < 3) {
-    std::fprintf(stderr, "usage: %s <card-root> <token> [port] [bind-address]\n", argv[0]);
+  if (argc < 2) {
+    std::fprintf(stderr, "usage: %s <card-root> [port] [bind-address]\n", argv[0]);
     return 2;
   }
   wingman::ServiceConfig config;
   config.cardRoot = argv[1];
-  config.token = argv[2];
-  if (argc > 3) config.port = std::atoi(argv[3]);
-  if (argc > 4) config.bindAddress = argv[4];
+  if (argc > 2) config.port = std::atoi(argv[2]);
+  if (argc > 3) config.bindAddress = argv[3];
   wingman::Logger logger(std::string(argv[1]) + "/WingmanQOL/logs/wingman.log");
   wingman::Service service(config, &logger);
   if (!service.start()) {

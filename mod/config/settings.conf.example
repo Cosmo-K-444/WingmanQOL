@@ -4,8 +4,9 @@
 # The one harmless Phase 0 toggle: overlay badge on/off.
 overlay.badge=true
 
-# Companion service. Starts only when enabled AND WingmanQOL/token.txt
-# exists with a non-empty token. No token = no service.
+# Companion service. Starts when enabled. No auth: reachable only via
+# the USB network link (192.168.155.1); anyone with USB access to the
+# unit can use the API.
 service.enabled=true
 service.port=7411
 service.bind=0.0.0.0
