@@ -1,5 +1,7 @@
 # WingmanQOL
 
+<p align="center"><img src="assets/wingmanqol-logo-wordmark.png" alt="WingmanQOL logo" width="420" /></p>
+
 A quality-of-life mod plus DAW-like companion app for the Akai MPC Sample.
 Stock workflow stays in charge; WingmanQOL rides alongside it.
 
@@ -14,7 +16,7 @@ Stock workflow stays in charge; WingmanQOL rides alongside it.
   if it does not resolve.
 - MCP server in the companion, high priority from Phase 1
 
-## Status: Phase 0 + 1 skeleton, Phase 2 + redesign/Phase 3 prepared on VM
+## Status: Phase 0 + 1 skeleton; Phase 2 + redesign/Phase 3 + final logo prepared on VM — unit/PC install DEFERRED, not installed
 
 1. Phase 0 foundations and safety: supervisor, settings, sidecar,
    safety net, fail-closed mod library skeleton.
@@ -35,8 +37,10 @@ Stock workflow stays in charge; WingmanQOL rides alongside it.
    - Install steps and hardware exit criteria:
      [docs/INSTALL.md](docs/INSTALL.md), Phase 2 section.
      Nothing Phase 2 runs anywhere until the go-ahead.
-4. Companion redesign + Phase 3 are built/prepared on the VM only
-   and **not installed** on the unit or the PC:
+4. Companion redesign + Phase 3 + final logo are built/prepared
+   on the VM only and **not installed** on the unit or the PC
+   (install deferred 13 Dec 2026 until Kramer says go; card
+   package `wingman-qol-card.zip` is ready on the VM):
    - Sidebar pages (Tracks, Step Edit, Sample, Chop, Mixer,
      Browser, Tuner/Key, Metronome, Routing, Mirror, Settings),
      slim transport, contextual right inspector, phone collapse.

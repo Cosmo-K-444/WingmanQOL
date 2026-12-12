@@ -14,6 +14,7 @@ import {
   SettingsPanel, TrackViewPhase3Panel,
 } from './components/Phase3Panels';
 import { MirrorPanel, RoutingPanel } from './components/RoutingMirror';
+import logoMark from './assets/wingmanqol-icon-128.png';
 
 /** Slim transport bar: play/stop, BPM knob, sequence, metronome
  * toggle, connection + page-sync status. Everything else lives on
@@ -22,7 +23,7 @@ function Transport() {
   const s = useStore();
   const t = s.state.transport, m = s.state.metronome;
   return <header className="transport">
-    <div className="brand"><strong>WingmanQOL</strong><span>Companion</span></div>
+    <div className="brand"><strong>Wingman<span className="brand-qol">QOL</span></strong><span>Companion</span></div>
     <div className="row">
       <button className="play" onClick={s.play} aria-label="Play">▶</button>
       <button onClick={s.stop} aria-label="Stop">■</button>
@@ -53,6 +54,10 @@ function Sidebar() {
   const mpcPage = useStore((s) => s.state.mpcPage);
   const setPage = useStore((s) => s.setPage);
   return <nav className="sidebar" aria-label="Pages">
+    <div className="sidebar-brand">
+      <img src={logoMark} alt="WingmanQOL logo" width="72" height="64" />
+      <strong>Wingman<span className="brand-qol">QOL</span></strong>
+    </div>
     {PAGES.map((p) => (
       <button key={p.id} type="button"
         className={`sidebar-page${p.id === page ? ' active' : ''}`}
