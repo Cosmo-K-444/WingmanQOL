@@ -56,6 +56,7 @@ WingmanQOL/
     supervisor-lib.sh
     usb-gadget.sh
   logs/                     <- created automatically
+                               (capture.txt lands here)
 ```
 
 - `tools/package-card.sh <output-folder>` builds this layout.
@@ -67,38 +68,69 @@ WingmanQOL/
 
 The mod stays off until the 1.4.0.8 identity is captured
 from the unit itself. Never copy these values from elsewhere.
+No network or developer shell is needed: capture happens
+on the card at boot.
 
-1. Boot the unit stock (card out, or answer No).
-2. Connect to a trusted computer and open the developer shell.
-3. Record the stock application path and service name.
-   - Put them in `WingmanQOL/supervisor.conf`
-     (`STOCK_APP`, `STOCK_SERVICE`).
-4. Hash the first 4096 bytes of the stock binary:
-   - `head -c 4096 "<stock-app-path>" | sha256sum`
-5. Put the result in two places:
-   - `WingmanQOL/firmware-pins.conf`:
-     `1.4.0.8 <hash>`
+Primary route — capture-on-boot:
+
+1. Copy the card layout (Step 3) to the card root.
+   - Keep your existing `autorun` folder and other card
+     content as they are; this adds `autorun.sh` at the
+     root plus the `WingmanQOL/` folder.
+   - If an `autorun.sh` already exists at the card root,
+     stop and report back before overwriting it.
+2. Card in the unit, power on, answer **Yes** to run
+   the card script.
+   - Before any mod activation, the supervisor runs a
+     read-only capture and writes only
+     `WingmanQOL/logs/capture.txt`.
+   - Capture covers: date, uname, os-release, process
+     list, stock app candidates in `/usr/bin`
+     (mpc/sample/akai), service listing, first-4096
+     sha256 of each candidate, build-id if exposed,
+     USB gadget config, network addresses, audio cards,
+     mounts.
+   - Nothing outside `WingmanQOL/` is written, stock is
+     not modified, and a capture failure still boots
+     stock. Until identity is pinned, expect the log to
+     say "unknown firmware" and stock to run unchanged.
+     That is the expected first result, not a failure.
+3. Let the stock UI come up, then power off normally
+   (power button, push Yes).
+4. Card into the computer. Send back
+   `WingmanQOL/logs/capture.txt` (and
+   `WingmanQOL/logs/supervisor.log`).
+5. From capture.txt, the pins get filled in for you:
+   - `WingmanQOL/supervisor.conf`: `STOCK_APP`,
+     `STOCK_SERVICE`.
+   - `WingmanQOL/firmware-pins.conf`: `1.4.0.8 <hash>`.
    - `WingmanQOL/settings.conf`:
-     `build.stock_binary_hash=<hash>`
-6. Record the stock build-id the same way, if the unit
-   exposes one, into `build.stock_build_id` in settings.
-   - If no build-id is exposed, report that back;
-     do not invent one.
-7. Also capture, read-only, for the companion link:
-   - USB gadget function and config listing.
-   - Whether a network interface appears on the computer.
-   - Audio channel count the computer sees (F34 probe,
-     see `shared/usb-gadget.md`).
+     `build.stock_binary_hash=<hash>` and
+     `build.stock_build_id` if one was exposed.
+     If no build-id is exposed, that is reported as-is;
+     one is never invented.
+   - Then a rebuilt card package comes back with the
+     identity pinned, ready for Step 5.
 
-Until Step 4 is done, a Yes boot should log "unknown firmware"
-and run stock. That is the expected first result, not a failure.
+Optional route — network/developer shell:
+
+- If the USB network link answers (unit at
+  192.168.155.1), the same values can be read live:
+  stock app path/service, then
+  `head -c 4096 "<stock-app-path>" | sha256sum`,
+  plus USB gadget listing and the audio channel count
+  the computer sees (F34 probe, see
+  `shared/usb-gadget.md`).
+- This is optional. Capture-on-boot above is the
+  primary route and needs no network at all.
 
 ## Step 5: first boot test
 
 Use a throwaway project. Then:
 
 1. Card in, boot, answer **Yes**.
-   - Expect: splash marker written, stock UI unchanged.
+   - Expect: `WingmanQOL/logs/capture.txt` refreshed,
+     splash marker written, stock UI unchanged.
    - Check `WingmanQOL/logs/supervisor.log` and
      `WingmanQOL/logs/wingman.log` afterwards.
 2. Toggle the badge:
@@ -135,9 +167,9 @@ Use a throwaway project. Then:
 ## What to report back
 
 1. Firmware version shown on the unit.
-2. Stock app path and service name found in Step 4.
-3. The captured hash, and build-id if exposed.
-4. `WingmanQOL/logs/supervisor.log` and `wingman.log`.
-5. `WingmanQOL/logs/last-exit.log` if anything exited early.
-6. USB gadget listing and host-side interface/channel results.
-7. Exactly what the screen showed at each boot answer.
+2. `WingmanQOL/logs/capture.txt` from the Yes boot
+   (Step 4) — this carries the stock app path, service,
+   hash, build-id, gadget and audio results.
+3. `WingmanQOL/logs/supervisor.log` and `wingman.log`.
+4. `WingmanQOL/logs/last-exit.log` if anything exited early.
+5. Exactly what the screen showed at each boot answer.

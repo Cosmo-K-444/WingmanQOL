@@ -41,6 +41,16 @@ if [ -z "$CARD_ROOT" ] || [ ! -d "$MOD_DIR" ]; then
   exit 0
 fi
 
+# 0. Capture-on-boot: read-only identity capture to
+# WingmanQOL/logs/capture.txt, before any mod activation, so the
+# build identity can be read off the card with no network needed.
+# Capture failure never blocks stock.
+if wm_capture_identity "$MOD_DIR"; then
+  wm_log "$MOD_DIR" "capture written: WingmanQOL/logs/capture.txt"
+else
+  wm_log "$MOD_DIR" "capture failed; continuing to stock"
+fi
+
 # 1. Firmware identification by stock binary hash against config pins.
 STOCK_HASH=$(wm_stock_binary_hash "$STOCK_APP" || echo "")
 FIRMWARE=$(wm_classify_firmware "$STOCK_HASH" "$MOD_DIR/firmware-pins.conf")
