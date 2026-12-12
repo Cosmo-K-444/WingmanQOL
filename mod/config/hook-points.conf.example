@@ -1,0 +1,6 @@
+# Hook point table. Every point ships unpinned: features off, stock runs.
+# Pin a point only from evidence captured on the target unit running
+# firmware 1.4.0.8, then rebuild. Never copy values from anywhere else.
+# Format: <feature> <name> <offset-hex> <expected-instruction-word-hex>
+# Example shape only (not real values):
+# transport play-stop 0x00000000 0x00000000

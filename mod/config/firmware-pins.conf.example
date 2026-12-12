@@ -1,0 +1,6 @@
+# Firmware identification pins for the supervisor.
+# Copy to WingmanQOL/firmware-pins.conf on the card and fill in from
+# the unit (docs/INSTALL.md, "Capture the build identity").
+# Format: <firmware> <sha256-of-first-4096-bytes-of-stock-binary>
+# No line for a firmware = supervisor treats it as unknown = stock.
+# 1.4.0.8 <fill-in-on-unit>

@@ -1,0 +1,5 @@
+# Hash pins for mod files, checked by the supervisor before launch.
+# Format: <sha256>  <path-relative-to-WingmanQOL-folder>
+# Generate on the build machine, for example:
+#   cd WingmanQOL && sha256sum libwingmanqol.so scripts/supervisor.sh
+# A mismatch means the mod does not start and stock runs.

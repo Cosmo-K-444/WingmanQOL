@@ -1,0 +1,1 @@
+{"bin":{"wingman-qol-mcp":"index.mjs"},"engines":{"node":">=18"},"name":"wingman-qol-mcp-server","private":true,"scripts":{"start":"node index.mjs","start:http":"node index.mjs --http","test":"node test.mjs"},"type":"module","version":"0.1.0"}

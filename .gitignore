@@ -1,0 +1,7 @@
+build-host/
+build-aarch64/
+companion/node_modules/
+companion/dist/
+*.zip
+token.txt
+settings.conf

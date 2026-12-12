@@ -1,0 +1,18 @@
+# Supervisor configuration. Copy to WingmanQOL/supervisor.conf.
+# Every stock-facing value here is a config item to verify on the unit
+# before first boot; nothing is assumed beyond this file.
+
+# Stock application binary (verify path on the unit).
+STOCK_APP="/usr/bin/MPC Sample"
+# Stock application service name, if one manages the app (verify).
+STOCK_SERVICE="ac50.service"
+# Seconds: a run shorter than this counts as a short run.
+SHORT_RUN_SECONDS=120
+# Fall back to plain stock after this many short runs in a row.
+MAX_SHORT_RUNS=2
+# Hard cap on mod restarts per boot.
+MAX_RESTARTS=10
+# USB network fallback address (see shared/usb-gadget.md).
+USB_NET_ADDRESS=192.168.155.1
+USB_NET_PREFIX=24
+MDNS_NAME=wingman.local

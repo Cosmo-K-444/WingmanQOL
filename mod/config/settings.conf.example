@@ -1,0 +1,17 @@
+# WingmanQOL settings. Copy to WingmanQOL/settings.conf on the card.
+# Unknown keys are preserved. Bad lines are ignored, not fatal.
+
+# The one harmless Phase 0 toggle: overlay badge on/off.
+overlay.badge=true
+
+# Companion service. Starts only when enabled AND WingmanQOL/token.txt
+# exists with a non-empty token. No token = no service.
+service.enabled=false
+service.port=7411
+service.bind=0.0.0.0
+
+# Build identity pin for firmware 1.4.0.8. Leave empty until captured
+# on the unit (docs/INSTALL.md). Empty = mod off, stock runs.
+build.firmware=1.4.0.8
+build.stock_build_id=
+build.stock_binary_hash=
