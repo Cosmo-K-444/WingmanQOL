@@ -85,14 +85,35 @@ check "gadget script dry-run by default" yes "$r"
 # Capture-on-boot against a fake root: read-only, one output file.
 FAKE="$TMP/fakeroot"
 mkdir -p "$FAKE/usr/bin" "$FAKE/etc/systemd/system" \
-  "$FAKE/sys/kernel/config/usb_gadget/g1/functions" \
+  "$FAKE/lib/systemd/system" \
+  "$FAKE/sys/kernel/config/usb_gadget/ac50/functions/ncm.network" \
+  "$FAKE/sys/kernel/config/usb_gadget/ac50/functions/uac2.audio" \
+  "$FAKE/sys/kernel/config/usb_gadget/ac50/functions/midi.midi" \
   "$FAKE/sys/class/udc" "$FAKE/proc/asound" "$TMP/stubbin" \
   "$TMP/capmod/logs"
 printf 'stock-binary-bytes' > "$FAKE/usr/bin/MPC Sample"
 printf 'helper-bytes' > "$FAKE/usr/bin/akai-helper"
 printf 'unrelated' > "$FAKE/usr/bin/unrelated-tool"
 printf 'ID=fakeos\nVERSION_ID=1.4.0.8\n' > "$FAKE/etc/os-release"
-printf 'ac50.service\n' > "$FAKE/etc/systemd/system/ac50.service"
+printf '[Service]\nExecStart=/usr/bin/MPC Sample\n' \
+  > "$FAKE/lib/systemd/system/ac50.service"
+printf '[Service]\nExecStart=/usr/libexec/az0x-usb-gadget %%i\n' \
+  > "$FAKE/lib/systemd/system/az0x-usb-gadget@.service"
+_g="$FAKE/sys/kernel/config/usb_gadget/ac50"
+printf 'fcc00000.usb\n' > "$_g/UDC"
+printf '0x09e8\n' > "$_g/idVendor"
+printf '0x004e\n' > "$_g/idProduct"
+printf '02:00:00:00:00:01\n' > "$_g/functions/ncm.network/dev_addr"
+printf '02:00:00:00:00:02\n' > "$_g/functions/ncm.network/host_addr"
+printf 'usb0\n' > "$_g/functions/ncm.network/ifname"
+printf '3\n' > "$_g/functions/uac2.audio/c_chmask"
+printf '3\n' > "$_g/functions/uac2.audio/p_chmask"
+printf '44100\n' > "$_g/functions/uac2.audio/c_srate"
+printf '44100\n' > "$_g/functions/uac2.audio/p_srate"
+printf '2\n' > "$_g/functions/uac2.audio/c_ssize"
+printf '2\n' > "$_g/functions/uac2.audio/p_ssize"
+printf '1\n' > "$_g/functions/midi.midi/in_ports"
+printf '1\n' > "$_g/functions/midi.midi/out_ports"
 printf ' 0 [Sample ]: USB-Audio\n' > "$FAKE/proc/asound/cards"
 printf '/dev/mmcblk0p1 /card exfat rw 0 0\n' > "$FAKE/proc/mounts"
 # Stub tools so capture output is deterministic on any host.
@@ -102,14 +123,27 @@ for tool in ps systemctl ip; do
 done
 printf '#!/bin/sh\necho "    Build ID: abc123fake"\n' > "$TMP/stubbin/readelf"
 chmod +x "$TMP/stubbin/readelf"
-if PATH="$TMP/stubbin:$PATH" wm_capture_identity "$TMP/capmod" "$FAKE"; then r=ok; else r=bad; fi
+if PATH="$TMP/stubbin:$PATH" WINGMAN_CAPTURE_WAIT_SECONDS=0 \
+    wm_capture_identity "$TMP/capmod" "$FAKE"; then r=ok; else r=bad; fi
 check "capture succeeds on fake root" ok "$r"
 cap=$(cat "$TMP/capmod/logs/capture.txt")
 want_hash=$(head -c 4096 "$FAKE/usr/bin/MPC Sample" | sha256sum | awk '{print $1}')
-for needle in "=== WingmanQOL capture ===" "--- date" "--- uname" \
-    "ID=fakeos" "stub-ps output" "MPC Sample" "akai-helper" \
-    "$want_hash" "Build ID: abc123fake" "ac50.service" \
-    "usb_gadget" "stub-ip output" "USB-Audio" "mmcblk0p1" \
+for needle in "=== WingmanQOL capture v2 ===" "--- date" "--- uname" \
+    "ID=fakeos" "stock-process-seen no waited=0s limit=0s" \
+    "stub-ps output" "MPC Sample" "akai-helper" \
+    "size-mtime $FAKE/usr/bin/MPC Sample size=18" \
+    "first4096-bytes $FAKE/usr/bin/MPC Sample 18" \
+    "$want_hash" "Build ID: abc123fake" \
+    "--- unit file ac50.service" "ExecStart=/usr/bin/MPC Sample" \
+    "--- unit file az0x-usb-gadget@.service" "az0x-usb-gadget %i" \
+    "gadget-attr $_g/UDC = fcc00000.usb" \
+    "ncm.network/dev_addr = 02:00:00:00:00:01" \
+    "ncm.network/host_addr = 02:00:00:00:00:02" \
+    "ncm.network/ifname = usb0" \
+    "uac2.audio/c_chmask = 3" "uac2.audio/p_chmask = 3" \
+    "uac2.audio/c_srate = 44100" "uac2.audio/p_srate = 44100" \
+    "midi.midi/in_ports = 1" "midi.midi/out_ports = 1" \
+    "stub-ip output" "USB-Audio" "mmcblk0p1" \
     "--- capture done"; do
   case "$cap" in
     *"$needle"*) r=yes ;;
@@ -129,7 +163,7 @@ check "capture writes only logs/capture.txt" \
 # Capture failure (logs path blocked) returns non-zero, never hangs.
 mkdir -p "$TMP/blockedmod"
 printf 'x' > "$TMP/blockedmod/logs"
-if wm_capture_identity "$TMP/blockedmod" "$FAKE" 2>/dev/null; then r=ok; else r=bad; fi
+if WINGMAN_CAPTURE_WAIT_SECONDS=0 wm_capture_identity "$TMP/blockedmod" "$FAKE" 2>/dev/null; then r=ok; else r=bad; fi
 check "blocked capture returns non-zero" bad "$r"
 # Supervisor integration: dry-run Yes boot writes capture, still stock.
 out=$(WINGMAN_CARD_ROOT="$TMP/card" WINGMAN_DRY_RUN=1 \
@@ -142,6 +176,55 @@ esac
 check "supervisor dry-run still falls back after capture" yes "$r"
 if [ -s "$TMP/card/WingmanQOL/logs/capture.txt" ]; then r=yes; else r=no; fi
 check "supervisor Yes boot writes logs/capture.txt" yes "$r"
+
+# Space-in-path hash via dd; empty file must not pin as empty hash.
+check "stock hash handles space in path" "$want_hash" \
+  "$(wm_stock_binary_hash "$FAKE/usr/bin/MPC Sample")"
+: > "$TMP/empty-binary"
+if wm_stock_binary_hash "$TMP/empty-binary" >/dev/null 2>&1; then r=ok; else r=bad; fi
+check "empty binary hash fails instead of empty-input hash" bad "$r"
+
+# Wait loop: stock process appears on the second ps poll.
+mkdir -p "$TMP/capmod2/logs"
+cat > "$TMP/stubbin/ps" <<EOF
+#!/bin/sh
+n=\$(cat "$TMP/ps-count" 2>/dev/null || echo 0)
+n=\$(( n + 1 ))
+echo "\$n" > "$TMP/ps-count"
+if [ "\$n" -ge 2 ]; then
+  echo "  500 root 1000 S /usr/bin/MPC Sample"
+else
+  echo "  111 root 1000 S @usr/bin/az0x-splash normal"
+fi
+EOF
+chmod +x "$TMP/stubbin/ps"
+if PATH="$TMP/stubbin:$PATH" WINGMAN_CAPTURE_WAIT_SECONDS=5 \
+    WINGMAN_CAPTURE_POLL_SECONDS=1 \
+    wm_capture_identity "$TMP/capmod2" "$FAKE"; then r=ok; else r=bad; fi
+check "capture with wait succeeds" ok "$r"
+cap2=$(cat "$TMP/capmod2/logs/capture.txt")
+case "$cap2" in
+  *"stock-process-seen yes waited=1s limit=5s"*) r=yes ;;
+  *) r=no ;;
+esac
+check "wait loop sees stock process after 1s" yes "$r"
+# Wait loop caps out when stock never appears (ps back to no-stock).
+printf '#!/bin/sh\necho "stub-ps output"\n' > "$TMP/stubbin/ps"
+chmod +x "$TMP/stubbin/ps"
+mkdir -p "$TMP/capmod3/logs"
+start=$(date +%s)
+PATH="$TMP/stubbin:$PATH" WINGMAN_CAPTURE_WAIT_SECONDS=2 \
+  WINGMAN_CAPTURE_POLL_SECONDS=1 \
+  wm_capture_identity "$TMP/capmod3" "$FAKE"
+elapsed=$(( $(date +%s) - start ))
+cap3=$(cat "$TMP/capmod3/logs/capture.txt")
+case "$cap3" in
+  *"stock-process-seen no waited=2s limit=2s"*) r=yes ;;
+  *) r=no ;;
+esac
+check "wait loop records not-seen at cap" yes "$r"
+if [ "$elapsed" -lt 10 ]; then r=yes; else r=no; fi
+check "wait loop does not block indefinitely" yes "$r"
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures supervisor test failures"

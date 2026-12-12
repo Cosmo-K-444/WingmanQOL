@@ -38,11 +38,51 @@ wm_classify_firmware() {
   echo unknown
 }
 
+# wm_first4096_bytes <path>
+# Byte count dd can read from the first block. dd, not head: on the
+# unit (capture v1, 12 Dec 2026) head produced no bytes for the stock
+# binary at "/usr/bin/MPC Sample", so the hash came out as the
+# empty-input hash. Paths are quoted throughout; the space in the
+# stock binary name must survive every probe.
+wm_first4096_bytes() {
+  [ -f "$1" ] || { echo 0; return; }
+  dd if="$1" bs=4096 count=1 2>/dev/null | wc -c | tr -d ' '
+}
+
+# wm_first4096_hash <path>
+# sha256 of the first 4096 bytes via dd. Fails (no output) when no
+# bytes can be read, so an unreadable binary never pins as the
+# empty-input hash.
+wm_first4096_hash() {
+  [ -f "$1" ] || return 1
+  [ "$(wm_first4096_bytes "$1")" -gt 0 ] 2>/dev/null || return 1
+  dd if="$1" bs=4096 count=1 2>/dev/null | sha256sum | awk '{print $1}'
+}
+
 # wm_stock_binary_hash <stock-app-path>
 # Hash of the first 4096 bytes: stable identity, cheap to capture.
 wm_stock_binary_hash() {
-  [ -f "$1" ] || return 1
-  head -c 4096 "$1" | sha256sum | awk '{print $1}'
+  wm_first4096_hash "$1"
+}
+
+# wm_stock_process_seen [root-prefix]
+# True when a stock app process is visible: /proc/<pid>/comm naming
+# it, or a ps line naming it that is not our own script, the boot
+# launcher, or the probe itself. Our script path also contains
+# "MPC Sample" (the card mount), hence the exclusions.
+wm_stock_process_seen() {
+  _root=${1:-${WINGMAN_CAPTURE_ROOT:-}}
+  for _comm in "$_root"/proc/[0-9]*/comm; do
+    [ -f "$_comm" ] || continue
+    IFS= read -r _name < "$_comm" 2>/dev/null || continue
+    case "$_name" in
+      *"MPC Sample"*) return 0 ;;
+    esac
+  done
+  _ps=$(ps aux 2>/dev/null || ps 2>/dev/null) || return 1
+  printf '%s\n' "$_ps" | grep -F 'MPC Sample' \
+    | grep -v -i -E 'sampleboot|wingman|autorun|grep' \
+    | grep -q . 2>/dev/null
 }
 
 # wm_verify_mod_pins <mod-dir> <pins-file>
@@ -83,13 +123,24 @@ wm_log() {
 }
 
 # wm_capture_identity <mod-dir> [root-prefix]
-# Read-only build-identity capture, run on every Yes boot before any
-# mod activation, so Step 4 needs no network/developer shell.
+# Read-only build-identity capture v2, run on every Yes boot before
+# any mod activation, so Step 4 needs no network/developer shell.
 # Writes ONLY <mod-dir>/logs/capture.txt. Reads only: date, uname,
-# os-release, process list, stock app candidates in /usr/bin
-# (mpc/sample/akai in the name), service listing, first-4096 sha256
-# of each candidate, build-id if readelf is available, USB gadget
-# config listing, ip addr, /proc/asound/cards, mounts.
+# os-release, stock-process wait, process list, stock app candidates
+# in /usr/bin (mpc/sample/akai in the name) with ls -l, size/mtime,
+# first-4096 byte count + sha256 via dd (head read nothing on the
+# unit in capture v1) and build-id if readelf is available, service
+# listing + ac50.service / az0x-usb-gadget@.service unit files, USB
+# gadget config + function attribute values (ncm dev/host addr and
+# ifname, uac2 channel masks and sample rates, midi port counts),
+# ip addr, /proc/asound/cards, mounts.
+# Capture can run before the stock app starts (boot launcher route:
+# splash only, stock service not yet active), so it waits/retry up
+# to WINGMAN_CAPTURE_WAIT_SECONDS (default 60, poll
+# WINGMAN_CAPTURE_POLL_SECONDS default 2) for the stock process and
+# records whether it was seen. The wait is capped: boot is delayed
+# by at most the limit, never blocked indefinitely. Set the wait to
+# 0 (supervisor.conf CAPTURE_WAIT_SECONDS) to skip it.
 # Root prefix defaults to $WINGMAN_CAPTURE_ROOT (empty on the unit);
 # tests point it at a fake root. Every probe is guarded: a missing
 # tool or file records "(unavailable)" and capture continues.
@@ -98,15 +149,32 @@ wm_log() {
 wm_capture_identity() {
   _mod=$1
   _root=${2:-${WINGMAN_CAPTURE_ROOT:-}}
+  _wait=${WINGMAN_CAPTURE_WAIT_SECONDS:-60}
+  _poll=${WINGMAN_CAPTURE_POLL_SECONDS:-2}
+  case "$_wait" in ''|*[!0-9]*) _wait=60 ;; esac
+  case "$_poll" in ''|*[!0-9]*|0) _poll=2 ;; esac
   mkdir -p "$_mod/logs" 2>/dev/null || return 1
   {
-    echo "=== WingmanQOL capture ==="
+    echo "=== WingmanQOL capture v2 ==="
     echo "--- date"
     date '+%Y-%m-%dT%H:%M:%S%z' 2>/dev/null || echo "(unavailable)"
     echo "--- uname"
     uname -a 2>/dev/null || echo "(unavailable)"
     echo "--- os-release"
     cat "$_root/etc/os-release" 2>/dev/null || echo "(unavailable)"
+    echo "--- stock app process wait"
+    _elapsed=0
+    _seen=no
+    while :; do
+      if wm_stock_process_seen "$_root"; then
+        _seen=yes
+        break
+      fi
+      [ "$_elapsed" -ge "$_wait" ] && break
+      sleep "$_poll" 2>/dev/null || break
+      _elapsed=$(( _elapsed + _poll ))
+    done
+    echo "stock-process-seen $_seen waited=${_elapsed}s limit=${_wait}s"
     echo "--- processes"
     ps aux 2>/dev/null || ps 2>/dev/null || echo "(unavailable)"
     echo "--- stock app candidates in /usr/bin (mpc/sample/akai)"
@@ -120,9 +188,21 @@ wm_capture_identity() {
       esac
       _found=1
       ls -l "$_f" 2>/dev/null || echo "$_f"
+      # Size + mtime from ls -l fields (no full-file read, no stat
+      # dependency): size is field 5, date fields 6-8.
+      ls -l "$_f" 2>/dev/null | awk \
+        -v p="$_f" '{printf "size-mtime %s size=%s mtime=%s %s %s\n", p, $5, $6, $7, $8}'
+      _n=$(wm_first4096_bytes "$_f")
+      echo "first4096-bytes $_f $_n"
       printf 'first4096-sha256 %s ' "$_f"
-      head -c 4096 "$_f" 2>/dev/null | sha256sum 2>/dev/null | awk '{print $1}' \
-        || echo "(unavailable)"
+      wm_first4096_hash "$_f" 2>/dev/null || echo "(unavailable: no bytes read)"
+      if [ "$_n" = "0" ]; then
+        _diag=$(dd if="$_f" bs=4096 count=1 2>&1 >/dev/null)
+        [ -n "$_diag" ] && echo "first4096-dd-error $_f $_diag"
+        _diag=$(head -c 4096 "$_f" 2>&1 >/dev/null)
+        [ -n "$_diag" ] && echo "first4096-head-error $_f $_diag"
+        echo "first4096-diagnostic $_f dd and head both read 0 bytes"
+      fi
       if command -v readelf >/dev/null 2>&1; then
         printf 'build-id %s ' "$_f"
         readelf -n "$_f" 2>/dev/null | grep -i 'build id' \
@@ -136,14 +216,62 @@ wm_capture_identity() {
     if command -v systemctl >/dev/null 2>&1; then
       systemctl list-units --type=service --no-pager 2>/dev/null \
         || echo "(systemctl listing unavailable)"
+      echo "--- stock service status"
+      systemctl status ac50.service sampleboot.service \
+        'az0x-usb-gadget@ac50.service' --no-pager 2>/dev/null \
+        || echo "(systemctl status unavailable)"
     else
       echo "(systemctl unavailable)"
     fi
     ls "$_root/etc/systemd/system" 2>/dev/null || true
     ls "$_root/lib/systemd/system" 2>/dev/null || true
+    ls "$_root/usr/lib/systemd/system" 2>/dev/null || true
+    for _unit in ac50.service 'az0x-usb-gadget@.service'; do
+      echo "--- unit file $_unit"
+      _unit_found=0
+      for _dir in etc/systemd/system lib/systemd/system \
+          usr/lib/systemd/system; do
+        if [ -f "$_root/$_dir/$_unit" ]; then
+          _unit_found=1
+          echo "path $_root/$_dir/$_unit"
+          cat "$_root/$_dir/$_unit" 2>/dev/null \
+            || echo "(unreadable)"
+        fi
+      done
+      [ "$_unit_found" = "1" ] || echo "(unavailable)"
+    done
     echo "--- usb gadget config"
     ls -R "$_root/sys/kernel/config/usb_gadget" 2>/dev/null \
       || echo "(unavailable)"
+    echo "--- usb gadget function attributes"
+    _attr_found=0
+    for _g in "$_root/sys/kernel/config/usb_gadget"/*; do
+      [ -d "$_g" ] || continue
+      for _a in UDC idVendor idProduct bcdDevice; do
+        [ -f "$_g/$_a" ] || continue
+        _attr_found=1
+        _v=$(cat "$_g/$_a" 2>/dev/null) \
+          && echo "gadget-attr $_g/$_a = $_v" \
+          || echo "gadget-attr $_g/$_a = (unavailable)"
+      done
+      for _fn in "$_g/functions"/*; do
+        [ -d "$_fn" ] || continue
+        _base=$(basename "$_fn")
+        case "$_base" in
+          ncm.*) _attrs="dev_addr host_addr ifname" ;;
+          uac2.*) _attrs="c_chmask p_chmask c_srate p_srate c_ssize p_ssize" ;;
+          midi.*) _attrs="in_ports out_ports" ;;
+          *) continue ;;
+        esac
+        for _a in $_attrs; do
+          _attr_found=1
+          _v=$(cat "$_fn/$_a" 2>/dev/null) \
+            && echo "gadget-attr $_fn/$_a = $_v" \
+            || echo "gadget-attr $_fn/$_a = (unavailable)"
+        done
+      done
+    done
+    [ "$_attr_found" = "1" ] || echo "(unavailable)"
     echo "--- usb device controllers"
     ls "$_root/sys/class/udc" 2>/dev/null || echo "(unavailable)"
     echo "--- network"

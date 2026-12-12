@@ -60,6 +60,13 @@ WingmanQOL/
 ```
 
 - `tools/package-card.sh <output-folder>` builds this layout.
+- Root `autorun.sh` route above is the primary route.
+- Boot-launcher route also works: if the card already boots
+  through a launcher menu (SampleBoot), the same two items
+  (`autorun.sh` + `WingmanQOL/`) can live together in
+  `autorun/mods/<folder>/` on the card and be picked from
+  the launcher menu. Keep them together in one folder;
+  do not split them. Capture v1 was taken this way.
 - Do not rename the `WingmanQOL` folder.
 - Settings survive updates: replace scripts and library,
   keep `settings.conf` and `token.txt`.
@@ -73,22 +80,44 @@ on the card at boot.
 
 Primary route — capture-on-boot:
 
-1. Copy the card layout (Step 3) to the card root.
+1. Copy the card layout (Step 3) to the card root, or
+   replace `autorun.sh` + `WingmanQOL/` wherever they
+   already are (boot-launcher route:
+   `autorun/mods/<folder>/`, same folder as before).
    - Keep your existing `autorun` folder and other card
-     content as they are; this adds `autorun.sh` at the
-     root plus the `WingmanQOL/` folder.
-   - If an `autorun.sh` already exists at the card root,
-     stop and report back before overwriting it.
+     content as they are; the root route adds
+     `autorun.sh` at the root plus the `WingmanQOL/`
+     folder.
+   - If an `autorun.sh` already exists at the card root
+     and it is not WingmanQOL's, stop and report back
+     before overwriting it.
 2. Card in the unit, power on, answer **Yes** to run
    the card script.
    - Before any mod activation, the supervisor runs a
-     read-only capture and writes only
-     `WingmanQOL/logs/capture.txt`.
-   - Capture covers: date, uname, os-release, process
-     list, stock app candidates in `/usr/bin`
-     (mpc/sample/akai), service listing, first-4096
-     sha256 of each candidate, build-id if exposed,
-     USB gadget config, network addresses, audio cards,
+     read-only capture (capture v2) and writes only
+     `WingmanQOL/logs/capture.txt`. The first line reads
+     `=== WingmanQOL capture v2 ===`.
+   - Capture may start before the stock app (boot
+     launcher route: splash only), so it first waits up
+     to 60 seconds for the stock app process to appear
+     and records whether it was seen
+     (`stock-process-seen yes/no`). The screen may sit
+     on the splash during the wait; do not power off.
+     The wait is capped and never blocks boot
+     indefinitely. It can be shortened or skipped with
+     `CAPTURE_WAIT_SECONDS` in `supervisor.conf`.
+   - Capture covers: date, uname, os-release, stock
+     process wait, process list, stock app candidates
+     in `/usr/bin` (mpc/sample/akai) with `ls -l`,
+     size/mtime, first-4096 byte count and sha256
+     (read with `dd`; capture v1's `head` read produced
+     the empty-input hash for `/usr/bin/MPC Sample`),
+     build-id if exposed, service listing and status,
+     `ac50.service` and `az0x-usb-gadget@.service` unit
+     files, USB gadget config and function attribute
+     values (network dev/host address and interface
+     name, audio channel masks and sample rates, MIDI
+     port counts), network addresses, audio cards,
      mounts.
    - Nothing outside `WingmanQOL/` is written, stock is
      not modified, and a capture failure still boots
@@ -117,7 +146,7 @@ Optional route — network/developer shell:
 - If the USB network link answers (unit at
   192.168.155.1), the same values can be read live:
   stock app path/service, then
-  `head -c 4096 "<stock-app-path>" | sha256sum`,
+  `dd if="<stock-app-path>" bs=4096 count=1 | sha256sum`,
   plus USB gadget listing and the audio channel count
   the computer sees (F34 probe, see
   `shared/usb-gadget.md`).
@@ -168,8 +197,9 @@ Use a throwaway project. Then:
 
 1. Firmware version shown on the unit.
 2. `WingmanQOL/logs/capture.txt` from the Yes boot
-   (Step 4) — this carries the stock app path, service,
-   hash, build-id, gadget and audio results.
+   (Step 4, capture v2) — this carries the stock app
+   path, service, hash, build-id, gadget and audio
+   results, and whether the stock process was seen.
 3. `WingmanQOL/logs/supervisor.log` and `wingman.log`.
 4. `WingmanQOL/logs/last-exit.log` if anything exited early.
 5. Exactly what the screen showed at each boot answer.

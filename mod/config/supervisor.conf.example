@@ -16,3 +16,7 @@ MAX_RESTARTS=10
 USB_NET_ADDRESS=192.168.155.1
 USB_NET_PREFIX=24
 MDNS_NAME=wingman.local
+# Capture-on-boot: seconds to wait for the stock app process to
+# appear before capturing (capped; boot delayed by at most this).
+# 0 skips the wait once the build identity is pinned.
+CAPTURE_WAIT_SECONDS=60

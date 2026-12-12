@@ -22,6 +22,10 @@ STOCK_SERVICE="ac50.service"
 SHORT_RUN_SECONDS=120
 MAX_SHORT_RUNS=2
 MAX_RESTARTS=10
+# Capture v2 waits up to this long for the stock app process to
+# appear before capturing the process list (boot launcher route
+# starts capture before stock). Capped, never indefinite; 0 skips.
+CAPTURE_WAIT_SECONDS=60
 if [ -f "$MOD_DIR/supervisor.conf" ]; then
   # shellcheck disable=SC1091
   . "$MOD_DIR/supervisor.conf"
@@ -44,7 +48,13 @@ fi
 # 0. Capture-on-boot: read-only identity capture to
 # WingmanQOL/logs/capture.txt, before any mod activation, so the
 # build identity can be read off the card with no network needed.
-# Capture failure never blocks stock.
+# Capture failure never blocks stock. Dry-run never waits.
+if [ "${WINGMAN_DRY_RUN:-0}" = "1" ] && [ -z "${WINGMAN_CAPTURE_WAIT_SECONDS:-}" ]; then
+  WINGMAN_CAPTURE_WAIT_SECONDS=0
+else
+  WINGMAN_CAPTURE_WAIT_SECONDS=${WINGMAN_CAPTURE_WAIT_SECONDS:-$CAPTURE_WAIT_SECONDS}
+fi
+export WINGMAN_CAPTURE_WAIT_SECONDS
 if wm_capture_identity "$MOD_DIR"; then
   wm_log "$MOD_DIR" "capture written: WingmanQOL/logs/capture.txt"
 else
@@ -73,7 +83,7 @@ mkdir -p "$MOD_DIR/logs"
 printf 'WingmanQOL starting, firmware %s\n' "$FIRMWARE" > "$MOD_DIR/splash.marker"
 if [ ! -s "$MOD_DIR/token.txt" ]; then
   # Token for the companion service, generated on the unit, kept on card.
-  head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$MOD_DIR/token.txt"
+  dd if=/dev/urandom bs=24 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n' > "$MOD_DIR/token.txt"
   wm_log "$MOD_DIR" "generated companion token (WingmanQOL/token.txt)"
 fi
 
