@@ -6,7 +6,7 @@ overlay.badge=true
 
 # Companion service. Starts only when enabled AND WingmanQOL/token.txt
 # exists with a non-empty token. No token = no service.
-service.enabled=false
+service.enabled=true
 service.port=7411
 service.bind=0.0.0.0
 

@@ -20,19 +20,21 @@ if [ ! -f "$BUILD/libwingmanqol.so" ]; then
   fi
 fi
 
-mkdir -p "$OUT/WingmanQOL/scripts" "$OUT/WingmanQOL/logs"
+mkdir -p "$OUT/WingmanQOL/scripts" "$OUT/WingmanQOL/logs" "$OUT/WingmanQOL/companion"
 cp "$ROOT/mod/scripts/autorun.sh" "$OUT/autorun.sh"
 cp "$ROOT/docs/INSTALL.md" "$OUT/READ-FIRST.md"
 cp "$ROOT/mod/scripts/supervisor.sh" "$ROOT/mod/scripts/supervisor-lib.sh" \
    "$ROOT/mod/scripts/usb-gadget.sh" "$OUT/WingmanQOL/scripts/"
 cp "$BUILD/libwingmanqol.so" "$OUT/WingmanQOL/libwingmanqol.so"
+cp "$BUILD/wingman-service" "$OUT/WingmanQOL/wingman-service"
+if [ -d "$ROOT/companion/dist" ]; then cp -R "$ROOT/companion/dist/." "$OUT/WingmanQOL/companion/"; fi
 cp "$ROOT/mod/config/settings.conf.example" "$OUT/WingmanQOL/settings.conf"
 cp "$ROOT/mod/config/supervisor.conf.example" "$OUT/WingmanQOL/supervisor.conf"
 cp "$ROOT/mod/config/firmware-pins.conf.example" "$OUT/WingmanQOL/firmware-pins.conf"
 cp "$ROOT/mod/config/hook-points.conf.example" "$OUT/WingmanQOL/hook-points.conf"
 
 # Hash pins for mod files, checked by the supervisor before launch.
-( cd "$OUT/WingmanQOL" && sha256sum libwingmanqol.so \
+( cd "$OUT/WingmanQOL" && sha256sum libwingmanqol.so wingman-service \
     scripts/supervisor.sh scripts/supervisor-lib.sh scripts/usb-gadget.sh \
     > mod-pins.conf )
 

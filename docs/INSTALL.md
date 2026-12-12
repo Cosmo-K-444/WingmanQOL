@@ -187,18 +187,37 @@ NCM network (usb0 192.168.155.1/28) + UAC2 audio
 (F34) therefore need gadget reconfiguration; stock
 does not provide them.
 
-## Step 6: companion service test (optional, Phase 1)
+## Step 6: companion service test (Phase 1)
 
-1. Set `service.enabled=true` in `settings.conf`.
-2. Boot with Yes. The supervisor creates
-   `WingmanQOL/token.txt` if missing.
-3. From the computer, with the token:
-   - `GET http://wingman.local:7411/api/state`
-   - or the fallback address from `supervisor.conf`.
-   - Header: `Authorization: Bearer <token>`.
-4. Expect state JSON, and `applied:false` on commands.
-   - That is correct for the skeleton.
-5. No token, or a wrong token, must return `401`.
+Verified on hardware 12 Dec 2026 (firmware 1.4.0.8):
+
+1. `service.enabled=true` ships in `settings.conf`.
+   Boot with Yes. The supervisor creates
+   `WingmanQOL/token.txt` if missing/empty, copies the
+   service binary to `/tmp` (card mount is noexec), starts
+   it non-blocking, and still relaunches stock.
+2. Companion page, served from the unit:
+   - Open `http://192.168.155.1:7411/` on the computer
+     connected by USB. Expect the WingmanQOL Companion.
+   - Enter the token from `WingmanQOL/token.txt` when the
+     companion asks. Keep the token private.
+3. API checks, with header `Authorization: Bearer <token>`:
+   - `GET /api/state` returns state JSON (firmware 1.4.0.8).
+   - `GET /api/files?path=WingmanQOL` lists the mod folder.
+   - `POST /api/command` with `{"command":"play"}` returns
+     `applied:false, modelUpdated:true` — correct until
+     stock dispatch is pinned.
+   - `GET /api/screenshot` returns the labelled placeholder
+     (`X-Wingman-Placeholder: true`). No framebuffer device
+     exists on the unit; the stock remote-screen service
+     listens on port 7447 and is not plain HTTP, so the
+     real frame source is not pinned yet.
+   - `/api/events` is a WebSocket; token via `?token=`.
+4. No token, or a wrong token, must return `401`.
+5. Stock UI/process must keep running throughout.
+
+Unit quirks found 12 Dec 2026: `head` in a pipeline and
+`od -An -tx1` fail on the unit; the supervisor avoids both.
 
 ## Rollback
 

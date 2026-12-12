@@ -88,6 +88,22 @@ std::string Service::route(const std::string& method, const std::string& path,
     if (t != query.end() && !config_.token.empty())
       authed = constantTimeEquals(t->second, config_.token);
   }
+  // Companion static page: page/assets only, no data. API stays authed.
+  if ((method == "GET" || method == "HEAD") && path.rfind("/api/", 0) != 0) {
+    std::string rel = (path == "/" || path.empty()) ? "index.html" : path.substr(1);
+    if (rel.find("..") == std::string::npos) {
+      auto abs = guard_.resolveRead("WingmanQOL/companion/" + rel);
+      std::string data;
+      if (abs && readFile(*abs, data)) {
+        std::string type = "text/html";
+        if (rel.size() > 3 && rel.substr(rel.size()-3) == ".js") type = "text/javascript";
+        else if (rel.size() > 4 && rel.substr(rel.size()-4) == ".css") type = "text/css";
+        else if (rel.size() > 4 && rel.substr(rel.size()-4) == ".svg") type = "image/svg+xml";
+        return httpResponse(200, type, method == "HEAD" ? "" : data);
+      }
+    }
+    return jsonResponse(404, errorJson("companion file not found"));
+  }
   if (!authed) return jsonResponse(401, errorJson("unauthorized"));
 
   if (path == "/api/state" && method == "GET") {
