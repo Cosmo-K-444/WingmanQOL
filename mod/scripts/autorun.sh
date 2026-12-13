@@ -18,4 +18,15 @@ fi
 mkdir -p "$MOD_DIR/logs"
 printf '%s autorun: Developer Mode Yes path taken\n' \
   "$(date '+%Y-%m-%dT%H:%M:%S' 2>/dev/null)" >> "$MOD_DIR/logs/supervisor.log"
-WINGMAN_CARD_ROOT="$CARD_ROOT" exec sh "$MOD_DIR/scripts/supervisor.sh"
+# Reference-mod method: copy supervisor to /run, start as systemd unit.
+RUN_DIR=${WINGMAN_RUN_DIR:-/run/wingman-qol}
+mkdir -p "$RUN_DIR" 2>/dev/null || RUN_DIR="$MOD_DIR/scripts"
+cp "$MOD_DIR/scripts/supervisor.sh" "$RUN_DIR/supervisor.sh" 2>/dev/null || true
+cp "$MOD_DIR/scripts/supervisor-lib.sh" "$RUN_DIR/supervisor-lib.sh" 2>/dev/null || true
+chmod +x "$RUN_DIR/supervisor.sh" 2>/dev/null || true
+if [ "${WINGMAN_NO_SYSTEMD_RUN:-0}" != "1" ] && command -v systemd-run >/dev/null 2>&1; then
+  if systemd-run --collect --unit=wingman-qol-supervisor       -E "WINGMAN_CARD_ROOT=$CARD_ROOT" /bin/sh "$RUN_DIR/supervisor.sh" 2>/dev/null; then
+    exit 0
+  fi
+fi
+WINGMAN_CARD_ROOT="$CARD_ROOT" exec sh "$RUN_DIR/supervisor.sh"

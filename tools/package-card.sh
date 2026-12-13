@@ -31,6 +31,7 @@ cp "$BUILD/wingman-service" "$OUT/WingmanQOL/wingman-service"
 # surface-byte logging only, synthetic off, off switch in
 # settings (helper.capture=false) or WingmanQOL/helper.off.
 cp "$BUILD/libwingman-helper.so" "$OUT/WingmanQOL/libwingman-helper.so"
+cp "$BUILD/libwingman-helper.so" "$OUT/WingmanQOL/libwingman-helper-1408.so"
 if [ -d "$ROOT/companion/dist" ]; then cp -R "$ROOT/companion/dist/." "$OUT/WingmanQOL/companion/"; fi
 cp "$ROOT/mod/config/settings.conf.example" "$OUT/WingmanQOL/settings.conf"
 cp "$ROOT/mod/config/supervisor.conf.example" "$OUT/WingmanQOL/supervisor.conf"
@@ -68,10 +69,9 @@ print(f"mcp-pc installer zip written to {out}")
 PYEOF
 
 # Hash pins for mod files, checked by the supervisor before launch.
-( cd "$OUT/WingmanQOL" && sha256sum libwingmanqol.so libwingman-helper.so wingman-service \
+( cd "$OUT/WingmanQOL" && sha256sum libwingmanqol.so libwingman-helper.so libwingman-helper-1408.so wingman-service \
     scripts/supervisor.sh scripts/supervisor-lib.sh scripts/usb-gadget.sh \
     > mod-pins.conf )
 
 echo "card layout written to $OUT"
-echo "next: copy to the card, Yes boot: capture fast, stock relaunched"
-echo "via ac50.service, stock UI within seconds (docs/INSTALL.md Step 5)."
+echo "next: copy to card, Yes boot: supervisor /run, direct stock launch with helper (docs/INSTALL.md)."

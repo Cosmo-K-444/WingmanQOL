@@ -328,7 +328,7 @@ wm_helper_should_preload() {
 # WINGMAN_HELPER_TMP_PATH overrides the destination (tests).
 wm_prepare_helper_preload() {
   _dest=${WINGMAN_HELPER_TMP_PATH:-/tmp/libwingman-helper.so}
-  cp "$1/libwingman-helper.so" "$_dest" 2>/dev/null || return 1
+  cp "${2:-$1/libwingman-helper.so}" "$_dest" 2>/dev/null || return 1
   chmod +x "$_dest" 2>/dev/null || return 1
   echo "$_dest"
 }
@@ -360,6 +360,104 @@ wm_resolve_surface_path() {
              print "/dev/snd/midiC" $1 "D0"; exit }' "$_cards" 2>/dev/null)
   [ -n "$_path" ] || return 1
   echo "$_path"
+}
+
+# wm_stage_supervisor <mod-dir> [run-dir]
+# Reference-mod method: supervisor copied to /run so no card file stays
+# open, then started from there. Echoes staged supervisor path.
+wm_stage_supervisor() {
+  _run=${2:-${WINGMAN_RUN_DIR:-/run/wingman-qol}}
+  mkdir -p "$_run" 2>/dev/null || return 1
+  cp "$1/scripts/supervisor.sh" "$_run/supervisor.sh" 2>/dev/null || return 1
+  cp "$1/scripts/supervisor-lib.sh" "$_run/supervisor-lib.sh" 2>/dev/null || return 1
+  chmod +x "$_run/supervisor.sh" 2>/dev/null || true
+  echo "$_run/supervisor.sh"
+}
+
+# wm_select_helper_library <mod-dir> <firmware>
+# Reference-mod method: firmware hash selects matching library.
+# Deviation flagged: Wingman ships 1.4.0.8 only today.
+wm_select_helper_library() {
+  case "$2" in
+    1.4.0.8)
+      if [ -f "$1/libwingman-helper-1408.so" ]; then
+        echo "$1/libwingman-helper-1408.so"
+      elif [ -f "$1/libwingman-helper.so" ]; then
+        echo "$1/libwingman-helper.so"
+      else return 1; fi ;;
+    *) return 1 ;;
+  esac
+}
+
+# wm_stop_stock_wait <mod-dir> <service> <wait-seconds>
+wm_stop_stock_wait() {
+  _dir=$1; _svc=$2; _wait=${3:-30}
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl stop "$_svc" 2>/dev/null || wm_log "$_dir" "stock stop via systemctl failed or already stopped"
+  fi
+  _elapsed=0
+  while [ "$_elapsed" -lt "$_wait" ]; do
+    wm_stock_process_seen || return 0
+    sleep 1; _elapsed=$(( _elapsed + 1 ))
+  done
+  wm_stock_process_seen && return 1
+  return 0
+}
+
+# wm_launch_stock_direct <mod-dir> <launcher> <stock-app> <preload>
+#   <capture-log> <firmware> <hash>
+# Reference-mod method: direct launch stock with LD_PRELOAD in its own
+# environment, foreground, exit code returned to supervisor loop.
+# Deviation flagged: launch through stock launcher when present
+# (preserves stock setup), no setarch -R (not needed for B2).
+wm_launch_stock_direct() {
+  _dir=$1; _launcher=$2; _app=$3; _preload=$4; _caplog=$5; _fw=$6; _hash=$7
+  _surface=$(wm_resolve_surface_path || echo auto)
+  wm_log "$_dir" "helper capture surface resolved by name: $_surface"
+  _synth=0; _enable=0
+  _arm_enabled=$(wm_setting_value "$_dir/settings.conf" 'helper\.enabled')
+  _arm_synth=$(wm_setting_value "$_dir/settings.conf" 'helper\.synthetic_b2')
+  _arm_note=$(wm_setting_value "$_dir/settings.conf" 'helper\.b2_note')
+  if [ "$_arm_enabled" = "true" ] && [ "$_arm_synth" = "true" ] && [ "$_arm_note" = "13" ]; then
+    _synth=1; _enable=1
+    wm_log "$_dir" "helper synthetic B2 armed by settings (note 13 channel 1, single press, trigger file)"
+  else
+    wm_log "$_dir" "helper synthetic B2 off (settings do not explicitly arm measured note 13) settings=$_dir/settings.conf parsed enabled=[$_arm_enabled] synthetic_b2=[$_arm_synth] b2_note=[$_arm_note]"
+  fi
+  rm -f /tmp/wingman-helper-trigger 2>/dev/null || true
+  _cmd=$_app; [ -x "$_launcher" ] && _cmd=$_launcher
+  wm_log "$_dir" "direct launch stock cmd=$_cmd preload=$_preload synthetic_b2=$_synth"
+  ( ulimit -s 1024 2>/dev/null || true
+    LD_PRELOAD="$_preload" MALLOC_ARENA_MAX=1     WINGMAN_HELPER_CAPTURE=1 WINGMAN_HELPER_CAPTURE_LOG="$_caplog"     WINGMAN_HELPER_ENABLE="$_enable" WINGMAN_HELPER_SYNTH_B2="$_synth"     WINGMAN_HELPER_B2_NOTE=13 WINGMAN_HELPER_B2_CHANNEL=0     WINGMAN_HELPER_TRIGGER_PATH=/tmp/wingman-helper-trigger     WINGMAN_HELPER_SURFACE_PATH="$_surface"     WINGMAN_FIRMWARE="$_fw" WINGMAN_STOCK_BINARY_HASH="$_hash"     exec "$_cmd" )
+}
+
+# wm_supervise_stock_loop <mod-dir> <service> <launcher> <stock-app>
+#   <wait> <preload> <capture-log> <firmware> <hash>
+# Restart with mod on exit; two short runs (<120s default) fall
+# back to plain stock; every exit appended to logs/last-exit.log.
+wm_supervise_stock_loop() {
+  _dir=$1; _svc=$2; _launcher=$3; _app=$4; _wait=$5; _preload=$6; _caplog=$7; _fw=$8; _hash=$9
+  _threshold=${WINGMAN_SHORT_RUN_SECONDS:-120}
+  _max=${WINGMAN_MAX_SHORT_RUNS:-2}
+  _count=0
+  wm_stop_stock_wait "$_dir" "$_svc" "$_wait" || wm_log "$_dir" "WARNING stock still seen after stop wait; direct launch anyway"
+  while :; do
+    _start=$(date +%s)
+    wm_launch_stock_direct "$_dir" "$_launcher" "$_app" "$_preload" "$_caplog" "$_fw" "$_hash"
+    _rc=$?
+    _dur=$(( $(date +%s) - _start ))
+    mkdir -p "$_dir/logs" 2>/dev/null
+    printf '%s exit rc=%s duration=%ss threshold=%ss
+' "$(date '+%Y-%m-%dT%H:%M:%S' 2>/dev/null)" "$_rc" "$_dur" "$_threshold" >> "$_dir/logs/last-exit.log"
+    wm_log "$_dir" "stock exited rc=$_rc duration=${_dur}s"
+    _count=$(wm_next_short_count "$_count" "$_dur" "$_threshold")
+    if wm_should_fallback "$_count" "$_max"; then
+      wm_log "$_dir" "two short runs fallback to plain stock"
+      wm_relaunch_stock "$_dir" "$_svc" "$_launcher" "$_wait"
+      return $?
+    fi
+    wm_log "$_dir" "restarting stock with helper (short count $_count)"
+  done
 }
 
 # wm_relaunch_stock_with_helper <mod-dir> <service> <launcher>

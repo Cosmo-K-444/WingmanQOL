@@ -407,6 +407,41 @@ PATH="$TMP/stubbin:$PATH" wm_relaunch_stock_with_helper "$TMP/helpmod" \
   "$TMP/helpmod/logs/surface-capture.log" 1.4.0.8 abc123
 check "stock not seen with helper returns 3" 3 "$?"
 
+# Reference-mod alignment: stage /run, firmware select, direct loop fallback.
+mkdir -p "$TMP/alignmod/scripts" "$TMP/alignmod/logs"
+cp "$ROOT/mod/scripts/supervisor.sh" "$ROOT/mod/scripts/supervisor-lib.sh" "$TMP/alignmod/scripts/"
+check "stage supervisor to run dir" "$TMP/run/supervisor.sh" "$(wm_stage_supervisor "$TMP/alignmod" "$TMP/run")"
+printf 'h1408' > "$TMP/alignmod/libwingman-helper-1408.so"
+printf 'helper.enabled=true\nhelper.synthetic_b2=true\nhelper.b2_note=13\n' > "$TMP/alignmod/settings.conf"
+check "firmware selects 1408 helper" "$TMP/alignmod/libwingman-helper-1408.so" "$(wm_select_helper_library "$TMP/alignmod" 1.4.0.8)"
+if wm_select_helper_library "$TMP/alignmod" 1.3.0.12 >/dev/null 2>&1; then r=ok; else r=bad; fi
+check "unknown firmware selects no helper" bad "$r"
+cat > "$TMP/stubbin/systemctl" <<EOF
+#!/bin/sh
+echo "\$@" >> "$TMP/align-systemctl.log"
+exit 0
+EOF
+printf '#!/bin/sh\necho "stub-ps output"\n' > "$TMP/stubbin/ps"
+cat > "$TMP/fake-stock" <<EOF
+#!/bin/sh
+echo "launch preload=\$LD_PRELOAD synth=\$WINGMAN_HELPER_SYNTH_B2 note=\$WINGMAN_HELPER_B2_NOTE" >> "$TMP/align-launch.log"
+exit 7
+EOF
+chmod +x "$TMP/stubbin/systemctl" "$TMP/stubbin/ps" "$TMP/fake-stock"
+: > "$TMP/align-systemctl.log"; : > "$TMP/align-launch.log"
+# ps stub shows no stock for stop-wait, then fallback relaunch wait
+# would spin: use wait 1 and accept fallback rc, loop must end.
+PATH="$TMP/stubbin:$PATH" WINGMAN_SHORT_RUN_SECONDS=120 \
+  wm_supervise_stock_loop "$TMP/alignmod" ac50.service "$TMP/fake-stock" /nope/app 1 "$TMP/preload.so" "$TMP/alignmod/logs/surface-capture.log" 1.4.0.8 abc123 >/dev/null 2>&1
+check "direct launch ran twice before fallback" 2 "$(wc -l < "$TMP/align-launch.log" | tr -d ' ')"
+case "$(cat "$TMP/align-launch.log")" in *"preload=$TMP/preload.so synth=1 note=13"*) r=yes ;; *) r=no ;; esac
+check "direct launch env preload synth note13" yes "$r"
+case "$(cat "$TMP/align-systemctl.log")" in *"stop ac50.service"*"start ac50.service"*) r=yes ;; *) r=no ;; esac
+check "stop stock then plain fallback start" yes "$r"
+check "crash log two exits" 2 "$(grep -c 'exit rc=7' "$TMP/alignmod/logs/last-exit.log")"
+case "$(cat "$TMP/alignmod/logs/supervisor.log")" in *"two short runs fallback"*) r=yes ;; *) r=no ;; esac
+check "fallback logged" yes "$r"
+
 if [ "$failures" -gt 0 ]; then
   echo "$failures supervisor test failures"
   exit 1

@@ -109,3 +109,28 @@ the unit is a separate go-ahead. This build is VM-only.
    configures; flag exceptions.
 5. Physical escape: helper never blocks physical controls, never
    leaves SHIFT/button stuck, releases on companion disconnect.
+
+
+## Reference-mod alignment 0.9.0 (13 Dec 2026)
+
+Kramer rule: same method as Reference-mod, flag deviation in every
+build report, confirmation before building/installing deviation.
+
+Aligned: autorun pin check, supervisor copied to /run and
+started as systemd unit, firmware hash selects helper library,
+helper copied to /tmp, stock service stopped and waited, stock
+launched directly with LD_PRELOAD, restart with helper on exit,
+two short runs under 120 seconds fall back to plain stock,
+exit/crash log on card at WingmanQOL/logs/last-exit.log,
+settings parser last-occurrence/CRLF fix retained, B2 note 13.
+
+Deviations flagged for Kramer confirmation:
+1. One firmware only, 1.4.0.8 helper; Reference-mod ships per-firmware.
+2. Direct launch through stock launcher when present, not bare
+   stock binary; preserves stock setup.
+3. No setarch -R address-randomisation off; not needed for B2.
+4. Plain-stock fallback and helper-off path relaunch via
+   ac50.service; Reference-mod fallback is plain stock launch.
+5. No splash image, no temp-project decoy protection yet.
+6. Companion service started by supervisor before stock launch;
+   Reference-mod has no companion service.

@@ -1,17 +1,11 @@
 #!/bin/sh
-# WingmanQOL supervisor (Phase 0 skeleton): capture fast, identify
-# firmware, verify pins, then RELAUNCH STOCK and exit non-blocking.
-#
-# Why relaunch: card boot (Developer Mode Yes / SampleBoot) stops
-# ac50.service; if the supervisor holds boot or execs the stock
-# binary directly, the screen stays blank. Stock must come back via
-# systemctl start ac50.service (ExecStart=/usr/bin/launch-ac50).
-# Capture increment 0.7.0: supervisor preloads the helper for
-# surface-byte capture only, synthetic injection forced off.
-# Off switch: helper.preload=false, helper.capture=false, or a
-# helper.off file in WingmanQOL/. Any preload failure, wrong
-# firmware or failed pins fall back to plain stock. Every path
-# below, including errors, ends with stock relaunched.
+# WingmanQOL supervisor, Reference-mod method (Kramer rule 13 Dec 2026,
+# no deviation unless confirmed): autorun copies supervisor to
+# /run and starts it as a systemd unit; firmware hash selects
+# helper; helper copied to /tmp; stock service stopped; stock
+# launched directly with LD_PRELOAD; restart with helper on exit;
+# two short runs fall back to plain stock; crash logs on card.
+# Deviations flagged in docs/PINNING-EVIDENCE-PLAN.md.
 set -u
 
 CARD_ROOT=${WINGMAN_CARD_ROOT:-}
@@ -78,32 +72,26 @@ else
   wm_log "$MOD_DIR" "companion service not started (enabled=${svc_enabled:-false})"
 fi
 
-# 4. Hand stock back, with helper capture preload when eligible
-# and not switched off; plain stock on any failure. Then exit so
-# the boot launcher finishes.
+# 4. Reference-mod method: stop stock, direct launch with helper,
+# restart on exit, two short runs fallback plain stock.
 if [ "$(wm_helper_should_preload "$MOD_DIR" "$FIRMWARE" "$PINS_OK")" = "yes" ]; then
-  PRELOAD_PATH=$(wm_prepare_helper_preload "$MOD_DIR" || echo "")
+  HELPER_LIB=$(wm_select_helper_library "$MOD_DIR" "$FIRMWARE" || echo "")
+  PRELOAD_PATH=""
+  [ -n "$HELPER_LIB" ] && PRELOAD_PATH=$(wm_prepare_helper_preload "$MOD_DIR" "$HELPER_LIB" || echo "")
   if [ -n "$PRELOAD_PATH" ]; then
     wm_rotate_capture_log "$MOD_DIR"
-    wm_log "$MOD_DIR" "helper capture preload on (synthetic B2 decided by settings in relaunch step); off switch: helper.capture=false or WingmanQOL/helper.off"
-    wm_relaunch_stock_with_helper "$MOD_DIR" "$STOCK_SERVICE" \
-      "$STOCK_LAUNCHER" "$STOCK_WAIT_SECONDS" "$PRELOAD_PATH" \
-      "$MOD_DIR/logs/surface-capture.log" "$FIRMWARE" "$STOCK_HASH"
-    _helper_rc=$?
-    if [ "$_helper_rc" = "0" ]; then
+    wm_log "$MOD_DIR" "helper selected by firmware $FIRMWARE lib=$HELPER_LIB preload=$PRELOAD_PATH"
+    if [ "${WINGMAN_DRY_RUN:-0}" = "1" ]; then
+      echo "dry-run: would stop $STOCK_SERVICE, direct launch stock with LD_PRELOAD=$PRELOAD_PATH, restart on exit, two short runs fallback plain stock"
+      wm_log "$MOD_DIR" "dry-run: Reference-mod direct-launch plan"
       exit 0
     fi
-    if [ "$_helper_rc" = "3" ] && command -v systemctl >/dev/null 2>&1; then
-      # Stock did not appear with the helper: stop it before the
-      # plain relaunch so no half-started service lingers.
-      systemctl stop "$STOCK_SERVICE" 2>/dev/null || true
-    fi
-    wm_log "$MOD_DIR" "helper capture preload failed rc=$_helper_rc; falling back to plain stock"
-  else
-    wm_log "$MOD_DIR" "helper capture preload prepare failed; falling back to plain stock"
+    wm_supervise_stock_loop "$MOD_DIR" "$STOCK_SERVICE" "$STOCK_LAUNCHER" "$STOCK_APP" "$STOCK_WAIT_SECONDS" "$PRELOAD_PATH" "$MOD_DIR/logs/surface-capture.log" "$FIRMWARE" "$STOCK_HASH"
+    exit $?
   fi
+  wm_log "$MOD_DIR" "helper select/prepare failed; falling back to plain stock"
 else
-  wm_log "$MOD_DIR" "helper capture preload off (switch, firmware or pins); plain stock"
+  wm_log "$MOD_DIR" "helper preload off (switch, firmware or pins); plain stock"
 fi
 wm_relaunch_stock "$MOD_DIR" "$STOCK_SERVICE" "$STOCK_LAUNCHER" "$STOCK_WAIT_SECONDS"
 exit 0
