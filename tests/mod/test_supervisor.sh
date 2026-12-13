@@ -363,6 +363,19 @@ PATH="$TMP/stubbin:$PATH" wm_relaunch_stock_with_helper "$TMP/helpmod" \
 hlog=$(cat "$TMP/helper-systemctl.log")
 case "$hlog" in *"WINGMAN_HELPER_ENABLE=1"*"WINGMAN_HELPER_SYNTH_B2=1"*"WINGMAN_HELPER_B2_NOTE=13"*"WINGMAN_HELPER_B2_CHANNEL=0"*"WINGMAN_HELPER_TRIGGER_PATH=/tmp/wingman-helper-trigger"*) r=yes ;; *) r=no ;; esac
 check "armed settings pass synthetic B2 env note 13 ch1 trigger" yes "$r"
+# Arming regression 13 Dec 2026: preserved settings with earlier
+# false/empty helper lines, corrected true/true/13 appended below,
+# CRLF line endings from PC-side edit, spaces around '='. Parser
+# must take last occurrence and strip CR, or B2 never arms while
+# the file visibly shows true/true/13.
+printf 'helper.enabled=false\r\nhelper.synthetic_b2=false\r\nhelper.b2_note=\r\nhelper.enabled = true \r\nhelper.synthetic_b2=true\r\nhelper.b2_note=13\r\n' > "$TMP/helpmod/settings.conf"
+: > "$TMP/helper-systemctl.log"
+PATH="$TMP/stubbin:$PATH" wm_relaunch_stock_with_helper "$TMP/helpmod" \
+    ac50.service /nope/launch-ac50 3 "$TMP/preload.so" \
+    "$TMP/helpmod/logs/surface-capture.log" 1.4.0.8 abc123 >/dev/null 2>&1
+hlog=$(cat "$TMP/helper-systemctl.log")
+case "$hlog" in *"WINGMAN_HELPER_ENABLE=1"*"WINGMAN_HELPER_SYNTH_B2=1"*) r=yes ;; *) r=no ;; esac
+check "duplicate CRLF armed settings pass synthetic B2 env" yes "$r"
 printf 'helper.enabled=true\nhelper.synthetic_b2=true\nhelper.b2_note=42\n' > "$TMP/helpmod/settings.conf"
 : > "$TMP/helper-systemctl.log"
 PATH="$TMP/stubbin:$PATH" wm_relaunch_stock_with_helper "$TMP/helpmod" \

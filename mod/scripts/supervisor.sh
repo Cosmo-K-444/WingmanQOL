@@ -54,7 +54,7 @@ wm_log "$MOD_DIR" "stock hash=${STOCK_HASH:-unreadable} firmware=$FIRMWARE"
 # 2. Badge toggle proof + splash marker (WingmanQOL only).
 mkdir -p "$MOD_DIR/logs"
 printf 'WingmanQOL starting, firmware %s\n' "$FIRMWARE" > "$MOD_DIR/splash.marker"
-badge=$(sed -n 's/^overlay\.badge=//p' "$MOD_DIR/settings.conf" 2>/dev/null)
+badge=$(wm_setting_value "$MOD_DIR/settings.conf" 'overlay\.badge')
 wm_log "$MOD_DIR" "overlay badge ${badge:-true}"
 PINS_OK=no
 if [ "$FIRMWARE" = "1.4.0.8" ] && wm_verify_mod_pins "$MOD_DIR" "$MOD_DIR/mod-pins.conf"; then
@@ -65,9 +65,9 @@ else
 fi
 
 # 3. Companion service (Phase 1): non-blocking, failure never blocks stock.
-svc_enabled=$(grep '^service.enabled=' "$MOD_DIR/settings.conf" 2>/dev/null | cut -d= -f2)
-svc_port=$(grep '^service.port=' "$MOD_DIR/settings.conf" 2>/dev/null | cut -d= -f2)
-svc_bind=$(grep '^service.bind=' "$MOD_DIR/settings.conf" 2>/dev/null | cut -d= -f2)
+svc_enabled=$(wm_setting_value "$MOD_DIR/settings.conf" 'service\.enabled')
+svc_port=$(wm_setting_value "$MOD_DIR/settings.conf" 'service\.port')
+svc_bind=$(wm_setting_value "$MOD_DIR/settings.conf" 'service\.bind')
 if [ "$svc_enabled" = "true" ] && [ -x "$MOD_DIR/wingman-service" ] && [ "${WINGMAN_DRY_RUN:-0}" != "1" ]; then
   if [ -f "$MOD_DIR/logs/service.pid" ]; then kill "$(cat "$MOD_DIR/logs/service.pid" 2>/dev/null)" 2>/dev/null || true; fi
   cp "$MOD_DIR/wingman-service" /tmp/wingman-service 2>/dev/null && chmod +x /tmp/wingman-service
@@ -85,7 +85,7 @@ if [ "$(wm_helper_should_preload "$MOD_DIR" "$FIRMWARE" "$PINS_OK")" = "yes" ]; 
   PRELOAD_PATH=$(wm_prepare_helper_preload "$MOD_DIR" || echo "")
   if [ -n "$PRELOAD_PATH" ]; then
     wm_rotate_capture_log "$MOD_DIR"
-    wm_log "$MOD_DIR" "helper capture preload on (synthetic off); off switch: helper.capture=false or WingmanQOL/helper.off"
+    wm_log "$MOD_DIR" "helper capture preload on (synthetic B2 decided by settings in relaunch step); off switch: helper.capture=false or WingmanQOL/helper.off"
     wm_relaunch_stock_with_helper "$MOD_DIR" "$STOCK_SERVICE" \
       "$STOCK_LAUNCHER" "$STOCK_WAIT_SECONDS" "$PRELOAD_PATH" \
       "$MOD_DIR/logs/surface-capture.log" "$FIRMWARE" "$STOCK_HASH"

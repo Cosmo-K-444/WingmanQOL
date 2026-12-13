@@ -157,10 +157,13 @@ bool Settings::has(const std::string& key) const {
   return false;
 }
 std::string Settings::get(const std::string& key, const std::string& dflt) const {
+  // Last occurrence wins, matching supervisor-lib.sh: arming edits
+  // may append corrected lines below earlier false/empty ones.
+  std::string result = dflt;
   for (auto& l : lines_) {
-    if (l.key == key) { std::string k, v; if (parseSettingLine(l.raw, k, v)) return v; }
+    if (l.key == key) { std::string k, v; if (parseSettingLine(l.raw, k, v)) result = v; }
   }
-  return dflt;
+  return result;
 }
 bool Settings::getBool(const std::string& key, bool dflt) const {
   std::string v = get(key, "");
@@ -169,9 +172,12 @@ bool Settings::getBool(const std::string& key, bool dflt) const {
   return dflt;
 }
 void Settings::set(const std::string& key, const std::string& value) {
+  bool found = false;
   for (auto& l : lines_) {
-    if (l.key == key) { l.raw = key + "=" + value; return; }
+    // Update every duplicate so no stale line can win anywhere.
+    if (l.key == key) { l.raw = key + "=" + value; found = true; }
   }
+  if (found) return;
   Line line; line.raw = key + "=" + value; line.key = key;
   lines_.push_back(line);
 }

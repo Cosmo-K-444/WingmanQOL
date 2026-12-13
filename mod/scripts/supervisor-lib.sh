@@ -287,11 +287,19 @@ wm_capture_identity() {
   return 0
 }
 
-# wm_setting_value <settings-file> <key>
+# wm_setting_value <settings-file> <key-regex>
 # Echoes the value, or nothing when the key/file is absent.
+# Last occurrence wins: installs preserve settings.conf and arming
+# edits may append corrected lines below earlier false/empty ones
+# (13 Dec 2026: first-wins read stale helper.enabled=false while
+# the file visibly ended true/true/13, so synthetic B2 never
+# armed). CRLF from PC-side edits and spaces around '=' are
+# tolerated for the same reason: "true\r" must read as true.
 wm_setting_value() {
   [ -f "$1" ] || return 0
-  sed -n "s/^$2=//p" "$1" 2>/dev/null | head -1
+  sed -n "s/^$2[[:space:]]*=[[:space:]]*//p" "$1" 2>/dev/null \
+    | tail -1 | tr -d '\r' \
+    | sed 's/[[:space:]]*$//'
 }
 
 # wm_helper_should_preload <mod-dir> <firmware> <pins-ok:yes|no>
@@ -381,13 +389,18 @@ wm_relaunch_stock_with_helper() {
   _surface=$(wm_resolve_surface_path || echo auto)
   wm_log "$_dir" "helper capture surface resolved by name: $_surface"
   _synth=0; _enable=0
-  if [ "$(wm_setting_value "$_dir/settings.conf" 'helper\.enabled')" = "true" ] && \
-     [ "$(wm_setting_value "$_dir/settings.conf" 'helper\.synthetic_b2')" = "true" ] && \
-     [ "$(wm_setting_value "$_dir/settings.conf" 'helper\.b2_note')" = "13" ]; then
+  _arm_enabled=$(wm_setting_value "$_dir/settings.conf" 'helper\.enabled')
+  _arm_synth=$(wm_setting_value "$_dir/settings.conf" 'helper\.synthetic_b2')
+  _arm_note=$(wm_setting_value "$_dir/settings.conf" 'helper\.b2_note')
+  if [ "$_arm_enabled" = "true" ] && [ "$_arm_synth" = "true" ] && \
+     [ "$_arm_note" = "13" ]; then
     _synth=1; _enable=1
     wm_log "$_dir" "helper synthetic B2 armed by settings (note 13 channel 1, single press, trigger file)"
   else
-    wm_log "$_dir" "helper synthetic B2 off (settings do not explicitly arm measured note 13)"
+    # Log the exact parsed values + path: "file shows true/true/13
+    # but check fails" must be diagnosable from the log alone
+    # (duplicate keys, CRLF, or a different settings.conf copy).
+    wm_log "$_dir" "helper synthetic B2 off (settings do not explicitly arm measured note 13) settings=$_dir/settings.conf parsed enabled=[$_arm_enabled] synthetic_b2=[$_arm_synth] b2_note=[$_arm_note]"
   fi
   rm -f /tmp/wingman-helper-trigger 2>/dev/null || true
   if ! systemctl set-environment \

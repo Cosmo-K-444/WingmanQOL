@@ -121,6 +121,23 @@ int main() {
     Settings again;
     again.load(path);
     CHECK(!again.getBool("overlay.badge", true), "toggle survives reload");
+    // Duplicate keys: last wins (arming appends corrected lines);
+    // CRLF tolerated. Regression for B2 arm check 13 Dec 2026.
+    writeFileAtomic(path,
+                    "helper.enabled=false\r\n"
+                    "helper.b2_note=\r\n"
+                    "helper.enabled=true\r\n"
+                    "helper.b2_note=13\r\n");
+    Settings dup;
+    dup.load(path);
+    CHECK(dup.getBool("helper.enabled", false), "duplicate key last wins");
+    CHECK(dup.get("helper.b2_note") == "13", "duplicate note last wins CRLF");
+    dup.setBool("helper.enabled", false);
+    dup.save(path);
+    Settings dupAgain;
+    dupAgain.load(path);
+    CHECK(!dupAgain.getBool("helper.enabled", true),
+          "set updates every duplicate");
   }
 
   // ---- sidecar roundtrip with unknown fields
