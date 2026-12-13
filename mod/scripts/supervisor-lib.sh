@@ -272,6 +272,15 @@ wm_capture_identity() {
       done
     done
     [ "$_attr_found" = "1" ] || echo "(unavailable)"
+    echo "--- usb gadget scheme candidates"
+    for _d in usr/share/az0x-usb-gadget usr/lib/az0x-usb-gadget \
+        etc/az0x-usb-gadget usr/share/usb-gadget etc/usb-gadget \
+        usr/share/az0x etc/az0x; do
+      if [ -d "$_root/$_d" ]; then
+        echo "scheme-dir /$_d"
+        ls -R "$_root/$_d" 2>/dev/null || echo "(unreadable)"
+      fi
+    done
     echo "--- usb device controllers"
     ls "$_root/sys/class/udc" 2>/dev/null || echo "(unavailable)"
     echo "--- network"
@@ -593,4 +602,182 @@ wm_supervise_stock_loop() {
     wm_show_splash "$_dir" || true
     sleep 1
   done
+}
+
+# --- USB gadget MAC stability (0.9.2, Kramer confirmed 13 Dec
+# 2026: unit MAC should not change across boots) ---
+# Reference-mod method: bind-mount a modified gadget scheme, refuse
+# while the MPC app runs, restart the gadget once early before
+# stock launch, verify, failure returns to the stock scheme.
+# Deviation flagged: Reference-mod scheme change is for channel mask /
+# sample rate and does not document pinning dev_addr; Wingman
+# patches only dev_addr, for MAC stability. Stock host_addr is
+# already fixed across boots and is preserved/logged, not changed.
+
+# wm_valid_mac <mac>: locally administered unicast only, so the
+# fixed address can never collide with a factory-burned address.
+wm_valid_mac() {
+  case "$1" in
+    [0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]) ;;
+    *) return 1 ;;
+  esac
+  _first=$(printf '%s' "$1" | cut -c1-2)
+  _n=$(printf '%d' "0x$_first" 2>/dev/null) || return 1
+  [ $(( _n & 1 )) -eq 0 ] && [ $(( _n & 2 )) -eq 2 ]
+}
+
+# wm_gadget_identities [gadget-root]
+# Echoes "gadget=<path> dev_addr=<mac> host_addr=<mac> ifname=<n>"
+# from the first ncm.* function in configfs; values may be empty.
+wm_gadget_identities() {
+  _root=${1:-${WINGMAN_GADGET_ROOT:-/sys/kernel/config/usb_gadget}}
+  for _g in "$_root"/*; do
+    [ -d "$_g/functions" ] || continue
+    for _fn in "$_g/functions"/ncm.*; do
+      [ -d "$_fn" ] || continue
+      _dev=$(cat "$_fn/dev_addr" 2>/dev/null | tr 'A-F' 'a-f' | tr -d ' \r')
+      _host=$(cat "$_fn/host_addr" 2>/dev/null | tr 'A-F' 'a-f' | tr -d ' \r')
+      _if=$(cat "$_fn/ifname" 2>/dev/null | tr -d ' \r')
+      echo "gadget=$_g dev_addr=${_dev:-unknown} host_addr=${_host:-unknown} ifname=${_if:-unknown}"
+      return 0
+    done
+  done
+  echo "gadget=unknown dev_addr=unknown host_addr=unknown ifname=unknown"
+  return 1
+}
+
+# wm_find_gadget_scheme
+# Echoes the stock gadget scheme file. Explicit config wins
+# (GADGET_SCHEME in supervisor.conf / WINGMAN_GADGET_SCHEME);
+# otherwise candidate scheme directories are searched for a
+# file naming the ac50 gadget / a .scheme file that mentions
+# ncm, dev_addr or host_addr. Fails closed with no output when
+# nothing matches: the caller leaves the stock scheme alone
+# and capture.txt lists the candidate directories for the
+# next evidence round.
+wm_find_gadget_scheme() {
+  _explicit=${WINGMAN_GADGET_SCHEME:-${GADGET_SCHEME:-}}
+  if [ -n "$_explicit" ]; then
+    [ -f "$_explicit" ] && { echo "$_explicit"; return 0; }
+    return 1
+  fi
+  _dirs=${WINGMAN_GADGET_SCHEME_DIRS:-/usr/share/az0x-usb-gadget:/usr/lib/az0x-usb-gadget:/etc/az0x-usb-gadget:/usr/share/usb-gadget:/etc/usb-gadget:/usr/share/az0x:/etc/az0x}
+  _oldifs=$IFS; IFS=:
+  for _d in $_dirs; do
+    IFS=$_oldifs
+    [ -d "$_d" ] || { IFS=:; continue; }
+    for _f in $(find "$_d" -maxdepth 2 -type f \
+        \( -name '*ac50*' -o -name '*.scheme' -o -name '*gadget*' \) \
+        2>/dev/null | sort); do
+      if grep -q -i -E 'ncm|dev_addr|host_addr' "$_f" 2>/dev/null; then
+        echo "$_f"
+        return 0
+      fi
+    done
+    IFS=:
+  done
+  IFS=$_oldifs
+  return 1
+}
+
+# wm_patch_scheme_dev_addr <stock-scheme> <modified-out> <mac>
+# Copies the scheme patching only dev_addr. Handles
+# dev_addr=MAC, dev_addr: MAC, "dev_addr": "MAC", dev_addr MAC.
+# With no dev_addr entry, inserts dev_addr=MAC after a
+# host_addr= line (same key=value scheme style). Fails closed
+# when neither anchor exists or the result lacks the fixed MAC.
+wm_patch_scheme_dev_addr() {
+  _src=$1; _dst=$2; _mac=$3
+  [ -f "$_src" ] || return 1
+  sed -E \
+    -e "s/(\"?dev_addr\"?[[:space:]]*[:=][[:space:]]*\"?)[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}/\1$_mac/g" \
+    -e "s/(dev_addr[[:space:]]+)[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}/\1$_mac/g" \
+    "$_src" > "$_dst" 2>/dev/null || return 1
+  if ! grep -q -i "dev_addr[^0-9A-Fa-f]*$_mac" "$_dst" 2>/dev/null; then
+    if grep -q -E '^[[:space:]]*"?host_addr"?[[:space:]]*[:=]' "$_src" 2>/dev/null; then
+      awk -v mac="$_mac" '
+        { print }
+        !done && $0 ~ /^[[:space:]]*"?host_addr"?[[:space:]]*[:=]/ {
+          print "dev_addr=" mac; done=1 }' "$_src" > "$_dst" 2>/dev/null \
+        || return 1
+    fi
+  fi
+  grep -q -i "dev_addr[^0-9A-Fa-f]*$_mac" "$_dst" 2>/dev/null
+}
+
+# wm_gadget_mac_stabilize <mod-dir>
+# Early, once per boot, before stock launch. Never blocks
+# stock: every failure logs, returns to the stock scheme
+# (unmount + one gadget restart) and returns non-zero.
+wm_gadget_mac_stabilize() {
+  _dir=$1
+  if [ "$(wm_setting_value "$_dir/settings.conf" 'usb\.fixed_mac')" = "false" ]; then
+    wm_log "$_dir" "gadget MAC stability off by usb.fixed_mac=false; identities $(wm_gadget_identities)"
+    return 0
+  fi
+  _fixed=$(wm_setting_value "$_dir/settings.conf" 'usb\.dev_addr')
+  [ -n "$_fixed" ] || _fixed=${WINGMAN_GADGET_DEV_ADDR:-02:57:51:4d:50:43}
+  _fixed=$(printf '%s' "$_fixed" | tr 'A-F' 'a-f')
+  if ! wm_valid_mac "$_fixed"; then
+    wm_log "$_dir" "gadget MAC stability refused: usb.dev_addr=[$_fixed] is not a locally administered unicast MAC; stock scheme untouched"
+    return 1
+  fi
+  _run=${WINGMAN_RUN_DIR:-/run/wingman-qol}
+  if [ -f "$_run/gadget-mac.done" ]; then
+    wm_log "$_dir" "gadget MAC stability already done this boot; identities $(wm_gadget_identities)"
+    return 0
+  fi
+  _before=$(wm_gadget_identities)
+  wm_log "$_dir" "gadget identities before: $_before fixed_dev_addr=$_fixed"
+  case "$_before" in
+    *"dev_addr=$_fixed "*)
+      wm_log "$_dir" "gadget dev_addr already fixed at $_fixed; no scheme change, no gadget restart"
+      mkdir -p "$_run" 2>/dev/null && : > "$_run/gadget-mac.done" 2>/dev/null
+      return 0 ;;
+  esac
+  if wm_stock_process_seen; then
+    wm_log "$_dir" "gadget MAC stability refused while stock app runs (Reference-mod method); stock scheme untouched"
+    return 1
+  fi
+  _scheme=$(wm_find_gadget_scheme || echo "")
+  if [ -z "$_scheme" ]; then
+    wm_log "$_dir" "gadget MAC stability inactive: stock gadget scheme not found (set GADGET_SCHEME in supervisor.conf); stock scheme fallback, identities $_before"
+    return 1
+  fi
+  mkdir -p "$_run" 2>/dev/null || return 1
+  _modified="$_run/gadget-scheme.wingman"
+  if ! wm_patch_scheme_dev_addr "$_scheme" "$_modified" "$_fixed"; then
+    wm_log "$_dir" "gadget MAC stability inactive: scheme $_scheme has no patchable dev_addr/host_addr anchor; stock scheme fallback"
+    return 1
+  fi
+  _mount=${WINGMAN_MOUNT_CMD:-mount}
+  _umount=${WINGMAN_UMOUNT_CMD:-umount}
+  _systemctl=${WINGMAN_SYSTEMCTL:-systemctl}
+  _svc=${WINGMAN_GADGET_SERVICE:-${GADGET_SERVICE:-az0x-usb-gadget@ac50.service}}
+  if ! "$_mount" --bind "$_modified" "$_scheme" 2>/dev/null; then
+    wm_log "$_dir" "gadget MAC stability failed: bind-mount of modified scheme over $_scheme failed; stock scheme fallback"
+    return 1
+  fi
+  wm_log "$_dir" "gadget scheme bind-mounted modified=$_modified over stock=$_scheme; restarting gadget once service=$_svc"
+  "$_systemctl" restart "$_svc" 2>/dev/null
+  _verify=${WINGMAN_GADGET_VERIFY_SECONDS:-10}
+  case "$_verify" in ''|*[!0-9]*) _verify=10 ;; esac
+  _elapsed=0
+  while :; do
+    _after=$(wm_gadget_identities)
+    case "$_after" in
+      *"dev_addr=$_fixed "*)
+        wm_log "$_dir" "gadget identities after: $_after"
+        wm_log "$_dir" "gadget MAC stability verified: dev_addr=$_fixed every boot, single early gadget restart"
+        : > "$_run/gadget-mac.done" 2>/dev/null
+        return 0 ;;
+    esac
+    [ "$_elapsed" -ge "$_verify" ] && break
+    sleep 1; _elapsed=$(( _elapsed + 1 ))
+  done
+  wm_log "$_dir" "gadget MAC stability verify failed after ${_verify}s: identities $_after; returning to stock scheme"
+  "$_umount" "$_scheme" 2>/dev/null
+  "$_systemctl" restart "$_svc" 2>/dev/null
+  wm_log "$_dir" "gadget stock scheme fallback done; identities $(wm_gadget_identities)"
+  return 1
 }

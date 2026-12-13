@@ -57,6 +57,22 @@ else
   wm_log "$MOD_DIR" "unknown firmware or pin check failed; mod off, plain stock"
 fi
 
+# 2b. Gadget MAC stability, Reference-mod scheme method: early, once,
+# before stock launch and companion start. Stock is stopped
+# first (gadget script refuses while the app runs). Failure
+# returns to the stock scheme and never blocks stock.
+if [ "$PINS_OK" = "yes" ] && [ "${WINGMAN_DRY_RUN:-0}" != "1" ]; then
+  wm_stop_stock_wait "$MOD_DIR" "$STOCK_SERVICE" "$STOCK_WAIT_SECONDS" \
+    || wm_log "$MOD_DIR" "WARNING stock still seen before gadget setup"
+  wm_gadget_mac_stabilize "$MOD_DIR" \
+    || wm_log "$MOD_DIR" "gadget MAC stability inactive/failed; stock scheme fallback, continuing to stock launch"
+elif [ "${WINGMAN_DRY_RUN:-0}" = "1" ]; then
+  echo "dry-run: would stop stock, bind-mount modified gadget scheme with fixed dev_addr, restart gadget once, verify identities, fallback stock scheme"
+  wm_log "$MOD_DIR" "dry-run: gadget MAC stability plan; identities $(wm_gadget_identities)"
+else
+  wm_log "$MOD_DIR" "gadget MAC stability skipped (unknown firmware or pins); identities $(wm_gadget_identities)"
+fi
+
 # 3. Companion service (Phase 1): non-blocking, failure never blocks stock.
 svc_enabled=$(wm_setting_value "$MOD_DIR/settings.conf" 'service\.enabled')
 svc_port=$(wm_setting_value "$MOD_DIR/settings.conf" 'service\.port')

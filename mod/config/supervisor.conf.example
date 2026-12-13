@@ -23,3 +23,9 @@ MDNS_NAME=wingman.local
 CAPTURE_WAIT_SECONDS=0
 # Seconds to wait for stock process to exit after stop.
 STOCK_WAIT_SECONDS=30
+
+# Gadget scheme for fixed dev_addr (0.9.2). Leave empty to
+# auto-discover in the az0x/usb-gadget scheme directories;
+# capture.txt lists candidates. Set only from unit evidence.
+GADGET_SCHEME=
+GADGET_SERVICE="az0x-usb-gadget@ac50.service"

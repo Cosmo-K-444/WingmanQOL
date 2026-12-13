@@ -65,3 +65,19 @@ firmware 1.4.0.8. Probe early, read-only:
   - Fallback: fixed address over ECM/NCM on Mac/Linux first.
 - Address clashes if the host already uses 192.168.155.0/24.
   - The address is config; change it on the card, no rebuild.
+
+## MAC stability (0.9.2)
+
+- Unit `dev_addr` was random per boot while `host_addr`
+  stayed fixed; Windows NCM wedge after reboot is the
+  suspected result, replug clears it.
+- Supervisor, reference-style: stop stock, refuse while app
+  runs, bind-mount modified scheme patching only
+  `dev_addr` to fixed `02:57:51:4d:50:43`
+  (`usb.fixed_mac`, `usb.dev_addr` settings), restart
+  gadget once early before stock, verify configfs
+  identities, log before/after. Failure unmounts and
+  restarts on the stock scheme; stock launch never blocks.
+- Scheme auto-discovery in az0x/usb-gadget scheme dirs or
+  `GADGET_SCHEME` in supervisor.conf; not found means
+  inactive and logged, capture.txt lists candidates.

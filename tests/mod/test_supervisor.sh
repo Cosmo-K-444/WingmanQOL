@@ -450,6 +450,190 @@ check "crash log two exits" 2 "$(grep -c ' exit rc=7 ' "$TMP/alignmod/logs/last-
 case "$(cat "$TMP/alignmod/logs/supervisor.log")" in *"two short runs fallback"*) r=yes ;; *) r=no ;; esac
 check "fallback logged" yes "$r"
 
+
+# Gadget MAC stability 0.9.2: Reference-mod scheme bind-mount early
+# once, verify identities, fallback stock scheme.
+check "valid fixed MAC accepted" ok \
+  "$(wm_valid_mac 02:57:51:4d:50:43 && echo ok || echo bad)"
+check "factory MAC refused" bad \
+  "$(wm_valid_mac 00:57:51:4d:50:43 && echo ok || echo bad)"
+check "multicast MAC refused" bad \
+  "$(wm_valid_mac 03:57:51:4d:50:43 && echo ok || echo bad)"
+mkdir -p "$TMP/gadgetmod/logs" "$TMP/gadgetroot/ac50/functions/ncm.network" \
+  "$TMP/schemedir" "$TMP/gadgetrun"
+printf 'de:ec:09:bd:91:96\n' > "$TMP/gadgetroot/ac50/functions/ncm.network/dev_addr"
+printf 'ca:9b:f4:58:25:d2\n' > "$TMP/gadgetroot/ac50/functions/ncm.network/host_addr"
+printf 'usb0\n' > "$TMP/gadgetroot/ac50/functions/ncm.network/ifname"
+cat > "$TMP/schemedir/ac50.scheme" <<'SCHEME'
+# stock scheme fixture
+ncm.dev_addr=de:ec:09:bd:91:96
+host_addr=ca:9b:f4:58:25:d2
+p_chmask=3
+SCHEME
+cp "$TMP/schemedir/ac50.scheme" "$TMP/scheme-stock-backup"
+printf 'usb.fixed_mac=true\nusb.dev_addr=02:57:51:4d:50:43\n' \
+  > "$TMP/gadgetmod/settings.conf"
+# Patch formats.
+printf '"dev_addr": "de:ec:09:bd:91:96",\n' > "$TMP/scheme-json"
+wm_patch_scheme_dev_addr "$TMP/scheme-json" "$TMP/scheme-json.out" 02:57:51:4d:50:43
+case "$(cat "$TMP/scheme-json.out")" in *'"dev_addr": "02:57:51:4d:50:43"'*) r=yes ;; *) r=no ;; esac
+check "patch JSON dev_addr format" yes "$r"
+printf 'host_addr=ca:9b:f4:58:25:d2\n' > "$TMP/scheme-hostonly"
+wm_patch_scheme_dev_addr "$TMP/scheme-hostonly" "$TMP/scheme-hostonly.out" 02:57:51:4d:50:43
+case "$(cat "$TMP/scheme-hostonly.out")" in *"dev_addr=02:57:51:4d:50:43"*) r=yes ;; *) r=no ;; esac
+check "insert dev_addr after host_addr anchor" yes "$r"
+printf 'p_chmask=3\n' > "$TMP/scheme-noanchor"
+if wm_patch_scheme_dev_addr "$TMP/scheme-noanchor" "$TMP/scheme-noanchor.out" 02:57:51:4d:50:43; then r=ok; else r=bad; fi
+check "no anchor scheme fails closed" bad "$r"
+# Stubs: mount bind copies modified over stock (backup first),
+# umount restores stock, systemctl restart applies scheme
+# dev_addr to configfs like the gadget service would.
+cat > "$TMP/stubbin/gmount" <<EOF
+#!/bin/sh
+echo "mount \$@" >> "$TMP/gadget-mount.log"
+cp "$TMP/schemedir/ac50.scheme" "$TMP/scheme-pre-bind"
+cp "\$2" "\$3"
+EOF
+cat > "$TMP/stubbin/gumount" <<EOF
+#!/bin/sh
+echo "umount \$@" >> "$TMP/gadget-mount.log"
+cp "$TMP/scheme-pre-bind" "\$1"
+EOF
+cat > "$TMP/stubbin/gadget-systemctl" <<EOF
+#!/bin/sh
+echo "systemctl \$@" >> "$TMP/gadget-systemctl.log"
+mac=\$(sed -n 's/.*dev_addr=//p' "$TMP/schemedir/ac50.scheme" | head -1)
+printf '%s\n' "\$mac" > "$TMP/gadgetroot/ac50/functions/ncm.network/dev_addr"
+EOF
+printf '#!/bin/sh\necho "stub-ps output"\n' > "$TMP/stubbin/ps"
+chmod +x "$TMP/stubbin/gmount" "$TMP/stubbin/gumount" \
+  "$TMP/stubbin/gadget-systemctl" "$TMP/stubbin/ps"
+: > "$TMP/gadget-mount.log"; : > "$TMP/gadget-systemctl.log"
+PATH="$TMP/stubbin:$PATH" WINGMAN_GADGET_ROOT="$TMP/gadgetroot" \
+WINGMAN_GADGET_SCHEME="$TMP/schemedir/ac50.scheme" \
+WINGMAN_RUN_DIR="$TMP/gadgetrun" WINGMAN_MOUNT_CMD="$TMP/stubbin/gmount" \
+WINGMAN_UMOUNT_CMD="$TMP/stubbin/gumount" \
+WINGMAN_SYSTEMCTL="$TMP/stubbin/gadget-systemctl" \
+WINGMAN_GADGET_VERIFY_SECONDS=2 \
+  wm_gadget_mac_stabilize "$TMP/gadgetmod"
+check "gadget MAC stabilize succeeds" 0 "$?"
+check "configfs dev_addr fixed after restart" "02:57:51:4d:50:43" \
+  "$(cat "$TMP/gadgetroot/ac50/functions/ncm.network/dev_addr")"
+check "host_addr preserved" "ca:9b:f4:58:25:d2" \
+  "$(cat "$TMP/gadgetroot/ac50/functions/ncm.network/host_addr")"
+check "gadget restarted once" 1 \
+  "$(grep -c 'restart az0x-usb-gadget@ac50.service' "$TMP/gadget-systemctl.log")"
+case "$(cat "$TMP/gadgetmod/logs/supervisor.log")" in
+  *"identities before:"*"dev_addr=de:ec:09:bd:91:96"*"host_addr=ca:9b:f4:58:25:d2"*"identities after:"*"dev_addr=02:57:51:4d:50:43"*"verified"*) r=yes ;;
+  *) r=no ;;
+esac
+check "identities before/after logged with fixed dev_addr" yes "$r"
+# Once per boot: second call does not restart again.
+PATH="$TMP/stubbin:$PATH" WINGMAN_GADGET_ROOT="$TMP/gadgetroot" \
+WINGMAN_GADGET_SCHEME="$TMP/schemedir/ac50.scheme" \
+WINGMAN_RUN_DIR="$TMP/gadgetrun" WINGMAN_MOUNT_CMD="$TMP/stubbin/gmount" \
+WINGMAN_UMOUNT_CMD="$TMP/stubbin/gumount" \
+WINGMAN_SYSTEMCTL="$TMP/stubbin/gadget-systemctl" \
+  wm_gadget_mac_stabilize "$TMP/gadgetmod"
+check "second call still one gadget restart" 1 \
+  "$(grep -c 'restart' "$TMP/gadget-systemctl.log")"
+# Failure fallback: gadget service applies wrong MAC, verify
+# fails, unmount + restart returns stock scheme identities.
+printf 'f2:20:2b:01:7d:96\n' > "$TMP/gadgetroot/ac50/functions/ncm.network/dev_addr"
+cp "$TMP/scheme-stock-backup" "$TMP/schemedir/ac50.scheme"
+rm -f "$TMP/gadgetrun/gadget-mac.done"
+cat > "$TMP/stubbin/gadget-systemctl-bad" <<EOF
+#!/bin/sh
+echo "systemctl \$@" >> "$TMP/gadget-systemctl-bad.log"
+# First restart (modified scheme) wedges with a random MAC;
+# fallback restart (stock scheme restored) applies stock MAC.
+if grep -q '02:57:51:4d:50:43' "$TMP/schemedir/ac50.scheme"; then
+  printf 'aa:bb:cc:dd:ee:ff\n' > "$TMP/gadgetroot/ac50/functions/ncm.network/dev_addr"
+else
+  mac=\$(sed -n 's/.*dev_addr=//p' "$TMP/schemedir/ac50.scheme" | head -1)
+  printf '%s\n' "\$mac" > "$TMP/gadgetroot/ac50/functions/ncm.network/dev_addr"
+fi
+EOF
+chmod +x "$TMP/stubbin/gadget-systemctl-bad"
+: > "$TMP/gadget-systemctl-bad.log"; : > "$TMP/gadget-mount.log"
+PATH="$TMP/stubbin:$PATH" WINGMAN_GADGET_ROOT="$TMP/gadgetroot" \
+WINGMAN_GADGET_SCHEME="$TMP/schemedir/ac50.scheme" \
+WINGMAN_RUN_DIR="$TMP/gadgetrun" WINGMAN_MOUNT_CMD="$TMP/stubbin/gmount" \
+WINGMAN_UMOUNT_CMD="$TMP/stubbin/gumount" \
+WINGMAN_SYSTEMCTL="$TMP/stubbin/gadget-systemctl-bad" \
+WINGMAN_GADGET_VERIFY_SECONDS=1 \
+  wm_gadget_mac_stabilize "$TMP/gadgetmod" 2>/dev/null
+if [ $? -ne 0 ]; then r=bad; else r=ok; fi
+check "verify failure returns non-zero" bad "$r"
+check "fallback restarts gadget twice total" 2 \
+  "$(grep -c 'restart' "$TMP/gadget-systemctl-bad.log")"
+case "$(cat "$TMP/gadget-mount.log")" in *"umount $TMP/schemedir/ac50.scheme"*) r=yes ;; *) r=no ;; esac
+check "fallback unmounts modified scheme" yes "$r"
+check "fallback restores stock scheme file" \
+  "$(cat "$TMP/scheme-stock-backup")" "$(cat "$TMP/schemedir/ac50.scheme")"
+check "fallback restores stock dev_addr" "de:ec:09:bd:91:96" \
+  "$(cat "$TMP/gadgetroot/ac50/functions/ncm.network/dev_addr")"
+case "$(cat "$TMP/gadgetmod/logs/supervisor.log")" in
+  *"verify failed"*"stock scheme fallback done"*) r=yes ;; *) r=no ;;
+esac
+check "fallback logged" yes "$r"
+# Refuse while stock app runs (Reference-mod method).
+cat > "$TMP/stubbin/ps" <<'EOF'
+#!/bin/sh
+echo "  500 root 1000 S /usr/bin/MPC Sample"
+EOF
+chmod +x "$TMP/stubbin/ps"
+printf 'f2:20:2b:01:7d:96\n' > "$TMP/gadgetroot/ac50/functions/ncm.network/dev_addr"
+PATH="$TMP/stubbin:$PATH" WINGMAN_GADGET_ROOT="$TMP/gadgetroot" \
+WINGMAN_GADGET_SCHEME="$TMP/schemedir/ac50.scheme" \
+WINGMAN_RUN_DIR="$TMP/gadgetrun" \
+  wm_gadget_mac_stabilize "$TMP/gadgetmod" 2>/dev/null
+if [ $? -ne 0 ]; then r=bad; else r=ok; fi
+check "refuses while stock app runs" bad "$r"
+printf '#!/bin/sh\necho "stub-ps output"\n' > "$TMP/stubbin/ps"
+chmod +x "$TMP/stubbin/ps"
+# Missing scheme fails closed, stock untouched.
+PATH="$TMP/stubbin:$PATH" WINGMAN_GADGET_ROOT="$TMP/gadgetroot" \
+WINGMAN_GADGET_SCHEME="$TMP/schemedir/missing.scheme" \
+WINGMAN_RUN_DIR="$TMP/gadgetrun" \
+  wm_gadget_mac_stabilize "$TMP/gadgetmod" 2>/dev/null
+if [ $? -ne 0 ]; then r=bad; else r=ok; fi
+check "missing scheme fails closed" bad "$r"
+case "$(cat "$TMP/gadgetmod/logs/supervisor.log")" in
+  *"scheme not found"*"stock scheme fallback"*) r=yes ;; *) r=no ;;
+esac
+check "missing scheme fallback logged" yes "$r"
+# Off switch.
+printf 'usb.fixed_mac=false\n' > "$TMP/gadgetmod/settings.conf"
+PATH="$TMP/stubbin:$PATH" WINGMAN_GADGET_ROOT="$TMP/gadgetroot" \
+WINGMAN_RUN_DIR="$TMP/gadgetrun" wm_gadget_mac_stabilize "$TMP/gadgetmod"
+check "usb.fixed_mac=false off switch" 0 "$?"
+
+
+# Shipped independently authored decoy activates protection.
+if [ -f "$ROOT/mod/assets/wingman-decoy.xpj" ]; then r=yes; else r=no; fi
+check "shipped decoy asset exists" yes "$r"
+python3 - "$ROOT/mod/assets/wingman-decoy.xpj" <<'PYEOF'
+import gzip, json, sys
+d = json.loads(gzip.decompress(open(sys.argv[1], 'rb').read()))
+assert d["authoredBy"] == "WingmanQOL", d
+assert d["firmware"] == "1.4.0.8", d
+assert d["tracks"] == [] and d["sequences"] == [] and d["samples"] == [], d
+PYEOF
+check "shipped decoy is authored empty gzip JSON" 0 "$?"
+mkdir -p "$TMP/decoymod/logs" "$TMP/data2/TempProjects/Temp-Project_[ProjectData]"
+cp "$ROOT/mod/assets/wingman-decoy.xpj" "$TMP/decoymod/wingman-decoy.xpj"
+printf 'real-temp-2' > "$TMP/data2/TempProjects/Temp-Project.xpj"
+WINGMAN_STOCK_TEMP_DIR="$TMP/data2/TempProjects" \
+WINGMAN_OUR_TEMP_DIR="$TMP/data2/WingmanQOLTemps" \
+  wm_protect_temp_project "$TMP/decoymod"
+check "protection activates with shipped decoy" 0 "$?"
+check "real temp preserved aside" "real-temp-2" \
+  "$(cat "$TMP/data2/WingmanQOLTemps/Temp-Project.xpj")"
+cmp -s "$ROOT/mod/assets/wingman-decoy.xpj" \
+  "$TMP/data2/TempProjects/Temp-Project.xpj" && r=yes || r=no
+check "shipped decoy installed in stock temp place" yes "$r"
+
 if [ "$failures" -gt 0 ]; then
   echo "$failures supervisor test failures"
   exit 1

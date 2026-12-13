@@ -145,3 +145,51 @@ Deviations flagged for Kramer confirmation:
    template captured from his unit before activation.
 6. Companion service started by supervisor before stock
    launch; Reference-mod has no companion service. Kramer: ok.
+
+## Gadget MAC stability 0.9.2 (13 Dec 2026)
+
+Kramer confirmed: unit MAC should not change across boots.
+Evidence: host_addr fixed across captures, dev_addr random
+per boot; USB network wedge after reboot, replug clears.
+
+Method, reference-style: supervisor stops stock, refuses gadget
+work while stock app runs, bind-mounts a modified gadget
+scheme (only dev_addr patched to fixed locally administered
+02:57:51:4d:50:43, settings usb.fixed_mac / usb.dev_addr),
+restarts gadget once early before companion and stock launch,
+verifies configfs dev_addr, logs identities before/after
+(dev_addr, host_addr, ifname). Once per boot marker in /run.
+Failure at any step: unmount, restart gadget on stock
+scheme, log fallback, stock launch continues. Already-fixed
+dev_addr: no scheme change, no restart. Off switch
+usb.fixed_mac=false. Gated on pinned firmware 1.4.0.8.
+
+Deviations flagged for Kramer confirmation:
+1. One firmware only. Kramer: ok.
+5. Temp decoy inactive, as 0.9.1. Still needs confirmation /
+   stock-created empty template.
+6. Companion service. Kramer: ok.
+7. Fixed dev_addr purpose: Reference-mod scheme bind-mount method
+   followed, but Reference-mod does not document pinning dev_addr
+   (its scheme change is channel mask / sample rate).
+   Kramer confirmed MAC stability itself 13 Dec 2026.
+8. Scheme discovery: stock scheme path is not yet captured
+   in VM evidence, so supervisor auto-discovers in az0x /
+   usb-gadget scheme directories or uses GADGET_SCHEME from
+   supervisor.conf; capture.txt now lists scheme candidate
+   directories. If no scheme is found, MAC stability stays
+   inactive, stock scheme untouched, log says so plainly.
+   Hardware boot must confirm scheme found + identities
+   verified before wedge is called solved; acceptance is
+   ten reboots, no replug, ping/companion/audio/MIDI clean.
+
+Deviation 5 update (0.9.2): independently authored empty
+decoy created from scratch (tools/make-decoy.py, deterministic
+gzip JSON, no tracks/sequences/samples, no third-party copy,
+no stock template), shipped as wingman-decoy.xpj, pinned in
+package, temp protection now activates (move real temp to
+/data/WingmanQOLTemps, install decoy, sync, log). Remaining
+deviation: stock-side validity of authored decoy is not
+hardware-proven, and helper does not yet reopen protected
+temp project. Real temp data is preserved aside regardless;
+hardware boot must confirm stock accepts decoy temp place.
