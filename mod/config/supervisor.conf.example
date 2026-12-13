@@ -21,7 +21,5 @@ MDNS_NAME=wingman.local
 # stock is stopped during card boot, so default 0 = capture fast,
 # never hold the screen. Raise only for a fresh identity capture.
 CAPTURE_WAIT_SECONDS=0
-# Fallback launcher if systemctl start fails.
-STOCK_LAUNCHER="/usr/bin/launch-ac50"
-# Seconds to wait verifying stock process after relaunch.
+# Seconds to wait for stock process to exit after stop.
 STOCK_WAIT_SECONDS=30

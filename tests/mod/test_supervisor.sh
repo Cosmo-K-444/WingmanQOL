@@ -226,44 +226,51 @@ check "wait loop records not-seen at cap" yes "$r"
 if [ "$elapsed" -lt 10 ]; then r=yes; else r=no; fi
 check "wait loop does not block indefinitely" yes "$r"
 
-# Stock relaunch: stub systemctl records start; ps stub shows stock.
+# Plain stock own launch: bare binary, setarch -R, no preload.
 mkdir -p "$TMP/relmod/logs" "$TMP/stubbin"
+cat > "$TMP/stubbin/setarch" <<EOF
+#!/bin/sh
+echo "setarch \$@" >> "$TMP/setarch.log"
+[ "\$1" = "-R" ] && shift
+[ "\$1" = "--" ] && shift
+exec "\$@"
+EOF
+cat > "$TMP/fake-plain-stock" <<EOF
+#!/bin/sh
+echo "plain preload=[\${LD_PRELOAD:-}] synth=[\${WINGMAN_HELPER_SYNTH_B2:-}]" >> "$TMP/plain-launch.log"
+exit 3
+EOF
+chmod +x "$TMP/stubbin/setarch" "$TMP/fake-plain-stock"
+: > "$TMP/setarch.log"; : > "$TMP/plain-launch.log"
+LD_PRELOAD=/should/not/leak WINGMAN_SETARCH="$TMP/stubbin/setarch" \
+  wm_launch_stock_plain "$TMP/relmod" "$TMP/fake-plain-stock"
+check "plain own launch returns stock rc" 3 "$?"
+check "plain launch uses setarch -R bare binary" \
+  "setarch -R -- $TMP/fake-plain-stock" "$(cat "$TMP/setarch.log")"
+check "plain launch has no preload/helper env" \
+  "plain preload=[] synth=[]" "$(cat "$TMP/plain-launch.log")"
+# Full supervisor non-dry: unknown firmware own-launches plain stock.
 cat > "$TMP/stubbin/systemctl" <<EOF
 #!/bin/sh
-echo "\$@" >> "$TMP/systemctl.log"
+echo "\$@" >> "$TMP/systemctl2.log"
 exit 0
 EOF
-printf '#!/bin/sh\necho "  500 root 1000 S /usr/bin/MPC Sample"\n' > "$TMP/stubbin/ps"
+printf '#!/bin/sh\necho "stub-ps output"\n' > "$TMP/stubbin/ps"
 chmod +x "$TMP/stubbin/systemctl" "$TMP/stubbin/ps"
-if PATH="$TMP/stubbin:$PATH" wm_relaunch_stock "$TMP/relmod" ac50.service /nope/launch-ac50 3; then r=ok; else r=bad; fi
-check "relaunch via systemctl succeeds" ok "$r"
-check "systemctl start ac50.service called" "start ac50.service" "$(cat "$TMP/systemctl.log")"
-case "$(cat "$TMP/relmod/logs/supervisor.log")" in
-  *"stock process seen"*) r=yes ;; *) r=no ;;
-esac
-check "relaunch logs stock process proof" yes "$r"
-# Fallback launcher when systemctl fails.
-printf '#!/bin/sh\nexit 1\n' > "$TMP/stubbin/systemctl"
-printf '#!/bin/sh\necho launched >> "%s/launcher.log"\n' "$TMP" > "$TMP/launch-ac50"
-chmod +x "$TMP/stubbin/systemctl" "$TMP/launch-ac50"
-if PATH="$TMP/stubbin:$PATH" wm_relaunch_stock "$TMP/relmod" ac50.service "$TMP/launch-ac50" 3; then r=ok; else r=bad; fi
-check "relaunch fallback launcher succeeds" ok "$r"
-check "fallback launcher ran" "launched" "$(cat "$TMP/launcher.log")"
-# Full supervisor non-dry: unknown firmware still relaunches stock.
-printf '#!/bin/sh\necho "$@" >> "%s/systemctl2.log"\nexit 0\n' "$TMP" > "$TMP/stubbin/systemctl"
-chmod +x "$TMP/stubbin/systemctl"
 mkdir -p "$TMP/card2/WingmanQOL/scripts" "$TMP/card2/WingmanQOL/logs"
 cp "$ROOT/mod/scripts/supervisor.sh" "$ROOT/mod/scripts/supervisor-lib.sh" "$TMP/card2/WingmanQOL/scripts/"
-printf 'STOCK_APP="%s/nope/MPC Sample"\nSTOCK_WAIT_SECONDS=3\nCAPTURE_WAIT_SECONDS=0\n' "$TMP" > "$TMP/card2/WingmanQOL/supervisor.conf"
+printf 'STOCK_APP="%s/fake-plain-stock"\nSTOCK_WAIT_SECONDS=3\nCAPTURE_WAIT_SECONDS=0\n' "$TMP" > "$TMP/card2/WingmanQOL/supervisor.conf"
 printf 'overlay.badge=false\n' > "$TMP/card2/WingmanQOL/settings.conf"
+: > "$TMP/plain-launch.log"
 PATH="$TMP/stubbin:$PATH" WINGMAN_CARD_ROOT="$TMP/card2" WINGMAN_CAPTURE_ROOT="$FAKE" \
+  WINGMAN_SETARCH="$TMP/stubbin/setarch" WINGMAN_PLAIN_RUN_LIMIT=1 \
   sh "$TMP/card2/WingmanQOL/scripts/supervisor.sh"
-check "unknown firmware still relaunches stock" "start ac50.service" "$(tail -1 "$TMP/systemctl2.log")"
+check "unknown firmware own-launches plain stock once" 1 \
+  "$(wc -l < "$TMP/plain-launch.log" | tr -d ' ')"
 case "$(cat "$TMP/card2/WingmanQOL/logs/supervisor.log")" in
-  *"overlay badge false"*"stock process seen"*) r=yes ;; *) r=no ;;
+  *"overlay badge false"*"plain stock own launch"*) r=yes ;; *) r=no ;;
 esac
-check "badge log + stock proof in supervisor log" yes "$r"
-
+check "badge log + plain own launch in supervisor log" yes "$r"
 
 # Helper capture preload decision: default on, off switches, fallback.
 mkdir -p "$TMP/helpmod/logs"
@@ -325,87 +332,88 @@ if wm_resolve_surface_path "$TMP/cardsroot" >/dev/null 2>&1; then r=ok; else r=b
 check "no Control Surface listed fails closed" bad "$r"
 if wm_resolve_surface_path "$TMP/no-cards-root" >/dev/null 2>&1; then r=ok; else r=bad; fi
 check "missing cards file fails closed" bad "$r"
-# Relaunch with helper: env set (synthetic forced off), start, env unset.
-cat > "$TMP/stubbin/systemctl" <<EOF
+# Direct helper launch: bare binary, setarch -R, measured B2 env.
+mkdir -p "$TMP/helpmod/logs"
+printf 'helper-bytes' > "$TMP/helpmod/libwingman-helper.so"
+cat > "$TMP/fake-helper-stock" <<EOF
 #!/bin/sh
-echo "\$@" >> "$TMP/helper-systemctl.log"
+echo "helper preload=\$LD_PRELOAD synth=\$WINGMAN_HELPER_SYNTH_B2 note=\$WINGMAN_HELPER_B2_NOTE surface=\$WINGMAN_HELPER_SURFACE_PATH" >> "$TMP/helper-launch.log"
 exit 0
 EOF
-printf '#!/bin/sh\necho "  500 root 1000 S /usr/bin/MPC Sample"\n' > "$TMP/stubbin/ps"
-chmod +x "$TMP/stubbin/systemctl" "$TMP/stubbin/ps"
-: > "$TMP/helper-systemctl.log"
-if PATH="$TMP/stubbin:$PATH" wm_relaunch_stock_with_helper "$TMP/helpmod" \
-    ac50.service /nope/launch-ac50 3 "$TMP/preload.so" \
-    "$TMP/helpmod/logs/surface-capture.log" 1.4.0.8 abc123; then r=ok; else r=bad; fi
-check "relaunch with helper capture succeeds" ok "$r"
-hlog=$(cat "$TMP/helper-systemctl.log")
-case "$hlog" in *"set-environment LD_PRELOAD=$TMP/preload.so"*) r=yes ;; *) r=no ;; esac
-check "manager env sets LD_PRELOAD" yes "$r"
-case "$hlog" in *"WINGMAN_HELPER_CAPTURE=1"*) r=yes ;; *) r=no ;; esac
-check "manager env turns capture on" yes "$r"
-case "$hlog" in *"WINGMAN_HELPER_ENABLE=0"*"WINGMAN_HELPER_SYNTH_B2=0"*) r=yes ;; *) r=no ;; esac
-check "manager env forces synthetic off" yes "$r"
-case "$hlog" in *"WINGMAN_HELPER_SURFACE_PATH="*) r=yes ;; *) r=no ;; esac
-check "manager env carries name-resolved surface path" yes "$r"
-case "$hlog" in *"WINGMAN_HELPER_SURFACE_PATH=/dev/snd/midiC0D0"*) r=yes ;; *) r=no ;; esac
-# On a host whose own cards file lists no Control Surface the
-# supervisor must pass auto, never a guessed card 0.
+chmod +x "$TMP/fake-helper-stock"
+printf 'helper.enabled=false\nhelper.synthetic_b2=false\n' > "$TMP/helpmod/settings.conf"
+: > "$TMP/helper-launch.log"; : > "$TMP/setarch.log"
+WINGMAN_SETARCH="$TMP/stubbin/setarch" wm_launch_stock_direct "$TMP/helpmod" \
+  "$TMP/fake-helper-stock" "$TMP/preload.so" \
+  "$TMP/helpmod/logs/surface-capture.log" 1.4.0.8 abc123
+check "direct launch uses setarch -R bare binary" \
+  "setarch -R -- $TMP/fake-helper-stock" "$(cat "$TMP/setarch.log")"
+case "$(cat "$TMP/helper-launch.log")" in
+  *"preload=$TMP/preload.so synth=0 note=13 surface="*) r=yes ;; *) r=no ;;
+esac
+check "direct launch env preload, synthetic off by default" yes "$r"
+case "$(cat "$TMP/helper-launch.log")" in
+  *"surface=/dev/snd/midiC0D0"*) r=yes ;; *) r=no ;;
+esac
 if [ -f /proc/asound/cards ] && grep -q 'Control Surface' /proc/asound/cards; then r=skip; fi
 check "supervisor never guesses midiC0D0" no "$r"
-case "$hlog" in *"start ac50.service"*"unset-environment LD_PRELOAD"*) r=yes ;; *) r=no ;; esac
-check "stock started then manager env unset" yes "$r"
 # Synthetic B2 armed only by explicit settings with measured note.
 printf 'helper.enabled=true\nhelper.synthetic_b2=true\nhelper.b2_note=13\n' > "$TMP/helpmod/settings.conf"
-: > "$TMP/helper-systemctl.log"
-PATH="$TMP/stubbin:$PATH" wm_relaunch_stock_with_helper "$TMP/helpmod" \
-    ac50.service /nope/launch-ac50 3 "$TMP/preload.so" \
-    "$TMP/helpmod/logs/surface-capture.log" 1.4.0.8 abc123 >/dev/null 2>&1
-hlog=$(cat "$TMP/helper-systemctl.log")
-case "$hlog" in *"WINGMAN_HELPER_ENABLE=1"*"WINGMAN_HELPER_SYNTH_B2=1"*"WINGMAN_HELPER_B2_NOTE=13"*"WINGMAN_HELPER_B2_CHANNEL=0"*"WINGMAN_HELPER_TRIGGER_PATH=/tmp/wingman-helper-trigger"*) r=yes ;; *) r=no ;; esac
-check "armed settings pass synthetic B2 env note 13 ch1 trigger" yes "$r"
-# Arming regression 13 Dec 2026: preserved settings with earlier
-# false/empty helper lines, corrected true/true/13 appended below,
-# CRLF line endings from PC-side edit, spaces around '='. Parser
-# must take last occurrence and strip CR, or B2 never arms while
-# the file visibly shows true/true/13.
+: > "$TMP/helper-launch.log"
+WINGMAN_SETARCH="$TMP/stubbin/setarch" wm_launch_stock_direct "$TMP/helpmod" \
+  "$TMP/fake-helper-stock" "$TMP/preload.so" \
+  "$TMP/helpmod/logs/surface-capture.log" 1.4.0.8 abc123 >/dev/null 2>&1
+case "$(cat "$TMP/helper-launch.log")" in *"synth=1 note=13"*) r=yes ;; *) r=no ;; esac
+check "armed settings pass synthetic B2 env note 13" yes "$r"
+# Arming regression 13 Dec 2026: duplicate lines, CRLF, spaces.
 printf 'helper.enabled=false\r\nhelper.synthetic_b2=false\r\nhelper.b2_note=\r\nhelper.enabled = true \r\nhelper.synthetic_b2=true\r\nhelper.b2_note=13\r\n' > "$TMP/helpmod/settings.conf"
-: > "$TMP/helper-systemctl.log"
-PATH="$TMP/stubbin:$PATH" wm_relaunch_stock_with_helper "$TMP/helpmod" \
-    ac50.service /nope/launch-ac50 3 "$TMP/preload.so" \
-    "$TMP/helpmod/logs/surface-capture.log" 1.4.0.8 abc123 >/dev/null 2>&1
-hlog=$(cat "$TMP/helper-systemctl.log")
-case "$hlog" in *"WINGMAN_HELPER_ENABLE=1"*"WINGMAN_HELPER_SYNTH_B2=1"*) r=yes ;; *) r=no ;; esac
+: > "$TMP/helper-launch.log"
+WINGMAN_SETARCH="$TMP/stubbin/setarch" wm_launch_stock_direct "$TMP/helpmod" \
+  "$TMP/fake-helper-stock" "$TMP/preload.so" \
+  "$TMP/helpmod/logs/surface-capture.log" 1.4.0.8 abc123 >/dev/null 2>&1
+case "$(cat "$TMP/helper-launch.log")" in *"synth=1"*) r=yes ;; *) r=no ;; esac
 check "duplicate CRLF armed settings pass synthetic B2 env" yes "$r"
 printf 'helper.enabled=true\nhelper.synthetic_b2=true\nhelper.b2_note=42\n' > "$TMP/helpmod/settings.conf"
-: > "$TMP/helper-systemctl.log"
-PATH="$TMP/stubbin:$PATH" wm_relaunch_stock_with_helper "$TMP/helpmod" \
-    ac50.service /nope/launch-ac50 3 "$TMP/preload.so" \
-    "$TMP/helpmod/logs/surface-capture.log" 1.4.0.8 abc123 >/dev/null 2>&1
-hlog=$(cat "$TMP/helper-systemctl.log")
-case "$hlog" in *"WINGMAN_HELPER_SYNTH_B2=0"*) r=yes ;; *) r=no ;; esac
+: > "$TMP/helper-launch.log"
+WINGMAN_SETARCH="$TMP/stubbin/setarch" wm_launch_stock_direct "$TMP/helpmod" \
+  "$TMP/fake-helper-stock" "$TMP/preload.so" \
+  "$TMP/helpmod/logs/surface-capture.log" 1.4.0.8 abc123 >/dev/null 2>&1
+case "$(cat "$TMP/helper-launch.log")" in *"synth=0"*) r=yes ;; *) r=no ;; esac
 check "wrong b2_note in settings forces synthetic off" yes "$r"
-# set-environment failure: no start attempted, caller falls back plain.
-cat > "$TMP/stubbin/systemctl" <<EOF
+# Splash via stock splash control, bounded.
+printf 'png-bytes' > "$TMP/helpmod/wingman-splash.png"
+cat > "$TMP/stubbin/az0x-splashctl" <<EOF
 #!/bin/sh
-echo "\$@" >> "$TMP/helper-systemctl2.log"
-case "\$1" in set-environment) exit 1 ;; *) exit 0 ;; esac
+echo "\$@" >> "$TMP/splashctl.log"
+exit 0
 EOF
-chmod +x "$TMP/stubbin/systemctl"
-: > "$TMP/helper-systemctl2.log"
-if PATH="$TMP/stubbin:$PATH" wm_relaunch_stock_with_helper "$TMP/helpmod" \
-    ac50.service /nope/launch-ac50 3 "$TMP/preload.so" \
-    "$TMP/helpmod/logs/surface-capture.log" 1.4.0.8 abc123; then r=ok; else r=bad; fi
-check "set-environment failure returns fallback" bad "$r"
-case "$(cat "$TMP/helper-systemctl2.log")" in *"start ac50.service"*) r=yes ;; *) r=no ;; esac
-check "no stock start after set-environment failure" no "$r"
-# Stock never appears with helper: rc 3 so caller stops + plain fallback.
-printf '#!/bin/sh\nexit 0\n' > "$TMP/stubbin/systemctl"
-printf '#!/bin/sh\necho "stub-ps output"\n' > "$TMP/stubbin/ps"
-chmod +x "$TMP/stubbin/systemctl" "$TMP/stubbin/ps"
-PATH="$TMP/stubbin:$PATH" wm_relaunch_stock_with_helper "$TMP/helpmod" \
-  ac50.service /nope/launch-ac50 1 "$TMP/preload.so" \
-  "$TMP/helpmod/logs/surface-capture.log" 1.4.0.8 abc123
-check "stock not seen with helper returns 3" 3 "$?"
+chmod +x "$TMP/stubbin/az0x-splashctl"
+: > "$TMP/splashctl.log"
+WINGMAN_SPLASH_FORCE=1 WINGMAN_SPLASH_TIMEOUT_SECONDS=1 WINGMAN_SPLASH_CTL="$TMP/stubbin/az0x-splashctl" \
+  wm_show_splash "$TMP/helpmod"
+check "splash shown via az0x-splashctl" \
+  "show-image --drop --wait $TMP/helpmod/wingman-splash.png" \
+  "$(cat "$TMP/splashctl.log")"
+# Temp decoy protection: move stock temp, install decoy, fail-closed.
+mkdir -p "$TMP/tempmod/logs" "$TMP/data/TempProjects/Temp-Project_[ProjectData]"
+printf 'real-temp' > "$TMP/data/TempProjects/Temp-Project.xpj"
+printf 'sample' > "$TMP/data/TempProjects/Temp-Project_[ProjectData]/a.wav"
+if WINGMAN_STOCK_TEMP_DIR="$TMP/data/TempProjects" \
+   WINGMAN_OUR_TEMP_DIR="$TMP/data/WingmanQOLTemps" \
+   wm_protect_temp_project "$TMP/tempmod"; then r=ok; else r=bad; fi
+check "missing decoy fails closed" bad "$r"
+check "missing decoy leaves stock temp untouched" "real-temp" \
+  "$(cat "$TMP/data/TempProjects/Temp-Project.xpj")"
+printf 'decoy-project' > "$TMP/tempmod/wingman-decoy.xpj"
+WINGMAN_STOCK_TEMP_DIR="$TMP/data/TempProjects" \
+WINGMAN_OUR_TEMP_DIR="$TMP/data/WingmanQOLTemps" \
+  wm_protect_temp_project "$TMP/tempmod"
+check "stock temp moved to WingmanQOLTemps" "real-temp" \
+  "$(cat "$TMP/data/WingmanQOLTemps/Temp-Project.xpj")"
+check "decoy installed in stock temp place" "decoy-project" \
+  "$(cat "$TMP/data/TempProjects/Temp-Project.xpj")"
+if [ -d "$TMP/data/TempProjects/Temp-Project_[ProjectData]" ]; then r=yes; else r=no; fi
+check "decoy project data folder created" yes "$r"
 
 # Reference-mod alignment: stage /run, firmware select, direct loop fallback.
 mkdir -p "$TMP/alignmod/scripts" "$TMP/alignmod/logs"
@@ -431,14 +439,14 @@ chmod +x "$TMP/stubbin/systemctl" "$TMP/stubbin/ps" "$TMP/fake-stock"
 : > "$TMP/align-systemctl.log"; : > "$TMP/align-launch.log"
 # ps stub shows no stock for stop-wait, then fallback relaunch wait
 # would spin: use wait 1 and accept fallback rc, loop must end.
-PATH="$TMP/stubbin:$PATH" WINGMAN_SHORT_RUN_SECONDS=120 \
-  wm_supervise_stock_loop "$TMP/alignmod" ac50.service "$TMP/fake-stock" /nope/app 1 "$TMP/preload.so" "$TMP/alignmod/logs/surface-capture.log" 1.4.0.8 abc123 >/dev/null 2>&1
-check "direct launch ran twice before fallback" 2 "$(wc -l < "$TMP/align-launch.log" | tr -d ' ')"
+PATH="$TMP/stubbin:$PATH" WINGMAN_SHORT_RUN_SECONDS=120 WINGMAN_SETARCH="$TMP/stubbin/setarch" WINGMAN_PLAIN_RUN_LIMIT=1 \
+  wm_supervise_stock_loop "$TMP/alignmod" ac50.service "$TMP/fake-stock" 1 "$TMP/preload.so" "$TMP/alignmod/logs/surface-capture.log" 1.4.0.8 abc123 >/dev/null 2>&1
+check "direct launch twice then plain own-launch fallback" 3 "$(wc -l < "$TMP/align-launch.log" | tr -d ' ')"
 case "$(cat "$TMP/align-launch.log")" in *"preload=$TMP/preload.so synth=1 note=13"*) r=yes ;; *) r=no ;; esac
 check "direct launch env preload synth note13" yes "$r"
-case "$(cat "$TMP/align-systemctl.log")" in *"stop ac50.service"*"start ac50.service"*) r=yes ;; *) r=no ;; esac
-check "stop stock then plain fallback start" yes "$r"
-check "crash log two exits" 2 "$(grep -c 'exit rc=7' "$TMP/alignmod/logs/last-exit.log")"
+case "$(cat "$TMP/align-systemctl.log")" in *"stop ac50.service"*) case "$(cat "$TMP/align-systemctl.log")" in *"start ac50.service"*) r=no ;; *) r=yes ;; esac ;; *) r=no ;; esac
+check "stop stock service, no systemctl fallback start" yes "$r"
+check "crash log two exits" 2 "$(grep -c ' exit rc=7 ' "$TMP/alignmod/logs/last-exit.log")"
 case "$(cat "$TMP/alignmod/logs/supervisor.log")" in *"two short runs fallback"*) r=yes ;; *) r=no ;; esac
 check "fallback logged" yes "$r"
 

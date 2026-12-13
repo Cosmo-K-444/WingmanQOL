@@ -17,7 +17,6 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 # Defaults captured on unit 12 Dec 2026; supervisor.conf overrides.
 STOCK_APP="/usr/bin/MPC Sample"
 STOCK_SERVICE="ac50.service"
-STOCK_LAUNCHER="/usr/bin/launch-ac50"
 STOCK_WAIT_SECONDS=30
 CAPTURE_WAIT_SECONDS=0
 if [ -f "$MOD_DIR/supervisor.conf" ]; then
@@ -82,16 +81,16 @@ if [ "$(wm_helper_should_preload "$MOD_DIR" "$FIRMWARE" "$PINS_OK")" = "yes" ]; 
     wm_rotate_capture_log "$MOD_DIR"
     wm_log "$MOD_DIR" "helper selected by firmware $FIRMWARE lib=$HELPER_LIB preload=$PRELOAD_PATH"
     if [ "${WINGMAN_DRY_RUN:-0}" = "1" ]; then
-      echo "dry-run: would stop $STOCK_SERVICE, direct launch stock with LD_PRELOAD=$PRELOAD_PATH, restart on exit, two short runs fallback plain stock"
+      echo "dry-run: would stop $STOCK_SERVICE, splash, temp decoy protection, direct bare stock binary setarch -R with LD_PRELOAD=$PRELOAD_PATH, restart on exit, two short runs fallback plain stock"
       wm_log "$MOD_DIR" "dry-run: Reference-mod direct-launch plan"
       exit 0
     fi
-    wm_supervise_stock_loop "$MOD_DIR" "$STOCK_SERVICE" "$STOCK_LAUNCHER" "$STOCK_APP" "$STOCK_WAIT_SECONDS" "$PRELOAD_PATH" "$MOD_DIR/logs/surface-capture.log" "$FIRMWARE" "$STOCK_HASH"
+    wm_supervise_stock_loop "$MOD_DIR" "$STOCK_SERVICE" "$STOCK_APP" "$STOCK_WAIT_SECONDS" "$PRELOAD_PATH" "$MOD_DIR/logs/surface-capture.log" "$FIRMWARE" "$STOCK_HASH"
     exit $?
   fi
   wm_log "$MOD_DIR" "helper select/prepare failed; falling back to plain stock"
 else
   wm_log "$MOD_DIR" "helper preload off (switch, firmware or pins); plain stock"
 fi
-wm_relaunch_stock "$MOD_DIR" "$STOCK_SERVICE" "$STOCK_LAUNCHER" "$STOCK_WAIT_SECONDS"
+wm_supervise_plain_stock "$MOD_DIR" "$STOCK_APP"
 exit 0

@@ -32,6 +32,10 @@ cp "$BUILD/wingman-service" "$OUT/WingmanQOL/wingman-service"
 # settings (helper.capture=false) or WingmanQOL/helper.off.
 cp "$BUILD/libwingman-helper.so" "$OUT/WingmanQOL/libwingman-helper.so"
 cp "$BUILD/libwingman-helper.so" "$OUT/WingmanQOL/libwingman-helper-1408.so"
+cp "$ROOT/mod/assets/wingman-splash.png" "$OUT/WingmanQOL/wingman-splash.png"
+# Temp decoy asset ships only when an independently created valid
+# empty stock project exists; never package a third-party decoy.
+if [ -f "$ROOT/mod/assets/wingman-decoy.xpj" ]; then cp "$ROOT/mod/assets/wingman-decoy.xpj" "$OUT/WingmanQOL/wingman-decoy.xpj"; fi
 if [ -d "$ROOT/companion/dist" ]; then cp -R "$ROOT/companion/dist/." "$OUT/WingmanQOL/companion/"; fi
 cp "$ROOT/mod/config/settings.conf.example" "$OUT/WingmanQOL/settings.conf"
 cp "$ROOT/mod/config/supervisor.conf.example" "$OUT/WingmanQOL/supervisor.conf"
@@ -69,9 +73,10 @@ print(f"mcp-pc installer zip written to {out}")
 PYEOF
 
 # Hash pins for mod files, checked by the supervisor before launch.
-( cd "$OUT/WingmanQOL" && sha256sum libwingmanqol.so libwingman-helper.so libwingman-helper-1408.so wingman-service \
+( cd "$OUT/WingmanQOL" && sha256sum libwingmanqol.so libwingman-helper.so libwingman-helper-1408.so wingman-service wingman-splash.png \
     scripts/supervisor.sh scripts/supervisor-lib.sh scripts/usb-gadget.sh \
     > mod-pins.conf )
 
+if [ -f "$OUT/WingmanQOL/wingman-decoy.xpj" ]; then ( cd "$OUT/WingmanQOL" && sha256sum wingman-decoy.xpj >> mod-pins.conf ); fi
 echo "card layout written to $OUT"
 echo "next: copy to card, Yes boot: supervisor /run, direct stock launch with helper (docs/INSTALL.md)."

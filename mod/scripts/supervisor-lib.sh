@@ -404,182 +404,193 @@ wm_stop_stock_wait() {
   return 0
 }
 
-# wm_launch_stock_direct <mod-dir> <launcher> <stock-app> <preload>
-#   <capture-log> <firmware> <hash>
-# Reference-mod method: direct launch stock with LD_PRELOAD in its own
-# environment, foreground, exit code returned to supervisor loop.
-# Deviation flagged: launch through stock launcher when present
-# (preserves stock setup), no setarch -R (not needed for B2).
-wm_launch_stock_direct() {
-  _dir=$1; _launcher=$2; _app=$3; _preload=$4; _caplog=$5; _fw=$6; _hash=$7
-  _surface=$(wm_resolve_surface_path || echo auto)
-  wm_log "$_dir" "helper capture surface resolved by name: $_surface"
-  _synth=0; _enable=0
-  _arm_enabled=$(wm_setting_value "$_dir/settings.conf" 'helper\.enabled')
-  _arm_synth=$(wm_setting_value "$_dir/settings.conf" 'helper\.synthetic_b2')
-  _arm_note=$(wm_setting_value "$_dir/settings.conf" 'helper\.b2_note')
-  if [ "$_arm_enabled" = "true" ] && [ "$_arm_synth" = "true" ] && [ "$_arm_note" = "13" ]; then
-    _synth=1; _enable=1
-    wm_log "$_dir" "helper synthetic B2 armed by settings (note 13 channel 1, single press, trigger file)"
-  else
-    wm_log "$_dir" "helper synthetic B2 off (settings do not explicitly arm measured note 13) settings=$_dir/settings.conf parsed enabled=[$_arm_enabled] synthetic_b2=[$_arm_synth] b2_note=[$_arm_note]"
+# wm_show_splash <mod-dir>
+# Reference-mod method on firmware 1.4: PNG through the stock splash
+# control socket, bounded wait so boot never hangs on splash.
+wm_show_splash() {
+  _dir=$1
+  _png=${WINGMAN_SPLASH_PNG:-$_dir/wingman-splash.png}
+  _socket=${WINGMAN_SPLASH_SOCKET:-/run/az0x-splash-control}
+  _ctl=${WINGMAN_SPLASH_CTL:-/usr/bin/az0x-splashctl}
+  if [ -f "$_png" ] && [ -x "$_ctl" ] && \
+     { [ -S "$_socket" ] || [ "${WINGMAN_SPLASH_FORCE:-0}" = "1" ]; }; then
+    "$_ctl" show-image --drop --wait "$_png" </dev/null >/dev/null 2>&1 &
+    _sp=$!
+    ( sleep "${WINGMAN_SPLASH_TIMEOUT_SECONDS:-5}"; kill "$_sp" 2>/dev/null ) &
+    _sg=$!
+    wait "$_sp" 2>/dev/null; _rc=$?
+    kill "$_sg" 2>/dev/null; wait "$_sg" 2>/dev/null
+    wm_log "$_dir" "splash shown via stock splash control rc=$_rc png=$_png"
+    return 0
   fi
-  rm -f /tmp/wingman-helper-trigger 2>/dev/null || true
-  _cmd=$_app; [ -x "$_launcher" ] && _cmd=$_launcher
-  wm_log "$_dir" "direct launch stock cmd=$_cmd preload=$_preload synthetic_b2=$_synth"
-  ( ulimit -s 1024 2>/dev/null || true
-    LD_PRELOAD="$_preload" MALLOC_ARENA_MAX=1     WINGMAN_HELPER_CAPTURE=1 WINGMAN_HELPER_CAPTURE_LOG="$_caplog"     WINGMAN_HELPER_ENABLE="$_enable" WINGMAN_HELPER_SYNTH_B2="$_synth"     WINGMAN_HELPER_B2_NOTE=13 WINGMAN_HELPER_B2_CHANNEL=0     WINGMAN_HELPER_TRIGGER_PATH=/tmp/wingman-helper-trigger     WINGMAN_HELPER_SURFACE_PATH="$_surface"     WINGMAN_FIRMWARE="$_fw" WINGMAN_STOCK_BINARY_HASH="$_hash"     exec "$_cmd" )
+  wm_log "$_dir" "splash not shown (png/socket/ctl unavailable) png=$_png socket=$_socket ctl=$_ctl"
+  return 1
 }
 
-# wm_supervise_stock_loop <mod-dir> <service> <launcher> <stock-app>
+# wm_protect_temp_project <mod-dir>
+# Reference-mod method: move stock temp project to WingmanQOL's own
+# temp folder and put a small decoy project in the stock place,
+# so a plain stock boot cannot delete mod-only samples.
+# Fail-closed: without a decoy asset nothing is moved.
+# Deviation flagged: no independently created valid empty
+# 1.4.0.8 decoy .xpj is shipped yet, and the helper does not
+# yet reopen the protected temp project, so protection stays
+# inactive until both exist (see PINNING-EVIDENCE-PLAN.md).
+wm_protect_temp_project() {
+  _dir=$1
+  _stock_tp=${WINGMAN_STOCK_TEMP_DIR:-/data/TempProjects}
+  _our_tp=${WINGMAN_OUR_TEMP_DIR:-/data/WingmanQOLTemps}
+  _decoy=${WINGMAN_DECOY_XPJ:-$_dir/wingman-decoy.xpj}
+  WINGMAN_TEMP_PROJECT_DIR=""
+  if [ "${WINGMAN_STOCKTEMP:-0}" = "1" ]; then
+    wm_log "$_dir" "temp project protection skipped by WINGMAN_STOCKTEMP=1"
+    return 0
+  fi
+  if [ ! -f "$_decoy" ]; then
+    wm_log "$_dir" "temp project protection inactive: decoy asset missing $_decoy; stock temp left untouched"
+    return 1
+  fi
+  if [ ! -d "$_our_tp" ] && [ -f "$_stock_tp/Temp-Project.xpj" ]; then
+    if mv "$_stock_tp" "$_our_tp" 2>/dev/null; then
+      wm_log "$_dir" "temp project moved to $_our_tp"
+    else
+      wm_log "$_dir" "temp project move failed; stock temp left in place"
+      return 1
+    fi
+  fi
+  if [ -d "$_our_tp" ] && [ ! -f "$_stock_tp/Temp-Project.xpj" ]; then
+    if mkdir -p "$_stock_tp/Temp-Project_[ProjectData]" 2>/dev/null && \
+       cp "$_decoy" "$_stock_tp/.Temp-Project.xpj.new" 2>/dev/null && \
+       mv "$_stock_tp/.Temp-Project.xpj.new" "$_stock_tp/Temp-Project.xpj" 2>/dev/null; then
+      sync 2>/dev/null || true
+      wm_log "$_dir" "decoy temp project installed in $_stock_tp"
+    else
+      wm_log "$_dir" "decoy temp project install failed"
+      return 1
+    fi
+  fi
+  [ -d "$_our_tp" ] && WINGMAN_TEMP_PROJECT_DIR=$_our_tp
+  export WINGMAN_TEMP_PROJECT_DIR
+  return 0
+}
+
+# wm_stock_env_synth <mod-dir>
+# Sets _synth/_enable from explicit measured B2 arming settings.
+wm_stock_env_synth() {
+  _synth=0; _enable=0
+  _arm_enabled=$(wm_setting_value "$1/settings.conf" 'helper\.enabled')
+  _arm_synth=$(wm_setting_value "$1/settings.conf" 'helper\.synthetic_b2')
+  _arm_note=$(wm_setting_value "$1/settings.conf" 'helper\.b2_note')
+  if [ "$_arm_enabled" = "true" ] && [ "$_arm_synth" = "true" ] && \
+     [ "$_arm_note" = "13" ]; then
+    _synth=1; _enable=1
+    wm_log "$1" "helper synthetic B2 armed by settings (note 13 channel 1, single press, trigger file)"
+  else
+    wm_log "$1" "helper synthetic B2 off (settings do not explicitly arm measured note 13) settings=$1/settings.conf parsed enabled=[$_arm_enabled] synthetic_b2=[$_arm_synth] b2_note=[$_arm_note]"
+  fi
+}
+
+# wm_launch_stock_direct <mod-dir> <stock-app> <preload>
+#   <capture-log> <firmware> <hash>
+# Reference-mod method: bare stock binary direct, setarch -R, stack
+# limit 1 MB, MALLOC_ARENA_MAX=1, LD_PRELOAD in its environment,
+# foreground, exit code returned to supervisor loop.
+wm_launch_stock_direct() {
+  _dir=$1; _app=$2; _preload=$3; _caplog=$4; _fw=$5; _hash=$6
+  _surface=$(wm_resolve_surface_path || echo auto)
+  wm_log "$_dir" "helper capture surface resolved by name: $_surface"
+  wm_stock_env_synth "$_dir"
+  rm -f /tmp/wingman-helper-trigger 2>/dev/null || true
+  wm_log "$_dir" "direct launch bare stock binary cmd=$_app setarch=-R preload=$_preload synthetic_b2=$_synth"
+  ( ulimit -s 1024 2>/dev/null || true
+    LD_PRELOAD="$_preload" MALLOC_ARENA_MAX=1 \
+    WINGMAN_HELPER_CAPTURE=1 WINGMAN_HELPER_CAPTURE_LOG="$_caplog" \
+    WINGMAN_HELPER_ENABLE="$_enable" WINGMAN_HELPER_SYNTH_B2="$_synth" \
+    WINGMAN_HELPER_B2_NOTE=13 WINGMAN_HELPER_B2_CHANNEL=0 \
+    WINGMAN_HELPER_TRIGGER_PATH=/tmp/wingman-helper-trigger \
+    WINGMAN_HELPER_SURFACE_PATH="$_surface" \
+    WINGMAN_TEMP_PROJECT_DIR="${WINGMAN_TEMP_PROJECT_DIR:-}" \
+    WINGMAN_FIRMWARE="$_fw" WINGMAN_STOCK_BINARY_HASH="$_hash" \
+    exec "${WINGMAN_SETARCH:-setarch}" -R -- "$_app" )
+}
+
+# wm_launch_stock_plain <mod-dir> <stock-app>
+# Reference-mod fallback method as directed: supervisor's own launch
+# of the bare stock binary, setarch -R, no preload/helper env.
+wm_launch_stock_plain() {
+  _dir=$1; _app=$2
+  wm_log "$_dir" "plain stock own launch bare binary cmd=$_app setarch=-R preload=none"
+  ( ulimit -s 1024 2>/dev/null || true
+    unset LD_PRELOAD WINGMAN_HELPER_CAPTURE WINGMAN_HELPER_CAPTURE_LOG \
+      WINGMAN_HELPER_ENABLE WINGMAN_HELPER_SYNTH_B2 \
+      WINGMAN_HELPER_B2_NOTE WINGMAN_HELPER_B2_CHANNEL \
+      WINGMAN_HELPER_TRIGGER_PATH WINGMAN_HELPER_SURFACE_PATH
+    MALLOC_ARENA_MAX=1 exec "${WINGMAN_SETARCH:-setarch}" -R -- "$_app" )
+}
+
+# wm_supervise_plain_stock <mod-dir> <stock-app>
+# Own-launch plain stock loop (helper off / fallback). Restart
+# plain stock on exit; WINGMAN_PLAIN_RUN_LIMIT caps runs in tests.
+wm_supervise_plain_stock() {
+  _dir=$1; _app=$2; _runs=0
+  _limit=${WINGMAN_PLAIN_RUN_LIMIT:-0}
+  if [ "${WINGMAN_DRY_RUN:-0}" = "1" ]; then
+    echo "dry-run: would own-launch plain bare stock binary with setarch -R, no preload"
+    wm_log "$_dir" "dry-run: plain stock own-launch plan"
+    return 0
+  fi
+  wm_show_splash "$_dir" || true
+  while :; do
+    _start=$(date +%s)
+    wm_launch_stock_plain "$_dir" "$_app"
+    _rc=$?
+    _dur=$(( $(date +%s) - _start ))
+    mkdir -p "$_dir/logs" 2>/dev/null
+    printf '%s plain-exit rc=%s duration=%ss\n' \
+      "$(date '+%Y-%m-%dT%H:%M:%S' 2>/dev/null)" "$_rc" "$_dur" \
+      >> "$_dir/logs/last-exit.log"
+    wm_log "$_dir" "plain stock exited rc=$_rc duration=${_dur}s"
+    _runs=$(( _runs + 1 ))
+    if [ "$_limit" -gt 0 ] 2>/dev/null && [ "$_runs" -ge "$_limit" ]; then
+      return "$_rc"
+    fi
+    wm_show_splash "$_dir" || true
+    sleep 1
+  done
+}
+
+# wm_supervise_stock_loop <mod-dir> <service> <stock-app>
 #   <wait> <preload> <capture-log> <firmware> <hash>
-# Restart with mod on exit; two short runs (<120s default) fall
-# back to plain stock; every exit appended to logs/last-exit.log.
+# Reference-mod method: stop stock service, splash, temp decoy
+# protection, direct bare-binary launch with helper, restart
+# with helper on exit, two short runs (<120s) fall back to
+# supervisor own-launch plain stock, exits to last-exit.log.
 wm_supervise_stock_loop() {
-  _dir=$1; _svc=$2; _launcher=$3; _app=$4; _wait=$5; _preload=$6; _caplog=$7; _fw=$8; _hash=$9
+  _dir=$1; _svc=$2; _app=$3; _wait=$4; _preload=$5; _caplog=$6; _fw=$7; _hash=$8
   _threshold=${WINGMAN_SHORT_RUN_SECONDS:-120}
   _max=${WINGMAN_MAX_SHORT_RUNS:-2}
   _count=0
   wm_stop_stock_wait "$_dir" "$_svc" "$_wait" || wm_log "$_dir" "WARNING stock still seen after stop wait; direct launch anyway"
+  wm_show_splash "$_dir" || true
+  wm_protect_temp_project "$_dir" || true
   while :; do
     _start=$(date +%s)
-    wm_launch_stock_direct "$_dir" "$_launcher" "$_app" "$_preload" "$_caplog" "$_fw" "$_hash"
+    wm_launch_stock_direct "$_dir" "$_app" "$_preload" "$_caplog" "$_fw" "$_hash"
     _rc=$?
     _dur=$(( $(date +%s) - _start ))
     mkdir -p "$_dir/logs" 2>/dev/null
-    printf '%s exit rc=%s duration=%ss threshold=%ss
-' "$(date '+%Y-%m-%dT%H:%M:%S' 2>/dev/null)" "$_rc" "$_dur" "$_threshold" >> "$_dir/logs/last-exit.log"
+    printf '%s exit rc=%s duration=%ss threshold=%ss\n' \
+      "$(date '+%Y-%m-%dT%H:%M:%S' 2>/dev/null)" "$_rc" "$_dur" "$_threshold" \
+      >> "$_dir/logs/last-exit.log"
     wm_log "$_dir" "stock exited rc=$_rc duration=${_dur}s"
     _count=$(wm_next_short_count "$_count" "$_dur" "$_threshold")
     if wm_should_fallback "$_count" "$_max"; then
-      wm_log "$_dir" "two short runs fallback to plain stock"
-      wm_relaunch_stock "$_dir" "$_svc" "$_launcher" "$_wait"
+      wm_log "$_dir" "two short runs fallback to plain stock own launch"
+      wm_supervise_plain_stock "$_dir" "$_app"
       return $?
     fi
     wm_log "$_dir" "restarting stock with helper (short count $_count)"
+    wm_show_splash "$_dir" || true
+    sleep 1
   done
-}
-
-# wm_relaunch_stock_with_helper <mod-dir> <service> <launcher>
-#   <wait-seconds> <preload-path> <capture-log> <firmware> <hash>
-# Starts stock via systemctl with the helper preloaded through
-# the systemd manager environment, then immediately unsets that
-# environment so no later service inherits it (the running stock
-# process keeps its copy). Synthetic B2 (0.8.0) is armed ONLY
-# when settings explicitly say helper.enabled=true,
-# helper.synthetic_b2=true and helper.b2_note=13 (measured
-# channel 1 note 13); every other combination forces it off.
-# Returns 0 stock seen, 1 preload/start refused (caller falls
-# back to plain stock), 3 stock not seen within the wait
-# (caller stops the service and falls back to plain stock).
-wm_relaunch_stock_with_helper() {
-  _dir=$1; _svc=$2; _launcher=$3; _wait=${4:-30}
-  _preload=$5; _caplog=$6; _fw=$7; _hash=$8
-  if [ "${WINGMAN_DRY_RUN:-0}" = "1" ]; then
-    echo "dry-run: would preload helper $_preload (capture log $_caplog, synthetic off) and relaunch stock: systemctl start $_svc, unset manager env, verify process"
-    wm_log "$_dir" "dry-run: would preload helper capture and relaunch stock via $_svc"
-    return 0
-  fi
-  command -v systemctl >/dev/null 2>&1 || {
-    wm_log "$_dir" "helper preload: systemctl unavailable; plain stock fallback"
-    return 1
-  }
-  _surface=$(wm_resolve_surface_path || echo auto)
-  wm_log "$_dir" "helper capture surface resolved by name: $_surface"
-  _synth=0; _enable=0
-  _arm_enabled=$(wm_setting_value "$_dir/settings.conf" 'helper\.enabled')
-  _arm_synth=$(wm_setting_value "$_dir/settings.conf" 'helper\.synthetic_b2')
-  _arm_note=$(wm_setting_value "$_dir/settings.conf" 'helper\.b2_note')
-  if [ "$_arm_enabled" = "true" ] && [ "$_arm_synth" = "true" ] && \
-     [ "$_arm_note" = "13" ]; then
-    _synth=1; _enable=1
-    wm_log "$_dir" "helper synthetic B2 armed by settings (note 13 channel 1, single press, trigger file)"
-  else
-    # Log the exact parsed values + path: "file shows true/true/13
-    # but check fails" must be diagnosable from the log alone
-    # (duplicate keys, CRLF, or a different settings.conf copy).
-    wm_log "$_dir" "helper synthetic B2 off (settings do not explicitly arm measured note 13) settings=$_dir/settings.conf parsed enabled=[$_arm_enabled] synthetic_b2=[$_arm_synth] b2_note=[$_arm_note]"
-  fi
-  rm -f /tmp/wingman-helper-trigger 2>/dev/null || true
-  if ! systemctl set-environment \
-      "LD_PRELOAD=$_preload" \
-      "WINGMAN_HELPER_CAPTURE=1" \
-      "WINGMAN_HELPER_CAPTURE_LOG=$_caplog" \
-      "WINGMAN_HELPER_ENABLE=$_enable" \
-      "WINGMAN_HELPER_SYNTH_B2=$_synth" \
-      "WINGMAN_HELPER_B2_NOTE=13" \
-      "WINGMAN_HELPER_B2_CHANNEL=0" \
-      "WINGMAN_HELPER_TRIGGER_PATH=/tmp/wingman-helper-trigger" \
-      "WINGMAN_HELPER_SURFACE_PATH=$_surface" \
-      "WINGMAN_FIRMWARE=$_fw" \
-      "WINGMAN_STOCK_BINARY_HASH=$_hash" 2>/dev/null; then
-    wm_log "$_dir" "helper preload: set-environment failed; plain stock fallback"
-    return 1
-  fi
-  systemctl start "$_svc" 2>/dev/null
-  _start_rc=$?
-  # Always clear the manager environment, success or failure.
-  systemctl unset-environment LD_PRELOAD WINGMAN_HELPER_CAPTURE \
-    WINGMAN_HELPER_CAPTURE_LOG WINGMAN_HELPER_ENABLE \
-    WINGMAN_HELPER_SYNTH_B2 WINGMAN_HELPER_B2_NOTE \
-    WINGMAN_HELPER_B2_CHANNEL WINGMAN_HELPER_TRIGGER_PATH \
-    WINGMAN_HELPER_SURFACE_PATH \
-    WINGMAN_FIRMWARE WINGMAN_STOCK_BINARY_HASH 2>/dev/null \
-    || wm_log "$_dir" "WARNING helper preload: unset-environment failed"
-  if [ "$_start_rc" != "0" ]; then
-    wm_log "$_dir" "helper preload: systemctl start failed; plain stock fallback"
-    return 1
-  fi
-  wm_log "$_dir" "stock relaunch with helper capture preload service=$_svc synthetic_b2=$_synth"
-  _elapsed=0
-  while [ "$_elapsed" -lt "$_wait" ]; do
-    if wm_stock_process_seen; then
-      wm_log "$_dir" "stock process seen after ${_elapsed}s with helper capture; supervisor exiting non-blocking"
-      return 0
-    fi
-    sleep 1; _elapsed=$(( _elapsed + 1 ))
-  done
-  if wm_stock_process_seen; then
-    wm_log "$_dir" "stock process seen with helper capture; supervisor exiting non-blocking"
-    return 0
-  fi
-  wm_log "$_dir" "WARNING stock process not seen after ${_wait}s with helper capture; plain stock fallback"
-  return 3
-}
-
-# wm_relaunch_stock <mod-dir> <service> <launcher> <wait-seconds>
-# Card boot stops the stock service, so the supervisor MUST hand
-# stock back: systemctl start, fallback launcher in background,
-# then verify the stock process appears. Logs proof. Never blocks
-# beyond wait-seconds. Dry-run only prints the plan.
-wm_relaunch_stock() {
-  _dir=$1; _svc=$2; _launcher=$3; _wait=${4:-30}
-  if [ "${WINGMAN_DRY_RUN:-0}" = "1" ]; then
-    echo "dry-run: would relaunch stock: systemctl start $_svc (fallback $_launcher), verify process, exit non-blocking"
-    wm_log "$_dir" "dry-run: would relaunch stock via $_svc"
-    return 0
-  fi
-  _started=no
-  if command -v systemctl >/dev/null 2>&1; then
-    if systemctl start "$_svc" 2>/dev/null; then _started=systemctl; fi
-  fi
-  if [ "$_started" = "no" ] && [ -x "$_launcher" ]; then
-    nohup "$_launcher" >/dev/null 2>&1 &
-    _started=launcher
-  fi
-  wm_log "$_dir" "stock relaunch via $_started service=$_svc"
-  _elapsed=0
-  while [ "$_elapsed" -lt "$_wait" ]; do
-    if wm_stock_process_seen; then
-      wm_log "$_dir" "stock process seen after ${_elapsed}s; supervisor exiting non-blocking"
-      return 0
-    fi
-    sleep 1; _elapsed=$(( _elapsed + 1 ))
-  done
-  if wm_stock_process_seen; then
-    wm_log "$_dir" "stock process seen; supervisor exiting non-blocking"
-    return 0
-  fi
-  wm_log "$_dir" "WARNING stock process not seen after ${_wait}s (relaunch via $_started)"
-  [ "$_started" != "no" ]
 }

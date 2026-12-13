@@ -111,26 +111,37 @@ the unit is a separate go-ahead. This build is VM-only.
    leaves SHIFT/button stuck, releases on companion disconnect.
 
 
-## Reference-mod alignment 0.9.0 (13 Dec 2026)
+## Reference-mod alignment 0.9.1 (13 Dec 2026)
 
-Kramer rule: same method as Reference-mod, flag deviation in every
-build report, confirmation before building/installing deviation.
+Kramer rule: same method as Reference-mod as far as possible, flag
+deviation in every build report, confirmation before
+building/installing deviation. Decisions 13 Dec 2026:
+deviation 1 ok, deviations 2-5 follow Reference-mod, deviation 6 ok.
 
 Aligned: autorun pin check, supervisor copied to /run and
 started as systemd unit, firmware hash selects helper library,
-helper copied to /tmp, stock service stopped and waited, stock
-launched directly with LD_PRELOAD, restart with helper on exit,
-two short runs under 120 seconds fall back to plain stock,
-exit/crash log on card at WingmanQOL/logs/last-exit.log,
-settings parser last-occurrence/CRLF fix retained, B2 note 13.
+helper copied to /tmp, stock service stopped and waited, bare
+stock binary launched directly with setarch -R, stack limit
+1 MB, MALLOC_ARENA_MAX=1, LD_PRELOAD, restart with helper on
+exit, two short runs under 120 seconds fall back to supervisor
+own-launch plain bare stock binary with setarch -R and no
+preload, splash PNG through stock splash control socket,
+temp-project decoy protection logic (move stock temp to
+/data/WingmanQOLTemps, decoy in stock place), exit/crash log
+on card, settings parser fix retained, B2 note 13.
 
 Deviations flagged for Kramer confirmation:
-1. One firmware only, 1.4.0.8 helper; Reference-mod ships per-firmware.
-2. Direct launch through stock launcher when present, not bare
-   stock binary; preserves stock setup.
-3. No setarch -R address-randomisation off; not needed for B2.
-4. Plain-stock fallback and helper-off path relaunch via
-   ac50.service; Reference-mod fallback is plain stock launch.
-5. No splash image, no temp-project decoy protection yet.
-6. Companion service started by supervisor before stock launch;
-   Reference-mod has no companion service.
+1. One firmware only, 1.4.0.8 helper; Reference-mod ships
+   per-firmware. Kramer: ok.
+2. Bare stock binary direct. Aligned, no deviation.
+3. setarch -R address-randomisation off. Aligned.
+4. Fallback own launch plain stock. Aligned as directed.
+5. Splash aligned. Temp decoy logic aligned but inactive:
+   no independently created valid empty 1.4.0.8 decoy .xpj
+   is shipped (third-party decoy not copied), and helper
+   does not yet reopen protected temp project. Without a
+   decoy asset supervisor leaves stock temp untouched.
+   Needs Kramer confirmation / a stock-created empty
+   template captured from his unit before activation.
+6. Companion service started by supervisor before stock
+   launch; Reference-mod has no companion service. Kramer: ok.
