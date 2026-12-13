@@ -23,7 +23,24 @@ the unit is a separate go-ahead. This build is VM-only.
    file. Wrong firmware, failed pins, preload failure or stock
    not appearing all fall back to plain stock. Capture defaults
    on when keys are absent because installs preserve settings.
-5. Capture fix 0.7.1 (VM build, install separate go-ahead):
+5. Capture fix 0.7.1 (installed, Yes-booted, replug cleared
+   network wedge): supervisor resolved Control Surface by name,
+   capture log written, Kramer B2 press reached Tune and the log
+   identified B2 exactly: channel 1, note 13, press velocity
+   127, release velocity 0, held about 119 ms, inside a 32-byte
+   panel record (00 03 header, nanosecond timestamp, MIDI bytes
+   at offset 16, zero padding).
+6. Synthetic B2 0.8.0 (VM build, install separate go-ahead):
+   one pretend B2 press only. Companion B2 tap writes a fresh
+   trigger file; helper inside stock checks fingerprint,
+   settings armed (helper.enabled + helper.synthetic_b2 +
+   helper.b2_note=13), fresh trigger as heartbeat, then queues
+   the exact 32-byte press record and the release record after
+   the measured hold, watchdog forcing release on heartbeat
+   expiry. Stale/repeated triggers ignored, second press while
+   held refused, partial records never drained. applied:false
+   until Kramer confirms Tune on the device screen.
+7. Capture fix 0.7.1 background:
    0.7.0 installed and Yes-booted on the unit 13 Dec 2026, stock
    normal, B2 reached Tune, but no capture log was written: the
    helper watched a hard-coded /dev/snd/midiC0D0 while that boot
@@ -68,7 +85,9 @@ the unit is a separate go-ahead. This build is VM-only.
 
 1. Helper pass-through on unit: stock behaves stock, physical
    controls always win, watchdog release proven.
-2. Synthetic B2 single control, throwaway, Kramer confirms.
+2. Synthetic B2 single control, throwaway, Kramer confirms
+   Tune; install 0.8.0, set the three settings keys, reboot
+   Yes, stock normal, then one companion B2 tap.
 3. Double-stop surface synthesis, long sample silence confirmed.
 4. Device sequence flash "Sequence: [name]" via display takeover,
    audio dropout check, screen release cleanliness.

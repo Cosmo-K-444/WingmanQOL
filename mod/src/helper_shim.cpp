@@ -13,8 +13,11 @@
 //      Everything else is untouched.
 //   3. Injection is off unless helper gates pass (see helper.hpp):
 //      fingerprint + enable flag + measured ID + fresh heartbeat.
-//      This skeleton has no IPC yet, so nothing queues bytes in
-//      production; queueSyntheticB2 is exercised by host tests.
+//      Single synthetic B2 (0.8.0): the companion service writes
+//      a trigger file ("b2 <seq>"); a fresh (under 3 s) unseen
+//      trigger is the heartbeat and queues one pretend press.
+//      Stale or repeated triggers are ignored. Poll calls check
+//      the trigger in capped slices so stock never blocks on us.
 //   4. Never throw, never block stock: any doubt = real call.
 //   5. Capture (0.7.0): surface read/write bytes are logged hex
 //      and passed through byte-for-byte unchanged. Logging uses
@@ -129,6 +132,72 @@ int64_t nowMs() {
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
+int64_t nowNs() {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return static_cast<int64_t>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
+}
+// Trigger file state: last sequence consumed, so one companion
+// tap can never fire twice. Checked from poll/read hooks only.
+std::string g_lastTriggerSeq;
+void checkTrigger() {
+  try {
+    auto& h = helper();
+    const std::string& path = h.config().triggerPath;
+    if (path.empty()) return;
+    auto realOpen = realFn<OpenFn>("open");
+    auto realRead = realFn<ReadFn>("read");
+    auto realClose = realFn<CloseFn>("close");
+    int fd = realOpen(path.c_str(), O_RDONLY);
+    if (fd < 0) return;
+    struct stat st;
+    bool fresh = false;
+    if (fstat(fd, &st) == 0) {
+      struct timespec now;
+      clock_gettime(CLOCK_REALTIME, &now);
+      int64_t ageMs = (now.tv_sec - st.st_mtime) * 1000;
+      fresh = ageMs >= -1000 && ageMs <= h.config().heartbeatTimeoutMs;
+    }
+    char buf[128];
+    ssize_t n = realRead(fd, buf, sizeof(buf) - 1);
+    realClose(fd);
+    if (n <= 0) return;
+    std::string text(buf, static_cast<size_t>(n));
+    // Expected: "b2 <seq>" written atomically by the service.
+    if (text.rfind("b2 ", 0) != 0) return;
+    std::string seq = text.substr(3);
+    while (!seq.empty() &&
+           (seq.back() == '\n' || seq.back() == '\r' ||
+            seq.back() == ' '))
+      seq.pop_back();
+    if (seq.empty() || seq == g_lastTriggerSeq) return;
+    g_lastTriggerSeq = seq;  // consume even when stale/refused
+    if (!fresh) return;
+    int64_t now = nowMs();
+    h.heartbeat(now);  // fresh trigger = companion heartbeat
+    h.queueSyntheticB2(now, nowNs());
+  } catch (...) {}
+}
+// Advance helper time and look for a trigger. Returns true when
+// synthetic bytes are queued for the surface read path.
+bool syntheticArmed() {
+  try {
+    const auto& c = helper().config();
+    return c.enabled && c.syntheticB2 && !c.triggerPath.empty();
+  } catch (...) {
+    return false;
+  }
+}
+bool syntheticReady() {
+  try {
+    checkTrigger();
+    auto& h = helper();
+    h.tick(nowMs(), nowNs());
+    return h.hasQueued();
+  } catch (...) {
+    return false;
+  }
+}
 // Capture log state. Separate mutex from g_mu so logging never
 // contends with fd tracking. Log fd opened once via the real
 // open; writes via the real write. Capped: after captureMaxBytes
@@ -190,16 +259,16 @@ void trackSurface(int fd, const char* path) {
 
 extern "C" {
 
-// Test/IPC hook: queue synthetic B2 through the same gates.
-// Returns 1 queued, 0 refused. No production caller yet.
+// Test hook: queue synthetic B2 through the same gates.
+// Returns 1 queued, 0 refused. Production path is the trigger file.
 int wingman_helper_queue_b2() {
   try {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     int64_t now = ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
     auto& h = helper();
-    h.heartbeat(now);  // caller presence = heartbeat for skeleton
-    return h.queueSyntheticB2(now).applied ? 1 : 0;
+    h.heartbeat(now);  // caller presence = heartbeat
+    return h.queueSyntheticB2(now, nowNs()).applied ? 1 : 0;
   } catch (...) {
     return 0;
   }
@@ -293,6 +362,7 @@ ssize_t read(int fd, void* buf, size_t count) {
   try {
     surface = isSurface(fd);
     if (surface) {
+      syntheticReady();
       g_inHook = true;
       auto bytes = helper().drain(count);
       g_inHook = false;
@@ -324,32 +394,78 @@ ssize_t write(int fd, const void* buf, size_t count) {
 
 int poll(struct pollfd* fds, nfds_t nfds, int timeout) {
   auto real = realFn<PollFn>("poll");
+  // Only slice the wait when a surface fd is being polled for
+  // input; everything else forwards untouched. Slices cap at
+  // 20 ms so a fresh trigger or the release timer wakes stock
+  // promptly, while the total wait still honours the caller's
+  // timeout (negative = wait until a real event, sliced).
+  bool surfaceIn = false;
   try {
-    if (fds && helper().hasQueued()) {
-      for (nfds_t i = 0; i < nfds; ++i) {
-        if (isSurface(fds[i].fd) && (fds[i].events & POLLIN)) {
+    if (fds)
+      for (nfds_t i = 0; i < nfds; ++i)
+        if ((fds[i].events & POLLIN) && isSurface(fds[i].fd))
+          surfaceIn = true;
+  } catch (...) {}
+  if (!surfaceIn || !syntheticArmed())
+    return real(fds, nfds, timeout);
+  int64_t deadline = timeout < 0 ? -1 : nowMs() + timeout;
+  for (;;) {
+    if (syntheticReady()) {
+      for (nfds_t i = 0; i < nfds; ++i)
+        if ((fds[i].events & POLLIN) && isSurface(fds[i].fd)) {
           fds[i].revents |= POLLIN;
           return 1;
         }
-      }
     }
-  } catch (...) {}
-  return real(fds, nfds, timeout);
+    int slice = 20;
+    if (deadline >= 0) {
+      int64_t remain = deadline - nowMs();
+      if (remain <= 0) return real(fds, nfds, 0);
+      if (remain < slice) slice = static_cast<int>(remain);
+    }
+    int rc = real(fds, nfds, slice);
+    if (rc != 0) return rc;
+    if (deadline >= 0 && nowMs() >= deadline) return 0;
+  }
 }
 
 int ppoll(struct pollfd* fds, nfds_t nfds, const struct timespec* tmo,
           const sigset_t* sigmask) {
   auto real = realFn<PpollFn>("ppoll");
+  bool surfaceIn = false;
   try {
-    if (fds && helper().hasQueued()) {
-      for (nfds_t i = 0; i < nfds; ++i) {
-        if (isSurface(fds[i].fd) && (fds[i].events & POLLIN)) {
+    if (fds)
+      for (nfds_t i = 0; i < nfds; ++i)
+        if ((fds[i].events & POLLIN) && isSurface(fds[i].fd))
+          surfaceIn = true;
+  } catch (...) {}
+  if (!surfaceIn || !syntheticArmed())
+    return real(fds, nfds, tmo, sigmask);
+  int64_t timeoutMs = -1;
+  if (tmo) timeoutMs = tmo->tv_sec * 1000 + tmo->tv_nsec / 1000000;
+  int64_t deadline = timeoutMs < 0 ? -1 : nowMs() + timeoutMs;
+  for (;;) {
+    if (syntheticReady()) {
+      for (nfds_t i = 0; i < nfds; ++i)
+        if ((fds[i].events & POLLIN) && isSurface(fds[i].fd)) {
           fds[i].revents |= POLLIN;
           return 1;
         }
-      }
     }
-  } catch (...) {}
-  return real(fds, nfds, tmo, sigmask);
+    int64_t sliceMs = 20;
+    if (deadline >= 0) {
+      int64_t remain = deadline - nowMs();
+      if (remain <= 0) {
+        struct timespec zero {0, 0};
+        return real(fds, nfds, &zero, sigmask);
+      }
+      if (remain < sliceMs) sliceMs = remain;
+    }
+    struct timespec slice {sliceMs / 1000,
+                           (sliceMs % 1000) * 1000000};
+    int rc = real(fds, nfds, &slice, sigmask);
+    if (rc != 0) return rc;
+    if (deadline >= 0 && nowMs() >= deadline) return 0;
+  }
 }
 }  // extern "C"

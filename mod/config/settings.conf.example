@@ -20,7 +20,10 @@ build.stock_binary_hash=2b1ce171e951c90bf08cf375d7db9065f1782745b07a436bb2d22fda
 # In-process helper capture (0.7.0). Supervisor preloads the
 # helper to LOG physical surface bytes (buttons/knobs/encoder)
 # to WingmanQOL/logs/surface-capture.log, pass-through unchanged.
-# Synthetic pretend-finger control stays OFF in this build.
+# Synthetic pretend-finger B2 (0.8.0): measured channel 1
+# note 13. Stays OFF unless helper.enabled=true AND
+# helper.synthetic_b2=true AND helper.b2_note=13, then reboot.
+# One companion B2 tap = one pretend press, watchdog released.
 # Off switch: set helper.capture=false (or helper.preload=false),
 # or create an empty WingmanQOL/helper.off file, then reboot.
 # Note: installs preserve existing settings.conf; when the
@@ -29,4 +32,4 @@ helper.preload=true
 helper.capture=true
 helper.enabled=false
 helper.synthetic_b2=false
-helper.b2_note=
+helper.b2_note=13

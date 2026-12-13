@@ -14,8 +14,15 @@
 //   5. Capture increment (0.7.0): when capture is on, surface bytes
 //      are logged (hex, timestamped) and passed through unchanged
 //      in both directions. Capture never alters, delays or
-//      swallows a byte; synthetic injection stays forced off in
-//      the supervisor environment for this build.
+//      swallows a byte.
+//   6. Synthetic B2 (0.8.0): B2 measured on Kramer's unit 13 Dec
+//      2026 via capture log: channel 1, note 13, press velocity
+//      127, release velocity 0, held about 119 ms, inside a
+//      32-byte panel record (see makeSurfaceRecord). One pretend
+//      press only, triggered by a fresh trigger file from the
+//      companion service; every gate above still applies and the
+//      supervisor only arms it when settings explicitly enable
+//      helper + synthetic B2 with the measured note.
 #pragma once
 #include <cstdint>
 #include <cstdio>
@@ -31,6 +38,12 @@ inline const char* kExpectedFirmware = "1.4.0.8";
 inline const char* kExpectedStockHashPrefix =
     "2b1ce171e951c90bf08cf375d7db9065f1782745b07a436bb2d22fdaabba0af0";
 
+// Measured B2 identity (capture log, 13 Dec 2026, Kramer press
+// reached Tune): channel 1 (0-based 0), note 13.
+inline constexpr int kMeasuredB2Note = 13;
+inline constexpr int kMeasuredB2Channel = 0;
+inline constexpr int64_t kB2HoldMs = 120;  // measured about 119 ms
+
 struct Config {
   bool enabled = false;          // WINGMAN_HELPER_ENABLE=1
   bool syntheticB2 = false;      // WINGMAN_HELPER_SYNTH_B2=1
@@ -42,7 +55,33 @@ struct Config {
   std::string firmware;          // WINGMAN_FIRMWARE
   std::string stockHash;         // WINGMAN_STOCK_BINARY_HASH
   int64_t heartbeatTimeoutMs = 3000;
+  std::string triggerPath;       // WINGMAN_HELPER_TRIGGER_PATH
 };
+
+// One 32-byte panel record, exact shape captured 13 Dec 2026:
+//   bytes 0-1   00 03        (payload length 3, big-endian)
+//   bytes 2-3   00 00
+//   bytes 4-11  monotonic timestamp, nanoseconds, little-endian
+//               (press/release timestamps differed by 119 ms,
+//               matching the physical hold)
+//   bytes 12-15 00 00 00 00
+//   bytes 16-18 MIDI status, note, velocity
+//               (press 90 0d 7f, release 80 0d 00 for B2)
+//   bytes 19-31 zero padding
+inline std::vector<uint8_t> makeSurfaceRecord(uint8_t status,
+                                              uint8_t note,
+                                              uint8_t velocity,
+                                              int64_t timestampNs) {
+  std::vector<uint8_t> rec(32, 0);
+  rec[1] = 3;
+  uint64_t ts = static_cast<uint64_t>(timestampNs);
+  for (int i = 0; i < 8; ++i)
+    rec[4 + i] = static_cast<uint8_t>((ts >> (8 * i)) & 0xFF);
+  rec[16] = status;
+  rec[17] = note;
+  rec[18] = velocity;
+  return rec;
+}
 
 struct Result {
   bool applied = false;
@@ -89,28 +128,55 @@ class Helper {
            nowMs - lastHeartbeatMs_ <= cfg_.heartbeatTimeoutMs;
   }
 
-  // Synthetic B2 press+release, queued as panel bytes
-  // (note-on then note-off). Refused honestly until every gate passes.
-  Result queueSyntheticB2(int64_t nowMs) {
+  // Single synthetic B2 pretend press: queue the press record
+  // now, release record after the measured hold (tick), or
+  // immediately on watchdog expiry. Refused honestly until every
+  // gate passes; a second press while one is held is refused.
+  Result queueSyntheticB2(int64_t nowMs, int64_t nowNs = 0) {
     if (!cfg_.enabled) return {false, "helper disabled (flag off)"};
     if (!fingerprintOk())
       return {false, "firmware fingerprint mismatch; helper fail-closed"};
     if (!cfg_.syntheticB2)
       return {false, "synthetic B2 behind flag, flag off"};
-    if (cfg_.b2Note < 0 || cfg_.b2Note > 127)
-      return {false, "B2 note ID not measured yet; refusing to guess"};
+    if (cfg_.b2Note != kMeasuredB2Note ||
+        cfg_.b2Channel != kMeasuredB2Channel)
+      return {false,
+              "B2 identity mismatch: measured channel 1 note 13; "
+              "refusing to guess"};
     if (!heartbeatFresh(nowMs))
       return {false, "watchdog: no fresh companion heartbeat"};
+    if (!held_.empty())
+      return {false, "synthetic B2 already held; single press only"};
     uint8_t ch = static_cast<uint8_t>(cfg_.b2Channel & 0x0F);
-    queue_.push_back(static_cast<uint8_t>(0x90 | ch));
-    queue_.push_back(static_cast<uint8_t>(cfg_.b2Note));
-    queue_.push_back(127);
+    auto press = makeSurfaceRecord(static_cast<uint8_t>(0x90 | ch),
+                                   static_cast<uint8_t>(cfg_.b2Note),
+                                   127, nowNs);
+    queue_.insert(queue_.end(), press.begin(), press.end());
     held_.push_back(static_cast<uint8_t>(cfg_.b2Note));
-    queue_.push_back(static_cast<uint8_t>(0x80 | ch));
-    queue_.push_back(static_cast<uint8_t>(cfg_.b2Note));
-    queue_.push_back(0);
-    return {true, "synthetic B2 queued via helper (hardware verify pending)"};
+    releaseDueMs_ = nowMs + kB2HoldMs;
+    return {true,
+            "synthetic B2 press queued via helper "
+            "(hardware verify pending)"};
   }
+
+  // Advance time: queue the release record when the measured
+  // hold elapsed, or immediately when the watchdog heartbeat
+  // expired, so a synthetic press can never stay stuck down.
+  // Returns true when bytes were queued.
+  bool tick(int64_t nowMs, int64_t nowNs = 0) {
+    if (held_.empty()) return false;
+    if (nowMs < releaseDueMs_ && heartbeatFresh(nowMs)) return false;
+    uint8_t ch = static_cast<uint8_t>(cfg_.b2Channel & 0x0F);
+    for (uint8_t note : held_) {
+      auto rel = makeSurfaceRecord(static_cast<uint8_t>(0x80 | ch),
+                                   note, 0, nowNs);
+      queue_.insert(queue_.end(), rel.begin(), rel.end());
+    }
+    held_.clear();
+    releaseDueMs_ = -1;
+    return true;
+  }
+  bool syntheticHeld() const { return !held_.empty(); }
 
   // Interfaces only. Not pinned: no bytes queued, applied:false.
   Result queueDoubleStop(int64_t /*nowMs*/) {
@@ -125,30 +191,23 @@ class Helper {
             "route unmeasured on this unit; companion flash is interim"};
   }
 
-  // Watchdog tick: on heartbeat expiry, release held synthetic
-  // presses and clear pending bytes. Returns bytes to inject
-  // (note-offs) or empty. Physical input is never touched.
-  std::vector<uint8_t> watchdogTick(int64_t nowMs) {
-    if (heartbeatFresh(nowMs) || (queue_.empty() && held_.empty()))
-      return {};
-    std::vector<uint8_t> release;
-    uint8_t ch = static_cast<uint8_t>(cfg_.b2Channel & 0x0F);
-    for (uint8_t note : held_) {
-      release.push_back(static_cast<uint8_t>(0x80 | ch));
-      release.push_back(note);
-      release.push_back(0);
-    }
-    queue_.clear();
-    held_.clear();
-    return release;
+  // Watchdog tick (kept for callers/tests): on heartbeat expiry
+  // queue the release record and report queued bytes count via
+  // tick(); physical input is never touched.
+  bool watchdogTick(int64_t nowMs, int64_t nowNs = 0) {
+    if (heartbeatFresh(nowMs)) return false;
+    return tick(nowMs, nowNs);
   }
 
-  // Drain up to maxBytes of queued synthetic bytes (read() path).
+  // Drain whole 32-byte records only (read() path): a partial
+  // record could corrupt stock parsing, so a read buffer smaller
+  // than one record gets no synthetic bytes.
   std::vector<uint8_t> drain(size_t maxBytes) {
-    size_t n = queue_.size() < maxBytes ? queue_.size() : maxBytes;
+    size_t whole = (queue_.size() / 32) * 32;
+    size_t cap = (maxBytes / 32) * 32;
+    size_t n = whole < cap ? whole : cap;
     std::vector<uint8_t> out(queue_.begin(), queue_.begin() + n);
     queue_.erase(queue_.begin(), queue_.begin() + n);
-    if (queue_.empty()) held_.clear();
     return out;
   }
   bool hasQueued() const { return !queue_.empty(); }
@@ -159,6 +218,7 @@ class Helper {
   std::vector<uint8_t> queue_;
   std::vector<uint8_t> held_;
   int64_t lastHeartbeatMs_ = -1;
+  int64_t releaseDueMs_ = -1;
 };
 
 // Config from environment (set by supervisor only when installing;

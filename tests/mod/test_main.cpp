@@ -1192,7 +1192,7 @@ int main() {
     Helper off(base);
     CHECK(!off.queueSyntheticB2(1000).applied, "helper flag off refuses B2");
     Config wrong = base; wrong.enabled = true; wrong.syntheticB2 = true;
-    wrong.b2Note = 42; wrong.firmware = "1.3.0.12";
+    wrong.b2Note = 13; wrong.firmware = "1.3.0.12";
     Helper bad(wrong); bad.heartbeat(1000);
     CHECK(!bad.fingerprintOk() && !bad.queueSyntheticB2(1000).applied,
           "fingerprint mismatch fail-closed");
@@ -1200,31 +1200,51 @@ int main() {
     unmeasured.syntheticB2 = true;  // b2Note stays -1
     Helper un(unmeasured); un.heartbeat(1000);
     auto r = un.queueSyntheticB2(1000);
-    CHECK(!r.applied && r.reason.find("not measured") != std::string::npos,
+    CHECK(!r.applied && r.reason.find("note 13") != std::string::npos,
           "unmeasured B2 ID refused, never guessed");
+    Config wrongNote = unmeasured; wrongNote.b2Note = 42;
+    Helper wn(wrongNote); wn.heartbeat(1000);
+    CHECK(!wn.queueSyntheticB2(1000).applied,
+          "non-measured B2 note refused");
     Config ok = base; ok.enabled = true; ok.syntheticB2 = true;
-    ok.b2Note = 42;
+    ok.b2Note = kMeasuredB2Note;
     Helper h(ok);
     CHECK(!h.queueSyntheticB2(1000).applied,
           "no heartbeat watchdog refuses B2");
     h.heartbeat(1000);
-    CHECK(h.queueSyntheticB2(1100).applied && h.hasQueued(),
+    CHECK(h.queueSyntheticB2(1100, 123456789).applied && h.hasQueued(),
           "all gates pass queues synthetic B2");
+    CHECK(!h.queueSyntheticB2(1100).applied,
+          "second press while held refused, single press only");
     auto bytes = h.drain(64);
-    CHECK(bytes.size() == 6 && bytes[0] == 0x90 && bytes[1] == 42 &&
-              bytes[3] == 0x80 && bytes[4] == 42,
-          "B2 press+release bytes paired");
+    CHECK(bytes.size() == 32 && bytes[0] == 0x00 && bytes[1] == 0x03 &&
+              bytes[16] == 0x90 && bytes[17] == 13 && bytes[18] == 127,
+          "B2 press is one 32-byte record, ch1 note 13 vel 127");
+    bool paddingZero = true;
+    for (size_t i = 19; i < 32; ++i) paddingZero &= bytes[i] == 0;
+    CHECK(paddingZero, "B2 record zero padding exact shape");
+    CHECK(h.drain(16).empty(), "partial record never drained");
+    CHECK(!h.tick(1100 + 119), "release not early before measured hold");
+    h.heartbeat(1200);
+    CHECK(h.tick(1100 + 120, 123456789 + 119000000),
+          "release queued after measured hold");
+    auto relBytes = h.drain(64);
+    CHECK(relBytes.size() == 32 && relBytes[16] == 0x80 &&
+              relBytes[17] == 13 && relBytes[18] == 0,
+          "B2 release record ch1 note 13 vel 0");
     CHECK(!h.queueDoubleStop(1100).applied, "double-stop stub honest");
     CHECK(!h.queueSequenceFlash("Sequence 2").applied,
           "device flash stub honest");
-    // Watchdog expiry releases held press and clears queue.
+    // Watchdog expiry releases held press immediately.
     h.heartbeat(2000);
     CHECK(h.queueSyntheticB2(2000).applied, "requeue for watchdog");
-    auto rel = h.watchdogTick(2000 + 3001);
-    CHECK(rel.size() == 3 && rel[0] == 0x80 && rel[1] == 42 &&
-              !h.hasQueued(),
-          "watchdog releases held + clears queue");
-    CHECK(h.watchdogTick(99999).empty(), "watchdog idle empty");
+    h.drain(64);
+    CHECK(h.watchdogTick(2000 + 3001), "watchdog queues release");
+    auto rel = h.drain(64);
+    CHECK(rel.size() == 32 && rel[16] == 0x80 && rel[17] == 13 &&
+              !h.syntheticHeld(),
+          "watchdog release record, nothing stuck down");
+    CHECK(!h.watchdogTick(99999), "watchdog idle no-op");
   }
   // ---- helper capture: log line format (pass-through logging)
   {
@@ -1256,8 +1276,13 @@ int main() {
     state.setMidiBackend(backend);
     Json resp = runCmd(state, "{\"command\":\"remote_tap\",\"key\":\"b2\"}");
     CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
+              resp.getString("reason").find("verify pending") !=
+                  std::string::npos,
+          "remote_tap b2 trigger sent, applied:false until Kramer confirms");
+    resp = runCmd(state, "{\"command\":\"remote_tap\",\"key\":\"b1\"}");
+    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
               resp.getString("reason").find("unpinned") != std::string::npos,
-          "remote_tap recognised applied:false, not unknown command");
+          "remote_tap b1 still unpinned, not unknown command");
     resp = runCmd(state, "{\"command\":\"stop_all\"}");
     CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
               resp.getString("reason").find("not pinned") != std::string::npos,

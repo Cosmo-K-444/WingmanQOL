@@ -359,8 +359,10 @@ wm_resolve_surface_path() {
 # Starts stock via systemctl with the helper preloaded through
 # the systemd manager environment, then immediately unsets that
 # environment so no later service inherits it (the running stock
-# process keeps its copy). Synthetic injection is forced OFF in
-# the environment regardless of settings: capture only.
+# process keeps its copy). Synthetic B2 (0.8.0) is armed ONLY
+# when settings explicitly say helper.enabled=true,
+# helper.synthetic_b2=true and helper.b2_note=13 (measured
+# channel 1 note 13); every other combination forces it off.
 # Returns 0 stock seen, 1 preload/start refused (caller falls
 # back to plain stock), 3 stock not seen within the wait
 # (caller stops the service and falls back to plain stock).
@@ -378,12 +380,25 @@ wm_relaunch_stock_with_helper() {
   }
   _surface=$(wm_resolve_surface_path || echo auto)
   wm_log "$_dir" "helper capture surface resolved by name: $_surface"
+  _synth=0; _enable=0
+  if [ "$(wm_setting_value "$_dir/settings.conf" 'helper\.enabled')" = "true" ] && \
+     [ "$(wm_setting_value "$_dir/settings.conf" 'helper\.synthetic_b2')" = "true" ] && \
+     [ "$(wm_setting_value "$_dir/settings.conf" 'helper\.b2_note')" = "13" ]; then
+    _synth=1; _enable=1
+    wm_log "$_dir" "helper synthetic B2 armed by settings (note 13 channel 1, single press, trigger file)"
+  else
+    wm_log "$_dir" "helper synthetic B2 off (settings do not explicitly arm measured note 13)"
+  fi
+  rm -f /tmp/wingman-helper-trigger 2>/dev/null || true
   if ! systemctl set-environment \
       "LD_PRELOAD=$_preload" \
       "WINGMAN_HELPER_CAPTURE=1" \
       "WINGMAN_HELPER_CAPTURE_LOG=$_caplog" \
-      "WINGMAN_HELPER_ENABLE=0" \
-      "WINGMAN_HELPER_SYNTH_B2=0" \
+      "WINGMAN_HELPER_ENABLE=$_enable" \
+      "WINGMAN_HELPER_SYNTH_B2=$_synth" \
+      "WINGMAN_HELPER_B2_NOTE=13" \
+      "WINGMAN_HELPER_B2_CHANNEL=0" \
+      "WINGMAN_HELPER_TRIGGER_PATH=/tmp/wingman-helper-trigger" \
       "WINGMAN_HELPER_SURFACE_PATH=$_surface" \
       "WINGMAN_FIRMWARE=$_fw" \
       "WINGMAN_STOCK_BINARY_HASH=$_hash" 2>/dev/null; then
@@ -395,14 +410,16 @@ wm_relaunch_stock_with_helper() {
   # Always clear the manager environment, success or failure.
   systemctl unset-environment LD_PRELOAD WINGMAN_HELPER_CAPTURE \
     WINGMAN_HELPER_CAPTURE_LOG WINGMAN_HELPER_ENABLE \
-    WINGMAN_HELPER_SYNTH_B2 WINGMAN_HELPER_SURFACE_PATH \
+    WINGMAN_HELPER_SYNTH_B2 WINGMAN_HELPER_B2_NOTE \
+    WINGMAN_HELPER_B2_CHANNEL WINGMAN_HELPER_TRIGGER_PATH \
+    WINGMAN_HELPER_SURFACE_PATH \
     WINGMAN_FIRMWARE WINGMAN_STOCK_BINARY_HASH 2>/dev/null \
     || wm_log "$_dir" "WARNING helper preload: unset-environment failed"
   if [ "$_start_rc" != "0" ]; then
     wm_log "$_dir" "helper preload: systemctl start failed; plain stock fallback"
     return 1
   fi
-  wm_log "$_dir" "stock relaunch with helper capture preload service=$_svc synthetic=off"
+  wm_log "$_dir" "stock relaunch with helper capture preload service=$_svc synthetic_b2=$_synth"
   _elapsed=0
   while [ "$_elapsed" -lt "$_wait" ]; do
     if wm_stock_process_seen; then

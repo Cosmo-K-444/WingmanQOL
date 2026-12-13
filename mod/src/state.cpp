@@ -15,6 +15,8 @@
 #include <cmath>
 #include <chrono>
 #include <thread>
+#include <cstdio>
+#include <cstdlib>
 
 namespace wingman {
 namespace {
@@ -864,16 +866,48 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
       }
     }
     else if (name == "remote_tap") {
-      // Recognised, honestly not applied: B1-B3/encoder/mode dispatch
-      // needs helper surface injection with measured IDs.
+      // B2 measured 13 Dec 2026 (channel 1 note 13, 32-byte
+      // record): write the single-press trigger file the helper
+      // inside stock watches. The helper itself enforces every
+      // gate (settings armed, fingerprint, fresh trigger as
+      // heartbeat, watchdog release), so writing the trigger
+      // here can never press anything on its own. Honestly
+      // applied:false until Kramer confirms Tune on hardware.
+      // Every other key stays unpinned, IDs unmeasured.
       std::string key = cmd.getString("key");
       modelUpdated = false; applied = false;
-      reason = "remote_tap " + key +
-               " not applied: helper dispatch unpinned "
-               "(control IDs unmeasured)";
       result = Json::makeObject(); hasResult = true;
       result.set("key", Json::makeString(key));
-      result.set("helper", Json::makeString("skeleton, flag off"));
+      if (key == "b2") {
+        const char* env = std::getenv("WINGMAN_HELPER_TRIGGER_PATH");
+        std::string path = (env && *env) ? env
+                                         : "/tmp/wingman-helper-trigger";
+        int64_t seq = std::chrono::duration_cast<
+                          std::chrono::milliseconds>(
+                          std::chrono::system_clock::now()
+                              .time_since_epoch())
+                          .count();
+        std::string tmp = path + ".tmp";
+        bool wrote = false;
+        if (FILE* f = std::fopen(tmp.c_str(), "w")) {
+          std::fprintf(f, "b2 %lld\n", static_cast<long long>(seq));
+          wrote = std::fclose(f) == 0 &&
+                  std::rename(tmp.c_str(), path.c_str()) == 0;
+        }
+        reason = wrote
+            ? "synthetic B2 trigger sent to helper (single pretend "
+              "press, channel 1 note 13; hardware verify pending, "
+              "confirm Tune on device screen)"
+            : "synthetic B2 trigger file could not be written";
+        result.set("helper", Json::makeString(
+                                 wrote ? "trigger sent, verify pending"
+                                       : "trigger write failed"));
+      } else {
+        reason = "remote_tap " + key +
+                 " not applied: helper dispatch unpinned "
+                 "(control ID unmeasured)";
+        result.set("helper", Json::makeString("capture only, flag off"));
+      }
     }
     else if (name == "set_midi_settings") {
       // User-confirmed stock MIDI settings checklist (item: settings

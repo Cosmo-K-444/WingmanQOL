@@ -354,6 +354,23 @@ if [ -f /proc/asound/cards ] && grep -q 'Control Surface' /proc/asound/cards; th
 check "supervisor never guesses midiC0D0" no "$r"
 case "$hlog" in *"start ac50.service"*"unset-environment LD_PRELOAD"*) r=yes ;; *) r=no ;; esac
 check "stock started then manager env unset" yes "$r"
+# Synthetic B2 armed only by explicit settings with measured note.
+printf 'helper.enabled=true\nhelper.synthetic_b2=true\nhelper.b2_note=13\n' > "$TMP/helpmod/settings.conf"
+: > "$TMP/helper-systemctl.log"
+PATH="$TMP/stubbin:$PATH" wm_relaunch_stock_with_helper "$TMP/helpmod" \
+    ac50.service /nope/launch-ac50 3 "$TMP/preload.so" \
+    "$TMP/helpmod/logs/surface-capture.log" 1.4.0.8 abc123 >/dev/null 2>&1
+hlog=$(cat "$TMP/helper-systemctl.log")
+case "$hlog" in *"WINGMAN_HELPER_ENABLE=1"*"WINGMAN_HELPER_SYNTH_B2=1"*"WINGMAN_HELPER_B2_NOTE=13"*"WINGMAN_HELPER_B2_CHANNEL=0"*"WINGMAN_HELPER_TRIGGER_PATH=/tmp/wingman-helper-trigger"*) r=yes ;; *) r=no ;; esac
+check "armed settings pass synthetic B2 env note 13 ch1 trigger" yes "$r"
+printf 'helper.enabled=true\nhelper.synthetic_b2=true\nhelper.b2_note=42\n' > "$TMP/helpmod/settings.conf"
+: > "$TMP/helper-systemctl.log"
+PATH="$TMP/stubbin:$PATH" wm_relaunch_stock_with_helper "$TMP/helpmod" \
+    ac50.service /nope/launch-ac50 3 "$TMP/preload.so" \
+    "$TMP/helpmod/logs/surface-capture.log" 1.4.0.8 abc123 >/dev/null 2>&1
+hlog=$(cat "$TMP/helper-systemctl.log")
+case "$hlog" in *"WINGMAN_HELPER_SYNTH_B2=0"*) r=yes ;; *) r=no ;; esac
+check "wrong b2_note in settings forces synthetic off" yes "$r"
 # set-environment failure: no start attempted, caller falls back plain.
 cat > "$TMP/stubbin/systemctl" <<EOF
 #!/bin/sh

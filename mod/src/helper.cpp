@@ -35,6 +35,7 @@ Config configFromEnv() {
   c.firmware = envStr("WINGMAN_FIRMWARE");
   c.stockHash = envStr("WINGMAN_STOCK_BINARY_HASH");
   c.heartbeatTimeoutMs = envInt("WINGMAN_HELPER_HEARTBEAT_MS", 3000);
+  c.triggerPath = envStr("WINGMAN_HELPER_TRIGGER_PATH");
   return c;
 }
 }  // namespace wingman::helper
