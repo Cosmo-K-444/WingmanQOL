@@ -193,3 +193,73 @@ deviation: stock-side validity of authored decoy is not
 hardware-proven, and helper does not yet reopen protected
 temp project. Real temp data is preserved aside regardless;
 hardware boot must confirm stock accepts decoy temp place.
+
+## Measured surface identities (13 Dec 2026, hardware session)
+
+Method: one control at a time on firmware 1.4.0.8 with the
+0.9.2 helper capture live, Kramer reporting the screen or pad
+result in his own words after each cue, and each identity read
+from the newest panel-to-stock records in
+`WingmanQOL/logs/surface-capture.log`. Every record is the
+32-byte panel wrapper with the MIDI bytes at offset 16. Button
+presses send velocity 127 and releases send velocity 0. No
+synthetic sends were made during the measurement session, and
+nothing was saved.
+
+- B1 is channel 1, note 12. Kramer reported the Trim screen.
+- B2 is channel 1, note 13. The companion pretend-press
+  changed the screen to Tune, and Kramer confirmed the change
+  with his own eyes without touching the unit.
+- B3 is channel 1, note 14. Kramer reported the Filter screen.
+- SHIFT alone is channel 1, note 49. The screen stayed on
+  Filter, and SHIFT-held combinations remain a separate pass.
+- PAD FX is channel 1, note 1. Kramer reported the Latch
+  screen.
+- KNOB FX is channel 1, note 0. The screen stayed on Latch,
+  with Frequency and Resonance shown at the bottom.
+- SAMPLE is channel 1, note 6. Kramer's photo showed the A01
+  Fav Kick sample screen.
+- SEQ is channel 1, note 7. Kramer's photo showed the Seq A01
+  screen at 75 BPM.
+- MUTE is channel 1, note 43, measured twice. The first press
+  lit all pads yellow with the screen unchanged, and the
+  second press released the yellow lights with the screen
+  unchanged.
+- STOP is channel 1, note 81, measured in the stopped state
+  and again during the Disk Too Slow recovery. The double
+  STOP press in that recovery began its second press about
+  230 milliseconds after the first.
+- PLAY is channel 1, note 82. Playback started from the real
+  project, and the Disk Too Slow warning appeared, which
+  remains a separate finding for later investigation.
+- K1 is channel 1, control change 16, sending absolute values
+  that step by one, increasing clockwise and decreasing
+  counter-clockwise.
+- K2 is channel 1, control change 17, sending absolute
+  values. It started at the maximum value of 127, stepped
+  down to 117, and stepped back up by one to 118.
+- K3 is channel 1, control change 18, sending absolute values
+  that step by one, increasing clockwise and decreasing
+  counter-clockwise.
+- The main encoder turn is channel 1, control change 100,
+  sending relative steps, with clockwise sending value 1 per
+  click and counter-clockwise sending value 127 per click.
+- The main encoder push is channel 1, note 111, with no
+  screen change reported.
+- The fader is channel 1, control change 20, sending absolute
+  values that step by one. The upward move stepped from value
+  55 through value 71, and the return move stepped down from
+  value 70 through value 56, while Kramer reported that the
+  volume bar on the left changed. The fader therefore ended
+  two steps above its implied starting value of 54, although
+  nothing was saved.
+
+Honest details that stay attached to this session are that the
+knob return turns did not restore the exact starting values,
+because K1 ended two steps high, K2 ended nine steps below its
+maximum starting value, and K3 ended eight steps low, and that
+the Disk Too Slow warning interrupted playback and needed a B2
+tap on OK plus a double STOP press to recover. The wedge
+count also remains two measured boots with Reference-mod boot order
+and MAC pinning off, and MAC pinning A/B testing remains the
+next wedge step.
