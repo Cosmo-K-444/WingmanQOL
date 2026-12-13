@@ -38,7 +38,7 @@ struct SeqEvent {
 static_assert(sizeof(SeqEvent) == 28, "snd_seq_event_t ABI size");
 
 enum : uint8_t {
-  kEvNoteOn = 6, kEvNoteOff = 7, kEvPgmChange = 11,
+  kEvNoteOn = 6, kEvNoteOff = 7, kEvController = 10, kEvPgmChange = 11,
   kEvStart = 30, kEvStop = 32, kEvClock = 36,
 };
 constexpr uint8_t kQueueDirect = 253;  // SND_SEQ_QUEUE_DIRECT
@@ -229,6 +229,12 @@ class AlsaMidiBackend : public MidiBackend {
         e.type = kEvPgmChange;
         e.data.control.channel = static_cast<uint8_t>(ev.channel);
         e.data.control.value = ev.data1;
+        break;
+      case MidiEvent::Kind::ControlChange:
+        e.type = kEvController;
+        e.data.control.channel = static_cast<uint8_t>(ev.channel);
+        e.data.control.param = static_cast<uint32_t>(ev.data1);
+        e.data.control.value = ev.data2;
         break;
       case MidiEvent::Kind::Start: e.type = kEvStart; break;
       case MidiEvent::Kind::Stop: e.type = kEvStop; break;

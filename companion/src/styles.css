@@ -314,3 +314,11 @@ footer { font-size:.8rem; padding:0 .3rem .2rem; }
 @media (max-width: 860px) {
   .inspector-panel { max-height:none; overflow-y:visible; }
 }
+
+.sequence-flash { position:fixed; top:4.5rem; left:50%; transform:translateX(-50%); z-index:50;
+  background:#141821; border:1px solid var(--accent); border-radius:10px; padding:.8rem 1.4rem;
+  font-size:1.15rem; font-weight:600; box-shadow:0 8px 30px rgba(0,0,0,.5); }
+.compact-mirror-knobs { align-items:start; justify-items:center; }
+.encoder-knob { display:grid; justify-items:center; gap:.25rem; }
+.chop-assign-preview { display:grid; gap:.3rem; margin:.5rem 0; }
+.chop-assign-preview li { display:flex; gap:.5rem; align-items:center; flex-wrap:wrap; }

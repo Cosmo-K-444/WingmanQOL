@@ -14,6 +14,7 @@ import {
   SettingsPanel, TrackViewPhase3Panel,
 } from './components/Phase3Panels';
 import { MirrorPanel, RoutingPanel } from './components/RoutingMirror';
+import { useDoubleTap } from './components/doubleTap';
 import logoMark from './assets/wingmanqol-icon-128.png';
 
 /** Slim transport bar: play/stop, BPM knob, sequence, metronome
@@ -22,11 +23,15 @@ import logoMark from './assets/wingmanqol-icon-128.png';
 function Transport() {
   const s = useStore();
   const t = s.state.transport, m = s.state.metronome;
+  const playTap = useDoubleTap(s.play);
+  const stopTap = useDoubleTap(s.stop, s.stopAll);
+  const metroTap = useDoubleTap(() => s.setMetronome({ on: !m.on }));
   return <header className="transport">
     <div className="brand"><strong>Wingman<span className="brand-qol">QOL</span></strong><span>Companion</span></div>
     <div className="row">
-      <button className="play" onClick={s.play} aria-label="Play">▶</button>
-      <button onClick={s.stop} aria-label="Stop">■</button>
+      <button className="play" onClick={playTap} aria-label="Play">▶</button>
+      <button onClick={stopTap} aria-label="Stop (double-press: stop all)" title="Stop — double-press stops all playback">■</button>
+      <button className={s.shiftHeld ? 'toggle on' : 'toggle'} aria-pressed={s.shiftHeld} onClick={() => s.setShift(!s.shiftHeld)} title="SHIFT latch (or hold keyboard Shift)">SHIFT</button>
     </div>
     <Knob label="BPM" size="small" value={t.bpm} min={30} max={300} step={1}
       defaultValue={92} format={(v) => String(Math.round(v))}
@@ -37,11 +42,12 @@ function Transport() {
           <option key={q.id} value={q.id}>{q.name} ({q.bars} bars)</option>))}
       </select></label>
     <button className={m.on ? 'toggle on' : 'toggle'} aria-pressed={m.on}
-      onClick={() => s.setMetronome({ on: !m.on })}>
+      onClick={metroTap}>
       Metronome {m.on ? 'on' : 'off'}
     </button>
-    <span className={s.mode === 'connected' ? 'badge ok' : 'badge'}>
-      {s.mode === 'connected' ? 'Unit connected' : 'Mock mode'}</span>
+    <span className={s.mode === 'connected' ? 'badge ok' : 'badge warn-badge'}
+      title={s.lastSeenAt ? `Last unit response ${new Date(s.lastSeenAt).toLocaleTimeString()}` : 'No unit response yet'}>
+      {s.mode === 'connected' ? 'Unit connected' : 'Mock mode — not connected'}</span>
     <span className="badge" title={s.state.pageSyncReason}>
       Page sync applied: {String(s.state.pageSyncApplied)}
     </span>
@@ -65,7 +71,7 @@ function Sidebar() {
         title={p.id === mpcPage && p.id !== page
           ? `${p.label} (unit is on this page)`
           : p.label}
-        onClick={() => setPage(p.id)}>
+        onClick={() => { if (!useStore.getState().shiftHeld) setPage(p.id); else useStore.getState().remoteTap(`page_${p.id}`); }}>
         <span>{p.label}</span>
         {p.id === mpcPage && <small className="mpc-dot" aria-label="unit page">●</small>}
       </button>
@@ -148,9 +154,17 @@ function usePlayhead() {
 export default function App() {
   usePlayhead();
   useEffect(() => { void useStore.getState().connect(); }, []);
+  useEffect(() => {
+    const down = (e: KeyboardEvent) => { if (e.key === 'Shift') useStore.getState().setShift(true); };
+    const up = (e: KeyboardEvent) => { if (e.key === 'Shift') useStore.getState().setShift(false); };
+    window.addEventListener('keydown', down); window.addEventListener('keyup', up);
+    return () => { window.removeEventListener('keydown', down); window.removeEventListener('keyup', up); };
+  }, []);
+  const sequenceFlash = useStore((s) => s.sequenceFlash);
   const page = useStore((s) => s.state.companionPage);
   return <div className="app">
     <Transport />
+    {sequenceFlash && <div className="sequence-flash" role="status">{sequenceFlash}</div>}
     <AppliedBanner />
     <div className="shell">
       <Sidebar />

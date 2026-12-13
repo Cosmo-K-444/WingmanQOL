@@ -20,12 +20,15 @@ interface Store {
   selectedTrack: number; selectedPad: number; playheadBeat: number; activePad: number | null;
   files: FileNode[];
   helperStatus: string; log: string[]; lastResult: LastResult | null;
+  shiftHeld: boolean; sequenceFlash: string | null;
+  lastSeenAt: number | null; manualMock: boolean;
+  setShift: (v: boolean) => void; remoteTap: (key: string) => void;
   setUnitUrl: (v: string) => void;
   applyState: (raw: unknown) => void; note: (m: string) => void;
   dismissResult: () => void;
   command: (cmd: Record<string, unknown>, apply: (s: UnitState) => UnitState,
     onResult?: (result: CommandResult, s: UnitState) => UnitState) => Promise<CommandResult | null>;
-  play: () => void; stop: () => void; setBpm: (bpm: number) => void; selectSequence: (n: number) => void;
+  play: () => void; stop: () => void; stopAll: () => void; setBpm: (bpm: number) => void; selectSequence: (n: number) => void;
   setSequenceBars: (bars: number) => void;
   triggerPad: (id: number) => void; selectTrack: (id: number) => void; selectPad: (id: number) => void;
   setTrack: (id: number, patch: Partial<Track>) => void;
@@ -42,7 +45,7 @@ interface Store {
   detectChop: () => Promise<void>;
   nudgeSlice: (sliceId: string, deltaMs: number) => void;
   assignSlice: (sliceId: string, pad: number | null) => void;
-  autoAssignChop: () => void;
+  autoAssignChop: (plan?: { sliceId: string; bank: string; pad: number }[]) => void;
   setTuner: (patch: Partial<TunerState>) => void;
   setMetronome: (patch: Partial<MetronomeState>) => void;
   setPage: (page: PageId) => void;
@@ -74,9 +77,20 @@ let ws: WebSocket | null = null;
 let cancelClickPreview: (() => void) | null = null;
 const stopClickPreview = () => { cancelClickPreview?.(); cancelClickPreview = null; };
 let commandSeq = 0;
+let pollTimer: number | null = null;
+let reconnectTimer: number | null = null;
 let noteSeq = 0;
 const newNoteId = () => `n-${Date.now().toString(36)}-${++noteSeq}`;
 const wireNoteId = (id: string): number | string => (/^\d+$/.test(id) ? Number(id) : id);
+
+function scheduleReconnect() {
+  if (reconnectTimer || typeof window === 'undefined') return;
+  reconnectTimer = window.setTimeout(() => {
+    reconnectTimer = null;
+    const s = useStore.getState();
+    if (s.mode !== 'connected' && !s.manualMock) void s.connect();
+  }, 4000);
+}
 
 export const useStore = create<Store>((set, get) => ({
   state: mockState(), mode: 'mock',
@@ -87,7 +101,14 @@ export const useStore = create<Store>((set, get) => ({
   files: mockFiles,
   helperStatus: 'Not checked yet',
   log: ['Connecting to the unit automatically; mock mode if unreachable.'],
-  lastResult: null,
+  lastResult: null, shiftHeld: false, sequenceFlash: null,
+  lastSeenAt: null, manualMock: false,
+  setShift: (shiftHeld) => set({ shiftHeld }),
+  remoteTap: (key) => {
+    const combo = get().shiftHeld ? `shift+${key}` : key;
+    void get().command({ type: 'remote_tap', key: combo, shift: get().shiftHeld }, (s) => s);
+    get().note(`Remote tap: ${combo} (applied:false until page dispatch is pinned)`);
+  },
   setUnitUrl: (v) => set({ unitUrl: v }),
   // Merge a pushed snapshot over the local model: fields the service does
   // not report (chop settings, tuner) keep their local values.
@@ -175,11 +196,21 @@ export const useStore = create<Store>((set, get) => ({
       s.transport.playing = false; s.songPlaying = false; return s;
     });
   },
+  stopAll: () => {
+    stopClickPreview(); set({ playheadBeat: 0 });
+    void get().command({ type: 'stop_all' }, (s) => {
+      s.transport.playing = false; s.songPlaying = false; return s;
+    });
+    get().note('Stop-all (double-press Stop): transport stop + all-sound-off.');
+  },
   setBpm: (bpm) => {
     const v = Math.max(30, Math.min(300, Math.round(bpm) || 92));
     void get().command({ type: 'set_bpm', bpm: v }, (s) => { s.transport.bpm = v; return s; });
   },
   selectSequence: (n) => {
+    const name = get().state.sequences.find((q) => q.id === n)?.name ?? `Sequence ${n}`;
+    set({ sequenceFlash: `Sequence: ${name}` });
+    window.setTimeout(() => { if (get().sequenceFlash === `Sequence: ${name}`) set({ sequenceFlash: null }); }, 1600);
     void get().command({ type: 'select_sequence', sequence: n }, (s) => {
       // F17/F18: store live bars/mutes on the outgoing sequence,
       // recall the incoming sequence's bars and mutes.
@@ -209,6 +240,7 @@ export const useStore = create<Store>((set, get) => ({
     });
   },
   triggerPad: (id) => {
+    if (get().shiftHeld) { get().selectPad(id); get().note(`SHIFT+PAD ${id}: select only (device combo audit pending pinning)`); return; }
     const pad = get().state.pads.find((p) => p.id === id);
     set({ selectedPad: id, activePad: id });
     window.setTimeout(() => { if (get().activePad === id) set({ activePad: null }); }, 180);
@@ -612,39 +644,43 @@ export const useStore = create<Store>((set, get) => ({
     }, apply);
   },
 
-  autoAssignChop: () => {
-    const { chop } = get().state;
-    const capacity = Math.max(0, 16 - chop.autoAssignStartPad + 1);
-    const assigned = chop.slices.slice(0, capacity);
+  autoAssignChop: (plan) => {
+    const { chop, pads } = get().state;
+    // Default plan: next empty pads from the chosen first pad.
+    const empty = pads.filter((x) => !x.sample.name && x.id >= chop.autoAssignStartPad).map((x) => x.id);
+    const assignments = plan ?? chop.slices.map((slice, i) => ({
+      sliceId: slice.id, bank: 'A', pad: empty[i] ?? Math.min(16, chop.autoAssignStartPad + i),
+    }));
+    const byId = new Map(assignments.map((a) => [a.sliceId, a]));
+    const assigned = chop.slices.filter((s) => byId.has(s.id));
     void get().command({
-      type: 'chop_assign', confirm: true, startPad: chop.autoAssignStartPad,
+      type: 'chop_assign', confirm: true, startPad: assignments[0]?.pad ?? chop.autoAssignStartPad,
       sample: chop.sourcePath, path: chop.sourcePath,
+      assignments,
       slices: assigned.map((slice) => ({
         startSample: slice.startSample ?? Math.round(slice.start * 441000),
         endSample: slice.endSample ?? Math.round(slice.end * 441000),
         peak: slice.peak ?? 0, rms: slice.rms ?? 0,
+        assignedBank: byId.get(slice.id)?.bank, assignedPad: byId.get(slice.id)?.pad,
       })),
     }, (s) => {
-      assigned.forEach((slice, i) => {
-        const padId = chop.autoAssignStartPad + i;
+      assigned.forEach((slice) => {
+        const a = byId.get(slice.id); if (!a) return;
         const target = s.chop.slices.find((x) => x.id === slice.id);
-        const padState = s.pads.find((p) => p.id === padId);
+        const padState = a.bank === 'A' ? s.pads.find((x) => x.id === a.pad) : undefined;
+        if (target) target.assignedPad = a.pad;
         if (target && padState) {
-          target.assignedPad = padId;
           padState.sample.name = s.chop.sourceName || padState.sample.name;
           padState.sample.path = s.chop.sourcePath || padState.sample.path;
           padState.sample.trimStart = target.start;
           padState.sample.trimEnd = target.end;
-          padState.sample.startSample = target.startSample ?? padState.sample.startSample;
-          padState.sample.endSample = target.endSample ?? padState.sample.endSample;
           padState.sample.sliceIndex = target.index - 1;
           padState.sample.loop = false;
         }
       });
       return s;
     });
-    const skipped = chop.slices.length - assigned.length;
-    get().note(`Auto-assign (model): ${assigned.length} slices to pads ${chop.autoAssignStartPad}–${chop.autoAssignStartPad + assigned.length - 1}${skipped > 0 ? `; ${skipped} slices left unassigned (past pad 16)` : ''}.`);
+    get().note(`Auto-assign (model): ${assignments.map((a, i) => `slice ${i + 1}→${a.bank}${a.pad}`).join(', ')}. Bank overflow beyond A is model-only until bank dispatch is pinned.`);
   },
 
   setTuner: (patch) => {
@@ -929,37 +965,45 @@ export const useStore = create<Store>((set, get) => ({
 
   connect: async () => {
     const { unitUrl } = get();
-    set({ status: `Connecting to ${unitUrl}…` });
+    set({ status: `Connecting to ${unitUrl}…`, manualMock: false });
     try {
-      // No local fallback on first connect: mock notes/trim must not be
-      // presented as the unit's state. Missing Phase 2 fields default.
       const s = await fetchState(unitUrl);
       ws?.close();
       ws = openEvents(unitUrl,
-        (raw) => get().applyState(raw),
-        () => {
-          if (get().mode === 'connected') {
-            set({ status: 'Event stream closed — state may be stale' });
-          }
-        });
+        (raw) => { get().applyState(raw); set({ lastSeenAt: Date.now() }); },
+        () => { if (get().mode === 'connected') set({ status: 'Event stream closed — polling for unit' }); });
       set({
         state: { ...s, unit: { ...s.unit, connected: true } },
         mode: 'connected', status: `Connected to ${unitUrl}`, lastResult: null,
+        lastSeenAt: Date.now(),
         selectedTrack: s.tracks.some((t) => t.id === s.selection.track) ? s.selection.track : 1,
         selectedPad: s.selection.pad,
       });
+      if (pollTimer) window.clearInterval(pollTimer);
+      pollTimer = window.setInterval(() => {
+        if (get().mode !== 'connected') return;
+        fetchState(get().unitUrl)
+          .then((fresh) => { get().applyState(fresh); set({ lastSeenAt: Date.now() }); })
+          .catch(() => {
+            // Truthful badge: a failed poll means disconnected/mock,
+            // never "Unit connected". Auto-reconnect with backoff.
+            set({ mode: 'mock', status: 'Unit unreachable — mock mode, auto-reconnecting…' });
+            get().note('Unit unreachable (reboot/replug?). Mock mode; auto-reconnect running.');
+            scheduleReconnect();
+          });
+      }, 5000);
       get().note('Connected. Commands now go to the unit; the banner reports applied vs model-only.');
     } catch (e) {
-      set({
-        status: `Could not connect (${e instanceof Error ? e.message : 'network error'}). Still in mock mode.`,
-      });
+      set({ mode: 'mock',
+        status: `Could not connect (${e instanceof Error ? e.message : 'network error'}). Mock mode — auto-reconnecting.` });
+      scheduleReconnect();
     }
   },
   useMock: () => {
     ws?.close();
     ws = null;
     set({
-      mode: 'mock', state: mockState(), status: 'Mock mode — no unit needed',
+      mode: 'mock', manualMock: true, state: mockState(), status: 'Mock mode — no unit needed (manual)',
       playheadBeat: 0, lastResult: null, selectedTrack: 1, selectedPad: 1,
     });
   },

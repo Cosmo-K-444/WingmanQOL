@@ -109,6 +109,13 @@ Audit of this build:
    state, so nothing is stranded when the companion closes.
 5. Model-only features (tracks/notes/etc.) still report
    `applied: false`; they never claimed a standalone change.
+6. 0.5.0 refinements audit: double-tap Stop sends plain MIDI
+   stop-all (standalone device behaviour); SHIFT combos and
+   remote taps stay `applied: false` until dispatch pins;
+   sequence flash is companion-only interim (flagged, device
+   flash pending Remote Screen evidence); Chop assignment
+   preview/bank overflow is model-only; connection badge and
+   auto-reconnect change no unit state.
 
 7. Nothing is flashed. Card out = stock. "No" at boot = stock.
 

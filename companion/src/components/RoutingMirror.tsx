@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { useStore } from '../store';
 import { fetchScreenshot } from '../api';
+import Knob from './Knob';
+import { useDoubleTap } from './doubleTap';
 
 const HELPER_HEALTH = 'http://127.0.0.1:47821/health';
 
@@ -27,20 +29,36 @@ function ScreenContent({ shot, liveHint }: { shot: string | null; liveHint: stri
  * remote_tap command through the store, same as the full Mirror page.
  */
 export function CompactMirror() {
-  const command = useStore((s) => s.command); const note = useStore((s) => s.note);
-  const tap = (key: string) => { command({ type: 'remote_tap', key }, (s) => s); note(`Remote tap: ${key}`); };
+  const remoteTap = useStore((s) => s.remoteTap);
+  const [vals, setVals] = useState<Record<string, number>>({ k1: 0.5, k2: 0.5, k3: 0.5, encoder: 0 });
+  const b1 = useDoubleTap(() => remoteTap('b1'));
+  const b2 = useDoubleTap(() => remoteTap('b2'));
+  const b3 = useDoubleTap(() => remoteTap('b3'));
+  const encPush = useDoubleTap(() => remoteTap('encoder_push'));
+  const turn = (key: string) => (v: number) => {
+    setVals((s) => ({ ...s, [key]: v }));
+    remoteTap(`${key}_turn`);
+  };
   return <div className="compact-mirror">
     <div className="compact-mirror-row compact-mirror-row-top">
-      {['b1', 'b2', 'b3'].map((k) => (
-        <button key={k} onClick={() => tap(k)} aria-label={`Remote ${k.toUpperCase()}`}>{k.toUpperCase()}</button>))}
+      <button onClick={b1} aria-label="Remote B1">B1</button>
+      <button onClick={b2} aria-label="Remote B2">B2</button>
+      <button onClick={b3} aria-label="Remote B3">B3</button>
     </div>
     <div className="compact-mirror-screen">
       <ScreenContent shot={null} liveHint="Open the Mirror page for a live frame" />
     </div>
-    <div className="compact-mirror-row compact-mirror-row-bottom">
-      {['k1', 'k2', 'k3'].map((k) => (
-        <button key={k} onClick={() => tap(k)} aria-label={`Remote ${k.toUpperCase()}`}>{k.toUpperCase()}</button>))}
-      <button onClick={() => tap('encoder')} aria-label="Remote encoder">Encoder</button>
+    <div className="compact-mirror-row compact-mirror-row-bottom compact-mirror-knobs">
+      {(['k1', 'k2', 'k3'] as const).map((k) => (
+        <Knob key={k} label={k.toUpperCase()} size="small" value={vals[k]} min={0} max={1}
+          step={0.01} defaultValue={0.5} format={() => ''}
+          ariaLabel={`Remote ${k.toUpperCase()} knob`} onChange={turn(k)} />))}
+      <span className="encoder-knob">
+        <Knob label="Encoder" size="small" value={vals.encoder} min={0} max={1}
+          step={0.01} defaultValue={0} format={() => ''}
+          ariaLabel="Remote encoder knob" onChange={turn('encoder')} />
+        <button onClick={encPush} aria-label="Push encoder">Push</button>
+      </span>
     </div>
   </div>;
 }

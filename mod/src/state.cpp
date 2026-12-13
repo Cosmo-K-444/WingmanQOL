@@ -825,13 +825,30 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
         hasResult = true;
       }
     }
-    else if (name == "stop") {
+    else if (name == "stop" || name == "stop_all") {
+      // stop_all mirrors the device double-press Stop: transport stop
+      // plus all-sound-off/all-notes-off and pad note-offs so long
+      // samples do not ring on. Plain MIDI, usable standalone.
+      const bool all = name == "stop_all";
       playing_ = false; songPlaying_ = false;
       modelUpdated = true; reason = kTransportReason;
       stopClockUnlocked();
       std::string merr;
       MidiEvent stop; stop.kind = MidiEvent::Kind::Stop;
-      if (sendMidiUnlocked(stop, merr)) {
+      bool sent = sendMidiUnlocked(stop, merr);
+      if (all && sent) {
+        for (int cc : {120, 123}) {
+          MidiEvent e; e.kind = MidiEvent::Kind::ControlChange;
+          e.channel = 0; e.data1 = cc; e.data2 = 0;
+          sent = sendMidiUnlocked(e, merr) && sent;
+        }
+        for (int note = 36; note <= 51; ++note) {
+          MidiEvent e; e.kind = MidiEvent::Kind::NoteOff;
+          e.channel = 0; e.data1 = note;
+          sent = sendMidiUnlocked(e, merr) && sent;
+        }
+      }
+      if (sent) {
         applied = true; reason = kMidiAppliedReason;
       } else {
         reason = std::string(kTransportReason) + " (" + merr + ")";

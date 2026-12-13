@@ -28,6 +28,7 @@ export const TOOLS = [
   ['screenshot', 'Unit screen image (PNG from the unit; placeholder in mock mode).', obj()],
   ['play', 'Start playback via MIDI Start+Clock to stock (applied:true when MIDI route ready).', obj()],
   ['stop', 'Stop playback. Always allowed.', obj()],
+  ['stop_all', 'Stop all playback (device double-press Stop): transport stop + all-sound-off. Always allowed.', obj()],
   ['trigger_pad', 'Trigger a pad (1-16) via MIDI ch1 notes 36-51, optional velocity 0-1.', obj({ pad: int, velocity: num }, ['pad'])],
   ['set_bpm', 'Set tempo, 30-300 BPM.', obj({ bpm: num }, ['bpm'])],
   ['select_sequence', 'Select sequence by id via MIDI Program Change (sequence-1).', obj({ sequence: int }, ['sequence'])],
@@ -125,7 +126,7 @@ export const PHASE3_TOOLS = new Set([
   'erase_automation', 'clear_automation',
   'get_midi_status', 'set_midi_settings',
   // Envelope-preserving unit mapping for MIDI-applied commands:
-  'play', 'stop', 'trigger_pad', 'select_sequence', 'set_bpm',
+  'play', 'stop', 'stop_all', 'trigger_pad', 'select_sequence', 'set_bpm',
 ]);
 export const PHASE2_TOOLS = new Set([
   'rename_track', 'set_track_pan', 'duplicate_track', 'clear_track',
@@ -304,7 +305,7 @@ async function callTool(name, args = {}) {
       }
       return out;
     }
-    case 'stop': s.transport.playing = false; return clone(s);
+    case 'stop': case 'stop_all': s.transport.playing = false; return clone(s);
     case 'trigger_pad': { const p = needPad(args.pad); mock.lastTriggeredPad = { pad: p.id, velocity: clamp01(args.velocity ?? 1, 'velocity'), at: new Date().toISOString() }; mock.selection.pad = p.id; return { triggered: mock.lastTriggeredPad, state: clone(s) }; }
     case 'set_bpm': if (!(args.bpm >= 30 && args.bpm <= 300)) fail('bpm must be 30-300'); s.transport.bpm = args.bpm; return clone(s);
     case 'select_sequence': {

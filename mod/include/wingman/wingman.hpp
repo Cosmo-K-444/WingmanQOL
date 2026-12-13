@@ -16,7 +16,7 @@
 
 namespace wingman {
 
-inline const char* kModVersion = "0.4.1-padfix";
+inline const char* kModVersion = "0.5.0-refinements";
 inline const char* kTargetFirmware = "1.4.0.8";
 inline const char* kModFolderName = "WingmanQOL";
 inline const char* kSidecarExtension = ".wmqol";
@@ -316,7 +316,7 @@ bool mdnsQueryAsksFor(const std::vector<uint8_t>& packet,
 // Change = Sequence. The unit-side backend sends via the ALSA
 // sequencer to stock's input port (dlopen libasound, no link dep).
 struct MidiEvent {
-  enum class Kind { NoteOn, NoteOff, ProgramChange, Start, Clock, Stop };
+  enum class Kind { NoteOn, NoteOff, ProgramChange, ControlChange, Start, Clock, Stop };
   Kind kind;
   int channel = 0;   // 0-based
   int data1 = 0;     // note / program

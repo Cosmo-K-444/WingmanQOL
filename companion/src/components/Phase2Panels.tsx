@@ -469,6 +469,23 @@ export function SamplePanel() {
 /* F10 Chop panel                                                      */
 /* ------------------------------------------------------------------ */
 
+
+export interface ChopAssignment { sliceId: string; bank: string; pad: number; occupied: boolean }
+/** Melodee-style assignment plan: next empty pads from the first pad,
+ *  overflow to next bank, wrap to first bank, then occupied fallback. */
+export function chopAssignmentPlan(
+  slices: { id: string }[], pads: { id: number; sample: { name: string } }[], firstPad: number,
+): ChopAssignment[] {
+  const occupiedA = new Set(pads.filter((x) => x.sample.name).map((x) => x.id));
+  const cand: { bank: string; pad: number; occupied: boolean }[] = [];
+  for (let pad = firstPad; pad <= 16; pad++) if (!occupiedA.has(pad)) cand.push({ bank: 'A', pad, occupied: false });
+  for (const bank of ['B', 'C', 'D']) for (let pad = 1; pad <= 16; pad++) cand.push({ bank, pad, occupied: false });
+  for (let pad = 1; pad < firstPad; pad++) if (!occupiedA.has(pad)) cand.push({ bank: 'A', pad, occupied: false });
+  for (let pad = firstPad; pad <= 16; pad++) if (occupiedA.has(pad)) cand.push({ bank: 'A', pad, occupied: true });
+  for (let pad = 1; pad < firstPad; pad++) if (occupiedA.has(pad)) cand.push({ bank: 'A', pad, occupied: true });
+  return slices.map((s, i) => ({ sliceId: s.id, ...(cand[i] ?? { bank: 'A', pad: 16, occupied: true }) }));
+}
+
 export function ChopPanel() {
   const chop = useStore((s) => s.state.chop);
   const pads = useStore((s) => s.state.pads);
@@ -478,6 +495,12 @@ export function ChopPanel() {
   const assignSlice = useStore((s) => s.assignSlice);
   const autoAssignChop = useStore((s) => s.autoAssignChop);
   const selectPad = useStore((s) => s.selectPad);
+  const [overrides, setOverrides] = useState<Record<string, string>>({});
+  const plan = chopAssignmentPlan(chop.slices, pads, chop.autoAssignStartPad).map((a) => {
+    const o = overrides[a.sliceId];
+    return o ? { ...a, bank: o[0], pad: Number(o.slice(1)),
+      occupied: o[0] === 'A' && Boolean(pads.find((x) => x.id === Number(o.slice(1)))?.sample.name) } : a;
+  });
 
   const source = pads.find((p) => p.id === chop.sourcePad);
   const dur = source?.sample.durationSec || 0;
@@ -490,18 +513,23 @@ export function ChopPanel() {
       </div>
 
       <div className="control-grid">
-        <label>Source pad
-          <select value={chop.sourcePad} onChange={(e) => {
-            const id = Number(e.target.value);
-            const p = pads.find((x) => x.id === id);
-            setChop({ sourcePad: id, sourceName: p?.sample.name ?? '', sourcePath: p?.sample.path ?? '' });
-            selectPad(id);
-          }}>
-            {pads.map((p) => (
-              <option key={p.id} value={p.id}>{p.id}. {p.name}{p.sample.name ? ` — ${p.sample.name}` : ''}</option>
-            ))}
-          </select>
-        </label>
+        <span className="row wrap">
+          <label>Source pad (sample to chop)
+            <select value={chop.sourcePad} onChange={(e) => {
+              const id = Number(e.target.value);
+              const p = pads.find((x) => x.id === id);
+              setChop({ sourcePad: id, sourceName: p?.sample.name ?? '', sourcePath: p?.sample.path ?? '' });
+              selectPad(id);
+            }}>
+              {pads.map((p) => (
+                <option key={p.id} value={p.id}>{p.name}{p.sample.name ? ` — ${p.sample.name}` : ''}</option>
+              ))}
+            </select>
+          </label>
+          <button type="button" className="primary" onClick={() => void detectChop()}>
+            Detect slices{chop.sourceName ? ` in ${chop.sourceName}` : ''}
+          </button>
+        </span>
         <Knob label="Sensitivity" value={chop.sensitivity} min={0} max={1}
           step={0.01} defaultValue={0.6}
           format={(v) => `${Math.round(v * 100)}%`}
@@ -509,24 +537,38 @@ export function ChopPanel() {
         <Knob label="Minimum slice" value={chop.minSliceMs} min={20} max={1000}
           step={10} defaultValue={120} format={(v) => `${Math.round(v)} ms`}
           onChange={(v) => setChop({ minSliceMs: Math.round(v) })} />
-        <label>Auto-assign from pad
-          <select value={chop.autoAssignStartPad}
-            onChange={(e) => setChop({ autoAssignStartPad: Number(e.target.value) })}>
-            {pads.map((p) => <option key={p.id} value={p.id}>Pad {p.id}</option>)}
-          </select>
-        </label>
+        <span className="row wrap">
+          <button type="button" disabled={chop.slices.length === 0} onClick={() => {
+            const warn = plan.some((a) => a.occupied) ? ' Some target pads are occupied and will be overwritten (model).' : '';
+            if (window.confirm(`Auto-assign ${chop.slices.length} slices: ${plan.map((a, i) => `${i + 1}→${a.bank}${a.pad}`).join(', ')}?${warn}`)) {
+              autoAssignChop(plan);
+            }
+          }}>Auto-assign to pads</button>
+          <label>Auto-assign to pad (first pad)
+            <select value={chop.autoAssignStartPad}
+              onChange={(e) => { setChop({ autoAssignStartPad: Number(e.target.value) }); setOverrides({}); }}>
+              {pads.map((p) => <option key={p.id} value={p.id}>Pad {p.id}{p.sample.name ? '' : ' (empty)'}</option>)}
+            </select>
+          </label>
+        </span>
       </div>
-
-      <div className="row wrap">
-        <button type="button" className="primary" onClick={() => void detectChop()}>
-          Detect slices{chop.sourceName ? ` in ${chop.sourceName}` : ''}
-        </button>
-        <button type="button" disabled={chop.slices.length === 0} onClick={() => {
-          if (window.confirm(`Auto-assign ${chop.slices.length} slices from pad ${chop.autoAssignStartPad}? Assigned pads get this sample with each slice as their trim (model).`)) {
-            autoAssignChop();
-          }
-        }}>Auto-assign to pads</button>
-      </div>
+      {plan.length > 0 && (
+        <ol className="chop-assign-preview" aria-label="Auto-assign preview">
+          {plan.map((a, i) => (
+            <li key={a.sliceId}>
+              <span>Slice {i + 1} →</span>
+              <select aria-label={`Slice ${i + 1} assignment`} value={`${a.bank}${a.pad}`}
+                onChange={(e) => setOverrides((o) => ({ ...o, [a.sliceId]: e.target.value }))}>
+                {['A', 'B', 'C', 'D'].map((bank) => (
+                  <optgroup key={bank} label={`Bank ${bank}`}>
+                    {pads.map((p) => <option key={p.id} value={`${bank}${p.id}`}>{bank}{p.id}</option>)}
+                  </optgroup>))}
+              </select>
+              {a.occupied && <span className="badge warn-badge">occupied — will overwrite</span>}
+              {a.bank !== 'A' && <span className="muted">bank overflow (model-only until bank dispatch pinned)</span>}
+            </li>))}
+        </ol>
+      )}
       <p className="muted">
         Detect sends <code>chop_analyze</code> (sensitivity + minimum slice). Connected,
         it downloads the source sample and sends its audio for measured transient
