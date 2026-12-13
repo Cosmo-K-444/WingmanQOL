@@ -4,7 +4,7 @@ const padNames = ['Kick','Snare','Closed Hat','Open Hat','Clap','Rim','Low Tom',
 
 export function createMock() {
   const state = {
-    unit: { firmware: '1.4.0.8 (mock)', modVersion: '0.4.0-midi-mock', connected: true },
+    unit: { firmware: '1.4.0.8 (mock)', modVersion: '0.4.1-padfix-mock', connected: true },
     transport: { playing: false, bpm: 92, sequence: 1 },
     tracks: trackNames.map((name, i) => ({ id: i + 1, name, volume: 0.7, pan: 0, mute: false, solo: false })),
     pads: padNames.map((name, i) => ({ id: i + 1, name, volume: 0.8 })),

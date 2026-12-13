@@ -173,7 +173,7 @@ export function TrackViewPanel() {
 
       <div className="note-lanes-scroll">
         <div className="note-lanes" style={{ minWidth: `${Math.round(steps * 20 * zoom) + 96}px` }}>
-          {pads.map((pad) => {
+          {[...pads].sort((a,b)=>b.id-a.id).map((pad) => {
             const laneNotes = track.notes.filter((n) => n.pad === pad.id && n.step < steps);
             return (
               <div key={pad.id} className="note-lane-row">

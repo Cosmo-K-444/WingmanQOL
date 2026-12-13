@@ -4,7 +4,7 @@ import type { FileNode } from '../types';
 import { uploadFile } from '../api';
 import Knob from './Knob';
 import { CompactMirror } from './RoutingMirror';
-import { PAGES } from '../types';
+import { PAGES, padsInDisplayOrder } from '../types';
 
 function Tree({ nodes, depth }: { nodes: FileNode[]; depth: number }) {
   const [open, setOpen] = useState<Record<string, boolean>>({ '/Projects': true, '/Samples': true });
@@ -48,7 +48,7 @@ export function PadsPanel() {
   const selectedPad = useStore((s) => s.selectedPad); const triggerPad = useStore((s) => s.triggerPad);
   return <section className="panel" aria-label="Pads">
     <div className="panel-head"><h2>Pads</h2><span className="muted">click to trigger{useStore.getState().mode === 'mock' ? ' (browser preview sound)' : ''}</span></div>
-    <div className="pads">{pads.map((p) => (
+    <div className="pads">{padsInDisplayOrder(pads).map((p) => (
       <button key={p.id} className={`pad${p.id === activePad ? ' active' : ''}${p.id === selectedPad ? ' selected' : ''}`}
         onPointerDown={() => triggerPad(p.id)} aria-label={`Trigger pad ${p.id} ${p.name}`}>
         <strong>{p.id}</strong><span>{p.name}</span>

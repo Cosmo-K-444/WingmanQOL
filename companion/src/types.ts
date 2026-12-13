@@ -7,6 +7,14 @@
 // fields the service does not report yet, so the UI never crashes on an
 // older service and never silently drops the local Phase 2 model.
 
+/** MPC hardware pad orientation: PAD 1 bottom-left, PAD 16 top-right.
+ *  Display order for 4x4 grids (top row first). */
+export const PAD_DISPLAY_ORDER = [13,14,15,16, 9,10,11,12, 5,6,7,8, 1,2,3,4];
+export function padsInDisplayOrder<T extends {id:number}>(pads:T[]):T[] {
+  const byId=new Map(pads.map(p=>[p.id,p]));
+  return PAD_DISPLAY_ORDER.map(id=>byId.get(id)).filter((p):p is T=>!!p);
+}
+
 export interface Note {
   id: string;
   /** Pad 1-16 that plays this note. */
