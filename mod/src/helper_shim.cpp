@@ -2,9 +2,15 @@
 //   1. Pass-through: every intercepted call forwards to the real
 //      libc function unchanged unless synthetic bytes are queued
 //      for the tracked control-surface fd.
-//   2. Tracking: only fds opened on the surface path
-//      (WINGMAN_HELPER_SURFACE_PATH, default /dev/snd/midiC0D0)
-//      are candidates. Everything else is untouched.
+//   2. Tracking: only fds opened on the control-surface device
+//      are candidates. The surface is found BY NAME ("Control
+//      Surface" in /proc/asound/cards), never by assumed card
+//      number: numbers flip between boots (13 Dec 2026: surface
+//      was card 1, External MIDI card 0, and a hard-coded
+//      midiC0D0 captured nothing). WINGMAN_HELPER_SURFACE_PATH
+//      may pin an exact path (tests, supervisor-resolved); the
+//      value "auto" (or unset) resolves by name at open time.
+//      Everything else is untouched.
 //   3. Injection is off unless helper gates pass (see helper.hpp):
 //      fingerprint + enable flag + measured ID + fresh heartbeat.
 //      This skeleton has no IPC yet, so nothing queues bytes in
@@ -20,6 +26,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <stdarg.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -48,9 +55,64 @@ template <typename T>
 T realFn(const char* name) {
   return reinterpret_cast<T>(dlsym(RTLD_NEXT, name));
 }
-std::string surfacePath() {
-  const char* v = getenv("WINGMAN_HELPER_SURFACE_PATH");
-  return (v && *v) ? v : "/dev/snd/midiC0D0";
+// Card numbers whose /proc/asound/cards line names the panel
+// "Control Surface". Read with the real open/read/close so the
+// hooks never recurse. Empty on any failure: fail closed, log
+// nothing, rather than watch the wrong device (External MIDI).
+std::set<int> controlSurfaceCards() {
+  std::set<int> cards;
+  const char* cardsPath = getenv("WINGMAN_HELPER_ASOUND_CARDS");
+  if (!cardsPath || !*cardsPath) cardsPath = "/proc/asound/cards";
+  auto realOpen = realFn<OpenFn>("open");
+  auto realRead = realFn<ReadFn>("read");
+  auto realClose = realFn<CloseFn>("close");
+  int fd = realOpen(cardsPath, O_RDONLY);
+  if (fd < 0) return cards;
+  std::string text;
+  char buf[1024];
+  ssize_t n;
+  while ((n = realRead(fd, buf, sizeof(buf))) > 0)
+    text.append(buf, static_cast<size_t>(n));
+  realClose(fd);
+  size_t pos = 0;
+  while (pos < text.size()) {
+    size_t eol = text.find('\n', pos);
+    if (eol == std::string::npos) eol = text.size();
+    std::string line = text.substr(pos, eol - pos);
+    if (line.find("Control Surface") != std::string::npos) {
+      const char* p = line.c_str();
+      while (*p == ' ' || *p == '\t') ++p;
+      if (*p >= '0' && *p <= '9') cards.insert(atoi(p));
+    }
+    pos = eol + 1;
+  }
+  return cards;
+}
+// True when path is the raw MIDI device of a Control Surface
+// card: <dev-prefix>/midiC<card>D<device>. The prefix defaults
+// to /dev/snd; WINGMAN_HELPER_SURFACE_DEV_PREFIX overrides it
+// for host tests with a fake device tree.
+bool isSurfacePath(const char* path) {
+  if (!path) return false;
+  const char* pinned = getenv("WINGMAN_HELPER_SURFACE_PATH");
+  if (pinned && *pinned && strcmp(pinned, "auto") != 0)
+    return strcmp(pinned, path) == 0;
+  const char* prefix = getenv("WINGMAN_HELPER_SURFACE_DEV_PREFIX");
+  std::string want = (prefix && *prefix) ? prefix : "/dev/snd";
+  want += "/midiC";
+  std::string p(path);
+  if (p.compare(0, want.size(), want) != 0) return false;
+  size_t i = want.size();
+  if (i >= p.size() || p[i] < '0' || p[i] > '9') return false;
+  int card = 0;
+  while (i < p.size() && p[i] >= '0' && p[i] <= '9')
+    card = card * 10 + (p[i++] - '0');
+  if (i >= p.size() || p[i] != 'D') return false;
+  ++i;
+  if (i >= p.size() || p[i] < '0' || p[i] > '9') return false;
+  while (i < p.size() && p[i] >= '0' && p[i] <= '9') ++i;
+  if (i != p.size()) return false;
+  return controlSurfaceCards().count(card) != 0;
 }
 bool isSurface(int fd) {
   std::lock_guard<std::mutex> lock(g_mu);
@@ -115,7 +177,7 @@ void captureLog(const char* dir, int fd, const uint8_t* data, size_t len) {
 }
 void trackSurface(int fd, const char* path) {
   try {
-    if (fd >= 0 && path && surfacePath() == path) {
+    if (fd >= 0 && isSurfacePath(path)) {
       {
         std::lock_guard<std::mutex> lock(g_mu);
         g_surfaceFds.insert(fd);

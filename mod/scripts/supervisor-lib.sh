@@ -335,6 +335,25 @@ wm_rotate_capture_log() {
   return 0
 }
 
+# wm_resolve_surface_path [root-prefix]
+# Finds the panel control surface by NAME in /proc/asound/cards
+# ("Control Surface at serial0") and echoes its raw MIDI device,
+# e.g. /dev/snd/midiC1D0. Card numbers flip between boots (seen
+# 13 Dec 2026: surface card 0 one boot, card 1 the next, with
+# External MIDI taking card 0), so the number must never be
+# assumed. Fails with no output when the name is not listed;
+# the caller then passes "auto" and the helper resolves by name
+# again at open time.
+wm_resolve_surface_path() {
+  _root=${1:-${WINGMAN_CAPTURE_ROOT:-}}
+  _cards="$_root/proc/asound/cards"
+  [ -f "$_cards" ] || return 1
+  _path=$(awk '/Control Surface/ && $1 ~ /^[0-9]+$/ {
+             print "/dev/snd/midiC" $1 "D0"; exit }' "$_cards" 2>/dev/null)
+  [ -n "$_path" ] || return 1
+  echo "$_path"
+}
+
 # wm_relaunch_stock_with_helper <mod-dir> <service> <launcher>
 #   <wait-seconds> <preload-path> <capture-log> <firmware> <hash>
 # Starts stock via systemctl with the helper preloaded through
@@ -357,13 +376,15 @@ wm_relaunch_stock_with_helper() {
     wm_log "$_dir" "helper preload: systemctl unavailable; plain stock fallback"
     return 1
   }
+  _surface=$(wm_resolve_surface_path || echo auto)
+  wm_log "$_dir" "helper capture surface resolved by name: $_surface"
   if ! systemctl set-environment \
       "LD_PRELOAD=$_preload" \
       "WINGMAN_HELPER_CAPTURE=1" \
       "WINGMAN_HELPER_CAPTURE_LOG=$_caplog" \
       "WINGMAN_HELPER_ENABLE=0" \
       "WINGMAN_HELPER_SYNTH_B2=0" \
-      "WINGMAN_HELPER_SURFACE_PATH=/dev/snd/midiC0D0" \
+      "WINGMAN_HELPER_SURFACE_PATH=$_surface" \
       "WINGMAN_FIRMWARE=$_fw" \
       "WINGMAN_STOCK_BINARY_HASH=$_hash" 2>/dev/null; then
     wm_log "$_dir" "helper preload: set-environment failed; plain stock fallback"

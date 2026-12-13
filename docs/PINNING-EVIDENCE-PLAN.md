@@ -23,6 +23,16 @@ the unit is a separate go-ahead. This build is VM-only.
    file. Wrong firmware, failed pins, preload failure or stock
    not appearing all fall back to plain stock. Capture defaults
    on when keys are absent because installs preserve settings.
+5. Capture fix 0.7.1 (VM build, install separate go-ahead):
+   0.7.0 installed and Yes-booted on the unit 13 Dec 2026, stock
+   normal, B2 reached Tune, but no capture log was written: the
+   helper watched a hard-coded /dev/snd/midiC0D0 while that boot
+   put External MIDI on card 0 and Control Surface on card 1
+   (stock had midiC1D0 open). Card numbers flip between boots.
+   Fix: supervisor resolves the surface by name from
+   /proc/asound/cards and logs the resolved path; if unresolved
+   it passes "auto" and the helper resolves by name again at
+   open time. Wrong-device watching fails closed (no log).
 
 ## Already pinned (applied: true via stock MIDI)
 
@@ -40,7 +50,7 @@ the unit is a separate go-ahead. This build is VM-only.
    Screen results already logged 13 Dec 2026 (B1 Mix, B2 Tune,
    B3 Filter, PAD FX grid, KNOB FX cycles, SEQ A01 75.00 BPM,
    SAMPLE A12, MUTE yellow latch); ID numbers still need the
-   capture log from the 0.7.0 preload, B2 first.
+   capture log from the 0.7.1 preload, B2 first.
 2. Log internal surface messages for: B1, B2, B3, SHIFT, PAD FX,
    KNOB FX, SEQ, SAMPLE, MUTE, STOP, PLAY, encoder turn/push,
    K1, K2, K3, MAIN VOLUME, FADER, PAD BANK, TAP TEMPO, ERASE.

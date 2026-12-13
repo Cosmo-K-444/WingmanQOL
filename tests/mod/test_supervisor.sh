@@ -301,6 +301,30 @@ wm_rotate_capture_log "$TMP/helpmod"
 if [ ! -f "$TMP/helpmod/logs/surface-capture.log" ] && \
    [ "$(cat "$TMP/helpmod/logs/surface-capture.log.prev")" = "old capture" ]; then r=yes; else r=no; fi
 check "capture log rotates to .prev" yes "$r"
+# Surface resolved by name, never assumed card number (13 Dec
+# 2026 flip: External MIDI card 0, Control Surface card 1).
+mkdir -p "$TMP/cardsroot/proc/asound"
+cat > "$TMP/cardsroot/proc/asound/cards" <<'CARDS'
+ 0 [ExternalMIDI   ]: SerialMIDI - External MIDI at serial1
+                      External MIDI at serial1
+ 1 [ControlSurfac ]: SerialMIDI - Control Surface at serial0
+                      Control Surface at serial0
+ 4 [Sample         ]: USB-Audio - MPC Sample
+CARDS
+check "surface resolves to card 1 by name" "/dev/snd/midiC1D0" \
+  "$(wm_resolve_surface_path "$TMP/cardsroot")"
+cat > "$TMP/cardsroot/proc/asound/cards" <<'CARDS'
+ 0 [ControlSurfac ]: SerialMIDI - Control Surface at serial0
+ 1 [ExternalMIDI   ]: SerialMIDI - External MIDI at serial1
+CARDS
+check "surface resolves to card 0 when listed first" "/dev/snd/midiC0D0" \
+  "$(wm_resolve_surface_path "$TMP/cardsroot")"
+printf ' 0 [ExternalMIDI   ]: SerialMIDI - External MIDI at serial1\n' \
+  > "$TMP/cardsroot/proc/asound/cards"
+if wm_resolve_surface_path "$TMP/cardsroot" >/dev/null 2>&1; then r=ok; else r=bad; fi
+check "no Control Surface listed fails closed" bad "$r"
+if wm_resolve_surface_path "$TMP/no-cards-root" >/dev/null 2>&1; then r=ok; else r=bad; fi
+check "missing cards file fails closed" bad "$r"
 # Relaunch with helper: env set (synthetic forced off), start, env unset.
 cat > "$TMP/stubbin/systemctl" <<EOF
 #!/bin/sh
@@ -321,6 +345,13 @@ case "$hlog" in *"WINGMAN_HELPER_CAPTURE=1"*) r=yes ;; *) r=no ;; esac
 check "manager env turns capture on" yes "$r"
 case "$hlog" in *"WINGMAN_HELPER_ENABLE=0"*"WINGMAN_HELPER_SYNTH_B2=0"*) r=yes ;; *) r=no ;; esac
 check "manager env forces synthetic off" yes "$r"
+case "$hlog" in *"WINGMAN_HELPER_SURFACE_PATH="*) r=yes ;; *) r=no ;; esac
+check "manager env carries name-resolved surface path" yes "$r"
+case "$hlog" in *"WINGMAN_HELPER_SURFACE_PATH=/dev/snd/midiC0D0"*) r=yes ;; *) r=no ;; esac
+# On a host whose own cards file lists no Control Surface the
+# supervisor must pass auto, never a guessed card 0.
+if [ -f /proc/asound/cards ] && grep -q 'Control Surface' /proc/asound/cards; then r=skip; fi
+check "supervisor never guesses midiC0D0" no "$r"
 case "$hlog" in *"start ac50.service"*"unset-environment LD_PRELOAD"*) r=yes ;; *) r=no ;; esac
 check "stock started then manager env unset" yes "$r"
 # set-environment failure: no start attempted, caller falls back plain.
