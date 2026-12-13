@@ -14,6 +14,9 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <memory>
+#include <thread>
+#include <chrono>
 
 namespace fs = std::filesystem;
 using namespace wingman;
@@ -1120,6 +1123,63 @@ int main() {
         "GET /api/mcp-pc/..%2Fsettings.conf HTTP/1.1\r\n\r\n");
     CHECK(evil.find("404") != std::string::npos,
           "installer route whitelist refuses traversal");
+  }
+
+
+  // ---- MIDI stock control (pads/transport/sequence/settings)
+  {
+    StateModel state;
+    auto backend = std::make_shared<RecordingMidiBackend>();
+    state.setMidiBackend(backend);
+    Json resp = runCmd(state, "{\"command\":\"trigger_pad\",\"pad\":1,\"velocity\":1}");
+    CHECK(resp.getBool("ok") && resp.getBool("applied") &&
+              backend->events.size() >= 1 &&
+              backend->events[0].kind == MidiEvent::Kind::NoteOn &&
+              backend->events[0].channel == 0 &&
+              backend->events[0].data1 == 36 &&
+              backend->events[0].data2 == 127,
+          "MIDI pad 1 = ch1 note 36 applied");
+    resp = runCmd(state, "{\"command\":\"trigger_pad\",\"pad\":16}");
+    CHECK(resp.getBool("applied") && backend->events.back().data1 == 51,
+          "MIDI pad 16 = note 51");
+    resp = runCmd(state, "{\"command\":\"select_sequence\",\"sequence\":2}");
+    CHECK(resp.getBool("applied") &&
+              backend->events.back().kind == MidiEvent::Kind::ProgramChange &&
+              backend->events.back().data1 == 1,
+          "MIDI sequence 2 = Program Change 1");
+    size_t before = backend->events.size();
+    resp = runCmd(state, "{\"command\":\"play\"}");
+    CHECK(resp.getBool("applied") &&
+              backend->events[before].kind == MidiEvent::Kind::Start,
+          "MIDI play sends Start applied");
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    bool sawClock = false;
+    for (auto& e : backend->events)
+      if (e.kind == MidiEvent::Kind::Clock) sawClock = true;
+    CHECK(sawClock, "MIDI clock ticks while playing");
+    resp = runCmd(state, "{\"command\":\"stop\"}");
+    CHECK(resp.getBool("applied") &&
+              backend->events.back().kind == MidiEvent::Kind::Stop,
+          "MIDI stop sends Stop applied");
+    resp = runCmd(state, "{\"command\":\"set_midi_settings\","
+                         "\"midiPortUsb\":true,\"padMidiIn\":true,"
+                         "\"midiSyncIn\":true,\"receiveProgramChange\":true}");
+    CHECK(resp.getBool("applied") &&
+              resp.find("result")->getBool("settingsConfirmed") &&
+              resp.find("result")->getBool("ready"),
+          "MIDI settings checklist confirmed + ready with backend");
+    Json st = state.toJson();
+    CHECK(st.find("midi") && st.find("midi")->find("requiredSettings") &&
+              st.find("midi")->find("requiredSettings")->arr.size() == 4,
+          "state exposes midi required settings");
+    // No backend: fail closed applied:false.
+    StateModel bare;
+    resp = runCmd(bare, "{\"command\":\"trigger_pad\",\"pad\":1}");
+    CHECK(resp.getBool("ok") && !resp.getBool("applied"),
+          "no MIDI backend stays applied:false");
+    resp = runCmd(bare, "{\"command\":\"play\"}");
+    CHECK(!resp.getBool("applied"), "no backend play applied:false");
+    runCmd(bare, "{\"command\":\"stop\"}");
   }
 
   std::printf("%d checks, %d failures\n", checks, failures);

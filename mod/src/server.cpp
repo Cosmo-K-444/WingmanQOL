@@ -9,6 +9,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <thread>
@@ -77,7 +78,36 @@ std::string wsTextFrame(const std::string& payload) {
 }  // namespace
 
 Service::Service(ServiceConfig config, Logger* logger)
-    : config_(std::move(config)), logger_(logger), guard_(config_.cardRoot) {}
+    : config_(std::move(config)), logger_(logger), guard_(config_.cardRoot) {
+  // Unit-side MIDI to stock's own input (pads/transport/sequence).
+  // WINGMAN_MIDI=off disables; otherwise the ALSA backend reports
+  // unavailable honestly when no stock port is found.
+  const char* midiEnv = std::getenv("WINGMAN_MIDI");
+  if (!midiEnv || std::string(midiEnv) != "off")
+    state_.setMidiBackend(makeAlsaMidiBackend(logger_));
+  // Restore/persist the user-confirmed stock MIDI settings checklist
+  // in WingmanQOL/settings.conf (unknown keys preserved).
+  {
+    Settings settings;
+    std::string path = guard_.modDir() + "/settings.conf";
+    settings.load(path);
+    state_.setMidiConfirmed(settings.getBool("midi.confirm.portUsb"),
+                            settings.getBool("midi.confirm.padMidiIn"),
+                            settings.getBool("midi.confirm.syncIn"),
+                            settings.getBool("midi.confirm.programChange"));
+    state_.onMidiSettingsChanged = [this, path]() {
+      bool a, b, c, d;
+      state_.midiConfirmed(a, b, c, d);
+      Settings out;
+      out.load(path);
+      out.setBool("midi.confirm.portUsb", a);
+      out.setBool("midi.confirm.padMidiIn", b);
+      out.setBool("midi.confirm.syncIn", c);
+      out.setBool("midi.confirm.programChange", d);
+      out.save(path);
+    };
+  }
+}
 
 std::string Service::route(const std::string& method, const std::string& path,
                            const std::map<std::string, std::string>& query,

@@ -8,7 +8,7 @@ const EXPECTED = ['get_state','get_project','get_tracks','get_pads','get_sequenc
   // Phase 2
   'rename_track','set_track_pan','duplicate_track','clear_track','get_notes','add_note','delete_note','clear_notes','get_chops','chop_sample','set_chop_point','get_tuner','set_tuner_reference','get_key','set_key','get_sample_trim','set_sample_trim','apply_sample_trim',
   // Phase 3 + page sync
-  'get_page','set_companion_page','set_mpc_page','get_track_view','set_track_selection','set_selection_loop','apply_selection_fades','set_rec_quantize','quantize_notes','humanize_notes','spread_notes','create_sequence','rename_sequence','duplicate_sequence','delete_sequence','set_song_chain','add_song_step','remove_song_step','move_song_step','clear_song','play_song','get_mutes','set_mutes','clear_mutes','get_metronome_schedule','get_automation','add_automation_point','erase_automation','clear_automation'];
+  'get_page','set_companion_page','set_mpc_page','get_track_view','set_track_selection','set_selection_loop','apply_selection_fades','set_rec_quantize','quantize_notes','humanize_notes','spread_notes','create_sequence','rename_sequence','duplicate_sequence','delete_sequence','set_song_chain','add_song_step','remove_song_step','move_song_step','clear_song','play_song','get_mutes','set_mutes','clear_mutes','get_metronome_schedule','get_automation','add_automation_point','erase_automation','clear_automation','get_midi_status','set_midi_settings'];
 
 const child = spawn(process.execPath, ['mcp-server/index.mjs'], { env: { ...process.env, MOCK: '1' }, stdio: ['pipe', 'pipe', 'inherit'] });
 const pending = new Map(); let seq = 0;

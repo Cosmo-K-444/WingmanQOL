@@ -156,6 +156,32 @@ export interface TunerState {
 
 export interface Job { id: string; type: string; status: string; progress: number; }
 
+export interface MidiRequiredSetting { key: string; label: string; confirmed: boolean; }
+export interface MidiState {
+  backendAvailable: boolean;
+  backendDetail: string;
+  stockClientFound: boolean;
+  stockClientName: string;
+  requiredSettings: MidiRequiredSetting[];
+  settingsConfirmed: boolean;
+  ready: boolean;
+  note: string;
+}
+export function defaultMidi(): MidiState {
+  return {
+    backendAvailable: false, backendDetail: 'not reported by service',
+    stockClientFound: false, stockClientName: '',
+    requiredSettings: [
+      { key: 'midiPortUsb', label: 'MIDI Port: USB', confirmed: false },
+      { key: 'padMidiIn', label: 'Pad MIDI In: On', confirmed: false },
+      { key: 'midiSyncIn', label: 'MIDI Sync In: MIDI Clock', confirmed: false },
+      { key: 'receiveProgramChange', label: 'Receive Program Change: Sequence', confirmed: false },
+    ],
+    settingsConfirmed: false, ready: false,
+    note: 'Pads/transport/sequence use stock MIDI input; settings are set on the unit and work standalone without the companion.',
+  };
+}
+
 export interface UnitState {
   unit: { firmware: string; modVersion: string; connected: boolean };
   transport: { playing: boolean; bpm: number; sequence: number; bars: number };
@@ -175,6 +201,7 @@ export interface UnitState {
   chop: ChopState;
   tuner: TunerState;
   selection: { track: number; pad: number };
+  midi: MidiState;
   jobs: Job[];
 }
 
@@ -197,7 +224,7 @@ export interface FileNode { name: string; path: string; kind: 'folder' | 'file';
 export const MCP_TOOLS = ['get_state','get_project','get_tracks','get_pads','get_sequences','get_parameters','screenshot','play','stop','trigger_pad','set_bpm','select_sequence','select_track','select_pad','set_parameter','set_track_volume','set_pad_volume','set_mute','set_solo','set_knob_fx','set_metronome','list_files','upload_sample','download_file','load_project','save_project','assign_sample_to_pad','get_routing','set_routing_preset','set_direction','set_buffer','start_job','job_status','cancel_job',
   'rename_track','set_track_pan','duplicate_track','clear_track','get_notes','add_note','delete_note','clear_notes','get_chops','chop_sample','set_chop_point','get_tuner','set_tuner_reference','get_key','set_key','get_sample_trim','set_sample_trim','apply_sample_trim',
   // Phase 3 + page sync
-  'get_page','set_companion_page','set_mpc_page','get_track_view','set_track_selection','set_selection_loop','apply_selection_fades','set_rec_quantize','quantize_notes','humanize_notes','spread_notes','create_sequence','rename_sequence','duplicate_sequence','delete_sequence','set_song_chain','add_song_step','remove_song_step','move_song_step','clear_song','play_song','get_mutes','set_mutes','clear_mutes','get_metronome_schedule','get_automation','add_automation_point','erase_automation','clear_automation'] as const;
+  'get_page','set_companion_page','set_mpc_page','get_track_view','set_track_selection','set_selection_loop','apply_selection_fades','set_rec_quantize','quantize_notes','humanize_notes','spread_notes','create_sequence','rename_sequence','duplicate_sequence','delete_sequence','set_song_chain','add_song_step','remove_song_step','move_song_step','clear_song','play_song','get_mutes','set_mutes','clear_mutes','get_metronome_schedule','get_automation','add_automation_point','erase_automation','clear_automation','get_midi_status','set_midi_settings'] as const;
 
 /** Default MIDI pitch per pad (GM-ish drum map, pads 1-16). */
 export const PAD_PITCH = [36, 38, 42, 46, 39, 37, 43, 48, 49, 51, 70, 63, 56, 60, 62, 64];
@@ -581,6 +608,24 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
       track: Math.max(1, Math.round(num(selection.track, fallback?.selection.track ?? 1))),
       pad: clamp(Math.round(num(selection.pad, fallback?.selection.pad ?? 1)), 1, 16),
     },
+    midi: (() => {
+      const base = fallback?.midi ?? defaultMidi();
+      const m = rec(s.midi); const backend = rec(m.backend);
+      if (!s.midi) return structuredClone(base);
+      const req = arr(m.requiredSettings).map(rec).map((r) => ({
+        key: str(r.key, ''), label: str(r.label, ''), confirmed: bool(r.confirmed, false),
+      })).filter((r) => r.key);
+      return {
+        backendAvailable: bool(backend.available, false),
+        backendDetail: str(backend.detail, base.backendDetail),
+        stockClientFound: bool(backend.stockClientFound, false),
+        stockClientName: str(backend.stockClientName, ''),
+        requiredSettings: req.length ? req : structuredClone(base.requiredSettings),
+        settingsConfirmed: bool(m.settingsConfirmed, false),
+        ready: bool(m.ready, false),
+        note: str(m.note, base.note),
+      };
+    })(),
     jobs: arr(s.jobs).map((rawJob, i) => {
       const j = rec(rawJob);
       return {

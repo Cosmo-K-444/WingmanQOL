@@ -26,11 +26,11 @@ export const TOOLS = [
   ['get_sequences', 'Sequence list with bar counts.', obj()],
   ['get_parameters', 'Known parameter values (knob FX, master, selection).', obj()],
   ['screenshot', 'Unit screen image (PNG from the unit; placeholder in mock mode).', obj()],
-  ['play', 'Start playback.', obj()],
+  ['play', 'Start playback via MIDI Start+Clock to stock (applied:true when MIDI route ready).', obj()],
   ['stop', 'Stop playback. Always allowed.', obj()],
-  ['trigger_pad', 'Trigger a pad (1-16), optional velocity 0-1.', obj({ pad: int, velocity: num }, ['pad'])],
+  ['trigger_pad', 'Trigger a pad (1-16) via MIDI ch1 notes 36-51, optional velocity 0-1.', obj({ pad: int, velocity: num }, ['pad'])],
   ['set_bpm', 'Set tempo, 30-300 BPM.', obj({ bpm: num }, ['bpm'])],
-  ['select_sequence', 'Select sequence by id.', obj({ sequence: int }, ['sequence'])],
+  ['select_sequence', 'Select sequence by id via MIDI Program Change (sequence-1).', obj({ sequence: int }, ['sequence'])],
   ['select_track', 'Select track by id.', obj({ track: int }, ['track'])],
   ['select_pad', 'Select pad by id (1-16).', obj({ pad: int }, ['pad'])],
   ['set_parameter', 'Set a named parameter value.', obj({ name: str, value: {} }, ['name', 'value'])],
@@ -109,6 +109,8 @@ export const TOOLS = [
   ['add_automation_point', 'F23 add an automation point (tick, value 0-1).', obj({ track: int, param: str, tick: int, value: num }, ['track', 'param', 'tick', 'value'])],
   ['erase_automation', 'F23 erase automation points in a tick range. Destructive: needs confirm:true.', obj({ track: int, param: str, startTick: int, endTick: int, confirm }, ['track'])],
   ['clear_automation', 'F23 clear automation on a track (optionally one parameter). Destructive: needs confirm:true.', obj({ track: int, param: str, confirm }, ['track'])],
+  ['get_midi_status', 'MIDI stock-control status: ALSA route detection to stock input port, required stock settings checklist (MIDI Port USB, Pad MIDI In On, Sync In MIDI Clock, Receive Program Change Sequence), ready flag.', obj()],
+  ['set_midi_settings', 'Record user-confirmed stock MIDI settings checklist booleans. Settings themselves are set on the unit and work standalone.', obj({ midiPortUsb: bool, padMidiIn: bool, midiSyncIn: bool, receiveProgramChange: bool })],
 ].map(([name, description, inputSchema]) => ({ name, description, inputSchema }));
 
 export const PHASE3_TOOLS = new Set([
@@ -121,6 +123,9 @@ export const PHASE3_TOOLS = new Set([
   'play_song', 'get_mutes', 'set_mutes', 'clear_mutes',
   'get_metronome_schedule', 'get_automation', 'add_automation_point',
   'erase_automation', 'clear_automation',
+  'get_midi_status', 'set_midi_settings',
+  // Envelope-preserving unit mapping for MIDI-applied commands:
+  'play', 'stop', 'trigger_pad', 'select_sequence', 'set_bpm',
 ]);
 export const PHASE2_TOOLS = new Set([
   'rename_track', 'set_track_pan', 'duplicate_track', 'clear_track',
@@ -700,6 +705,14 @@ async function callTool(name, args = {}) {
         pointsErased: before - p3.automation[args.track].length,
         pointsRemaining: p3.automation[args.track].length,
         points: clone(p3.automation[args.track]) };
+    }
+    case 'get_midi_status': return { result: clone(s.midi), state: clone(s) };
+    case 'set_midi_settings': {
+      for (const r of s.midi.requiredSettings)
+        if (args[r.key] !== undefined) r.confirmed = Boolean(args[r.key]);
+      s.midi.settingsConfirmed = s.midi.requiredSettings.every((r) => r.confirmed);
+      s.midi.ready = s.midi.settingsConfirmed && s.midi.backend.available;
+      return { applied: true, result: clone(s.midi), state: clone(s) };
     }
     default: fail(`unknown tool ${name}`);
   }

@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 
 /**
  * WingmanQOL knob — design A (arc + pointer), own component.
@@ -58,6 +58,7 @@ export default function Knob({
   const angle = START + frac * SWEEP;
   const centreAngle = START + SWEEP / 2;
   const drag = useRef<{ y: number; value: number } | null>(null);
+  const knobRef = useRef<HTMLDivElement | null>(null);
 
   const emit = (v: number) => {
     const snapped = step
@@ -66,6 +67,44 @@ export default function Knob({
     const next = clamp(Math.round(snapped * 1e6) / 1e6, min, max);
     if (next !== value) onChange(next);
   };
+
+  // Latest props for the wheel listener, which is registered once (below)
+  // and must never act on a stale value/onChange.
+  const latest = useRef({ value, min, max, step, onChange });
+  useEffect(() => {
+    latest.current = { value, min, max, step, onChange };
+  });
+
+  // Wheel: React attaches onWheel as a passive listener, so its
+  // preventDefault() is ignored and the page scrolls instead of (or as
+  // well as) the knob turning. Register a non-passive listener directly,
+  // in the capture phase so it runs before any scrollable ancestor, and
+  // stop the event there. The SVG also has pointer-events:none (styles.css)
+  // so wheel events always target this div, never an SVG child.
+  useEffect(() => {
+    const el = knobRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.deltaY === 0) return;
+      const p = latest.current;
+      const rangeNow = p.max - p.min;
+      const fineStepNow = p.step ?? rangeNow / 100;
+      const dir = e.deltaY < 0 ? 1 : -1;
+      // One wheel notch = ~1/50 of the range (at least one step);
+      // Shift is fine control at a tenth of that.
+      const wheelStep = Math.max(fineStepNow, rangeNow / 50);
+      const raw = p.value + dir * wheelStep * (e.shiftKey ? 0.1 : 1);
+      const snapped = p.step
+        ? Math.round((raw - p.min) / p.step) * p.step + p.min
+        : raw;
+      const next = clamp(Math.round(snapped * 1e6) / 1e6, p.min, p.max);
+      if (next !== p.value) p.onChange(next);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false, capture: true });
+    return () => el.removeEventListener('wheel', onWheel, { capture: true });
+  }, []);
 
   const c = px / 2;
   const rArc = c - 3;
@@ -80,6 +119,7 @@ export default function Knob({
     <div className={`knob-wrap knob-${size}`}>
       <span className="knob-label">{label}</span>
       <div
+        ref={knobRef}
         className="knob"
         role="slider"
         tabIndex={0}
@@ -90,14 +130,6 @@ export default function Knob({
         aria-valuetext={readout}
         title={`${label}: ${readout} — wheel or drag, Shift for fine, double-click to reset`}
         style={{ width: px, height: px }}
-        onWheel={(e) => {
-          e.preventDefault();
-          const dir = e.deltaY < 0 ? 1 : -1;
-          // One wheel notch = ~1/50 of the range (at least one step);
-          // Shift is fine control at a tenth of that.
-          const wheelStep = Math.max(fineStep, range / 50);
-          emit(value + dir * wheelStep * (e.shiftKey ? 0.1 : 1));
-        }}
         onPointerDown={(e) => {
           (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
           drag.current = { y: e.clientY, value };

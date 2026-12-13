@@ -8,7 +8,7 @@ trusted network-over-USB link.
 - Plain Node 18+, no dependencies.
 - Minimal MCP JSON-RPC: `initialize`, `ping`, `tools/list`, `tools/call`.
 - Transports: stdio (default) and HTTP `POST /mcp`.
-- 81 tools: 34 v1 tools (state, transport, pads, mixer, metronome,
+- 83 tools: 34 v1 tools (state, transport, pads, mixer, metronome,
   files, projects, routing, background jobs), 18 Phase 2 tools,
   and 29 Phase 3 / page-sync tools (below).
 - Permanent PC install package (prepared, not installed):
@@ -16,6 +16,14 @@ trusted network-over-USB link.
   The card package also serves it from the unit at
   `/api/mcp-pc/wingman-mcp-pc.zip`; the companion Settings page
   links the download and shows a copy-paste client config.
+  - If the PC has no Node 18+ (PATH or portable copy), the
+    installer offers a guided choice: download the official
+    Node LTS portable zip from nodejs.org into
+    `%LOCALAPPDATA%\WingmanQOL\node` (URL shown, typed
+    confirmation, SHA256-verified), open the official download
+    page and stop, or abort. With a portable copy, the written
+    client config's `command` is that `node.exe` full path
+    instead of plain `node`.
 
 ## Safety rules
 
@@ -144,7 +152,7 @@ HTTP mode: start the server with `--http`, then point the client at
 npm run test:mcp   # from companion/
 ```
 
-Covers `tools/list` (exact v1 + Phase 2 + Phase 3 list, 81
+Covers `tools/list` (exact v1 + Phase 2 + Phase 3 + MIDI list, 83
 tools), `get_state`, `trigger_pad`, `set_bpm`, destructive-call
 refusal (including Phase 2/3 confirm gates), the routing
 loopback guard, jobs, all Phase 2 tool groups, Phase 3 page

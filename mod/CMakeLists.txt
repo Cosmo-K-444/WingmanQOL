@@ -20,7 +20,8 @@ add_library(wingman_core STATIC
   src/state.cpp
   src/phase3.cpp
   src/dsp.cpp
-  src/server.cpp)
+  src/server.cpp
+  src/midi.cpp)
 set_target_properties(wingman_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(wingman_core PUBLIC include)
 target_compile_definitions(wingman_core PUBLIC
@@ -28,7 +29,7 @@ target_compile_definitions(wingman_core PUBLIC
   WINGMAN_EXPECTED_STOCK_BUILD_ID="${WINGMAN_EXPECTED_STOCK_BUILD_ID}"
   WINGMAN_EXPECTED_STOCK_BINARY_HASH="${WINGMAN_EXPECTED_STOCK_BINARY_HASH}")
 find_package(Threads REQUIRED)
-target_link_libraries(wingman_core PUBLIC Threads::Threads)
+target_link_libraries(wingman_core PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
 
 # Mod library loaded into the stock app by the supervisor.
 add_library(wingmanqol SHARED src/mod_init.cpp)

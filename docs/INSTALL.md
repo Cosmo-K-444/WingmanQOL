@@ -1,4 +1,4 @@
-# WingmanQOL install — Phase 0/1 skeleton + Phase 2 + redesign/Phase 3 (prepared, not installed)
+# WingmanQOL install — Phase 0-3 + MIDI-control build 0.4.0
 
 Read this fully before the first card test.
 
@@ -6,8 +6,15 @@ Read this fully before the first card test.
   checks connection status, and links the installer zip served by
   the unit (`/api/mcp-pc/wingman-mcp-pc.zip`, also on the card in
   `WingmanQOL/mcp-pc/`) with a copy-paste client config. Guided
-  install only — nothing installs silently. Details in the
-  redesign/Phase 3 section near the end of this file.
+  install only — nothing installs silently. If the PC has no
+  Node 18+ (PATH or a portable copy), the installer offers a
+  guided choice: download the official Node LTS portable zip
+  from nodejs.org into `%LOCALAPPDATA%\WingmanQOL\node` (exact
+  URL shown, typed confirmation, SHA256-verified; the MCP
+  config then points at that `node.exe`), open the official
+  download page and stop, or abort. Details in
+  `tools/mcp-pc/README.md` and the redesign/Phase 3 section
+  near the end of this file.
 
 ## Plain warnings first
 
@@ -315,6 +322,9 @@ Status, plainly:
    - Follow `tools/mcp-pc/README.md` exactly
      (`-WhatIf` preview first, type `INSTALL`, merge the
      config example into the MCP client yourself).
+   - No Node 18+ on the PC is handled by the installer itself:
+     guided `PORTABLE` / `BROWSER` / `ABORT` choice, no silent
+     download (see the MCP quick line at the top).
    - Check the client lists 52 `wingman-qol` tools.
 8. Exercise Phase 2 in the throwaway project, one group
    at a time, checking the service envelope each time:
@@ -361,7 +371,7 @@ these are observed on the unit, not inferred from the VM:
 Anything short of that is "Phase 2 partially verified",
 with the failing items named — not a pass.
 
-## Companion redesign + Phase 3 — built on the VM, NOT installed
+## Companion redesign + Phase 3 — installed 13 Dec 2026
 
 Status, plainly:
 
@@ -460,3 +470,33 @@ Status, plainly:
 3. `WingmanQOL/logs/supervisor.log` and `wingman.log`.
 4. `WingmanQOL/logs/last-exit.log` if anything exited early.
 5. Exactly what the screen showed at each boot answer.
+
+
+## MIDI-control build 0.4.0 (13 Dec 2026)
+
+1. Set these on the unit itself (Settings -> MIDI). They are
+   stock settings and keep working standalone without the
+   companion:
+   - MIDI Port: USB
+   - Pad MIDI In: On
+   - MIDI Sync In: MIDI Clock
+   - Receive Program Change: Sequence
+   - (Pad MIDI Out: Always if you also want pad notes out;
+     MIDI Thru: Off; MIDI Sync Out: Off.)
+2. In companion Settings, confirm the four checklist items.
+   WingmanQOL detects the ALSA route to stock's input port
+   automatically but cannot read stock settings back; the
+   checklist is persisted in `WingmanQOL/settings.conf`.
+3. Verify in a throwaway project:
+   - Companion pad tap triggers the pad (applied: true).
+   - Companion Play starts the sequence following MIDI clock;
+     Stop ends it. Flagged standalone exception: closing the
+     companion does not stop clock playback — Stop first.
+   - Companion sequence select changes the stock sequence
+     (Program Change = sequence-1).
+4. MCP is now 83 tools (added `get_midi_status`,
+   `set_midi_settings`); play/stop/trigger_pad/select_sequence
+   return the full applied envelope in unit mode.
+5. Standalone principle audit: see README. Companion-only
+   items (knob wheel, inspector mirror, PC MCP/Node
+   installer) change no unit state.

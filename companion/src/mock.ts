@@ -1,4 +1,4 @@
-import { PAD_PITCH, defaultQuantize, defaultSequences, defaultSong, defaultTrackView, type ChopSlice, type FileNode, type Note, type PadSample, type UnitState } from './types';
+import { PAD_PITCH, defaultMidi, defaultQuantize, defaultSequences, defaultSong, defaultTrackView, type ChopSlice, type FileNode, type Note, type PadSample, type UnitState } from './types';
 
 const trackNames = ['Kick', 'Snare', 'Hats', 'Perc', 'Bass', 'Keys', 'Chords', 'Sample', 'Vox Chop', 'FX', 'Strings', 'Lead', 'Sub', 'Claps', 'Ride', 'Master Bus'];
 const padNames = ['Kick', 'Snare', 'Closed Hat', 'Open Hat', 'Clap', 'Rim', 'Low Tom', 'Hi Tom', 'Crash', 'Ride', 'Shaker', 'Conga', 'Cowbell', 'Chop 1', 'Chop 2', 'Chop 3'];
@@ -76,7 +76,7 @@ function mockSlices(): ChopSlice[] {
 export function mockState(): UnitState {
   noteSeq = 0;
   return {
-    unit: { firmware: '1.4.0.8 (mock)', modVersion: '0.3.0-phase3-mock', connected: false },
+    unit: { firmware: '1.4.0.8 (mock)', modVersion: '0.4.0-midi-mock', connected: false },
     transport: { playing: false, bpm: 92, sequence: 1, bars: 4 },
     tracks: trackNames.map((name, i) => ({
       id: i + 1, name,
@@ -115,6 +115,7 @@ export function mockState(): UnitState {
       confidence: 0.72, source: 'model',
     },
     selection: { track: 1, pad: 1 },
+    midi: defaultMidi(),
     jobs: [],
   };
 }

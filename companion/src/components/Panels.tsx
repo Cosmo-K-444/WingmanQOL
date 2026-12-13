@@ -3,6 +3,7 @@ import { useStore } from '../store';
 import type { FileNode } from '../types';
 import { uploadFile } from '../api';
 import Knob from './Knob';
+import { CompactMirror } from './RoutingMirror';
 import { PAGES } from '../types';
 
 function Tree({ nodes, depth }: { nodes: FileNode[]; depth: number }) {
@@ -82,6 +83,13 @@ export function InspectorPanel() {
       {' '}· sync applied: {String(state.pageSyncApplied)} (model only until
       the unit page hooks are pinned).
     </p>
+    {/* Mirror: its own section, always visible in the inspector,
+        separate from the contextual inspector content below. */}
+    <section className="inspector-mirror" aria-label="Mirror">
+      <div className="inspector-mirror-head"><h3>Mirror</h3>
+        <span className="muted">unit screen + remote</span></div>
+      <CompactMirror />
+    </section>
     {trackPages && track && <div className="inspector">
       <label>Track <select value={track.id} onChange={(e) => selectTrack(Number(e.target.value))}>
         {state.tracks.map((t) => <option key={t.id} value={t.id}>{t.id}. {t.name}</option>)}</select></label>

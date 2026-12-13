@@ -11,11 +11,12 @@
 #include <optional>
 #include <string>
 #include <vector>
+#include <memory>
 #include "wingman/json.hpp"
 
 namespace wingman {
 
-inline const char* kModVersion = "0.3.0-phase3-vm";
+inline const char* kModVersion = "0.4.0-midi";
 inline const char* kTargetFirmware = "1.4.0.8";
 inline const char* kModFolderName = "WingmanQOL";
 inline const char* kSidecarExtension = ".wmqol";
@@ -306,6 +307,49 @@ bool parseMdnsResponse(const std::vector<uint8_t>& packet, MdnsARecord& out,
 bool mdnsQueryAsksFor(const std::vector<uint8_t>& packet,
                       const std::string& hostname, bool requireA = false);
 
+// ---------------------------------------------------------------- MIDI out
+// Legitimate stock control through stock's own MIDI input, pinned on
+// hardware 13 Dec 2026: pads are channel 1 notes 36-51 (PAD n =
+// 35+n), transport honours MIDI Start/Clock/Stop, and Receive
+// Program Change = Sequence. Requires stock settings: MIDI Port
+// USB, Pad MIDI In On, MIDI Sync In = MIDI Clock, Receive Program
+// Change = Sequence. The unit-side backend sends via the ALSA
+// sequencer to stock's input port (dlopen libasound, no link dep).
+struct MidiEvent {
+  enum class Kind { NoteOn, NoteOff, ProgramChange, Start, Clock, Stop };
+  Kind kind;
+  int channel = 0;   // 0-based
+  int data1 = 0;     // note / program
+  int data2 = 0;     // velocity
+};
+struct MidiBackend {
+  virtual ~MidiBackend() = default;
+  virtual bool send(const MidiEvent& ev, std::string* error = nullptr) = 0;
+  virtual Json status() = 0;  // backend/stock-client detection
+  virtual std::string name() const = 0;
+};
+// Test backend: records events, always succeeds.
+struct RecordingMidiBackend : MidiBackend {
+  std::vector<MidiEvent> events;
+  bool failNext = false;
+  bool send(const MidiEvent& ev, std::string* error = nullptr) override {
+    if (failNext) { failNext = false; if (error) *error = "recording backend forced failure"; return false; }
+    events.push_back(ev); return true;
+  }
+  Json status() override {
+    Json j = Json::makeObject();
+    j.set("backend", Json::makeString("recording"));
+    j.set("available", Json::makeBool(true));
+    j.set("stockClientFound", Json::makeBool(false));
+    j.set("detail", Json::makeString("test/recording backend; no unit MIDI"));
+    return j;
+  }
+  std::string name() const override { return "recording"; }
+};
+// Real unit backend (src/midi.cpp). Construction never fails hard:
+// status() reports why when ALSA/stock port is unavailable.
+std::shared_ptr<MidiBackend> makeAlsaMidiBackend(Logger* logger = nullptr);
+
 // ---------------------------------------------------------------- state model
 // Phase 2 model (F01/F02/F03/F09/F10): exploded tracks, per-track
 // notes (step sequencer / piano roll), per-pad sample settings.
@@ -467,6 +511,20 @@ class StateModel {
   void setBadge(bool on) { badge_ = on; }
   bool badge() const { return badge_; }
   void setConnected(bool c) { connected_ = c; }
+  void setMidiBackend(std::shared_ptr<MidiBackend> b) { midi_ = std::move(b); }
+  Json midiStatusJson();  // detection + required settings + confirmed
+  // Standalone persistence: confirmed checklist survives service
+  // restart / companion absence via settings.conf on the card.
+  void setMidiConfirmed(bool portUsb, bool padIn, bool syncIn, bool pc) {
+    midiConfirmPortUsb_ = portUsb; midiConfirmPadIn_ = padIn;
+    midiConfirmSyncIn_ = syncIn; midiConfirmProgramChange_ = pc;
+  }
+  void midiConfirmed(bool& a, bool& b, bool& c, bool& d) const {
+    a = midiConfirmPortUsb_; b = midiConfirmPadIn_;
+    c = midiConfirmSyncIn_; d = midiConfirmProgramChange_;
+  }
+  std::function<void()> onMidiSettingsChanged;
+  ~StateModel();
 
   SaveProjectAssessment assessStockSave() const;
 
@@ -521,6 +579,21 @@ class StateModel {
   int nextNoteId_ = 1;
   std::vector<TrackState> tracks_;
   std::vector<PadState> pads_;
+  std::shared_ptr<MidiBackend> midi_;
+  // User-confirmed stock MIDI settings (cannot be read from stock;
+  // detection covers backend + stock seq client, the rest is an
+  // honest checklist the user confirms in Settings).
+  bool midiConfirmPortUsb_ = false;
+  bool midiConfirmPadIn_ = false;
+  bool midiConfirmSyncIn_ = false;
+  bool midiConfirmProgramChange_ = false;
+  std::atomic<bool> clockRun_{false};
+  std::atomic<double> clockBpm_{120};
+  void* clockThread_ = nullptr;
+  void startClockUnlocked();
+  void stopClockUnlocked();
+  bool sendMidiUnlocked(const MidiEvent& ev, std::string& error);
+  Json midiToJsonUnlocked() const;
   Json routing_ = Json::makeObject();
   Json knobFx_ = Json::makeObject();
   Json phase2Unknown_ = Json::makeObject();  // preserved unknown fields

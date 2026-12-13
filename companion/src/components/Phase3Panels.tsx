@@ -390,6 +390,7 @@ export function SettingsPanel() {
   const status = useStore((s) => s.status);
   const state = useStore((s) => s.state);
   const note = useStore((s) => s.note);
+  const setMidiSetting = useStore((s) => s.setMidiSetting);
   const [mcpStatus, setMcpStatus] = useState(
     'Not checked yet. The MCP server runs on this computer, so the unit cannot see MCP clients; press Check.');
   const unitBase = unitUrl.replace(/\/+$/, '');
@@ -462,6 +463,44 @@ export function SettingsPanel() {
         unit <strong>{state.mpcPage}</strong>, sync applied: {String(state.pageSyncApplied)}.
         {' '}{state.pageSyncReason}</p>
 
+      <h3>MIDI control of the unit (pads · transport · sequence)</h3>
+      <p>
+        WingmanQOL triggers pads, transport and sequence select through
+        the unit's own MIDI input — no internal hooks. Pads are channel 1
+        notes 36–51. This needs four stock settings, set <strong>on the
+        unit itself</strong> (Settings → MIDI); they stay in effect
+        standalone, with or without this companion:
+      </p>
+      <div className="row wrap">
+        <span className={state.midi.backendAvailable ? 'badge ok' : 'badge'}>
+          {state.midi.backendAvailable
+            ? `MIDI route to stock found${state.midi.stockClientName ? ` (${state.midi.stockClientName})` : ''}`
+            : 'MIDI route to stock not detected'}</span>
+        <span className={state.midi.ready ? 'badge ok' : 'badge'}>
+          {state.midi.ready ? 'MIDI control ready' : 'MIDI control not ready'}</span>
+      </div>
+      <p className="muted">{state.midi.backendDetail}. Stock settings
+        cannot be read back by WingmanQOL, so confirm each one here after
+        setting it on the unit:</p>
+      <ul className="settings-steps">
+        {state.midi.requiredSettings.map((r) => (
+          <li key={r.key}>
+            <label className="inline">
+              <input type="checkbox" checked={r.confirmed}
+                onChange={(e) => setMidiSetting(r.key, e.target.checked)} />
+              {' '}{r.label}
+            </label>
+          </li>
+        ))}
+      </ul>
+      <p className="muted">
+        Standalone note: companion Play starts the unit following MIDI
+        clock from the WingmanQOL service on the unit; press Stop here
+        (or in MCP) to end it. Everything else — pads, sequences, the
+        settings above — is plain stock behaviour and keeps working
+        without the companion.
+      </p>
+
       <h3>MCP — control the unit from an AI client</h3>
       <p>
         WingmanQOL includes an MCP server ({MCP_TOOLS.length} tools: state,
@@ -469,8 +508,9 @@ export function SettingsPanel() {
         metronome, automation, page sync). It runs <strong>on your
         computer</strong> and talks to the unit over the USB network link at{' '}
         <code>{unitBase}</code>. Destructive tools need <code>confirm: true</code>;
-        stock-facing changes report <code>applied: false</code> until the
-        unit hooks are pinned on hardware.
+        pads/transport/sequence report <code>applied: true</code> when the
+        MIDI route above is ready; other stock-facing changes report
+        <code>applied: false</code> until their hooks are pinned.
       </p>
       <div className="row wrap">
         <button type="button" onClick={() => void checkMcp()}>Check MCP connection status</button>
@@ -483,6 +523,10 @@ export function SettingsPanel() {
           {' '}(also on the card under <code>WingmanQOL/mcp-pc/</code>;
           in mock mode the link only works once a unit is connected).</li>
         <li>Unzip it, keeping the folder layout, and read its README.</li>
+        <li>Prerequisite: <strong>Node.js 18 or newer</strong> on this computer
+          for the MCP server. If Node is missing, the installer offers a
+          guided official Node download (portable, user-folder only, your
+          confirmation first) instead of just stopping.</li>
         <li>Run the guided installer yourself — it prints its plan and
           asks you to type <code>INSTALL</code> before writing anything.
           Nothing installs silently, and it never edits your MCP client

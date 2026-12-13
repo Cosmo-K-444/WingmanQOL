@@ -4,8 +4,49 @@ import { fetchScreenshot } from '../api';
 
 const HELPER_HEALTH = 'http://127.0.0.1:47821/health';
 
-export function MirrorPanel() {
+/** Screen contents shared by the full Mirror page and the compact
+ *  inspector mirror: a fetched frame when there is one, otherwise the
+ *  placeholder mock screen. `liveHint` is the placeholder line shown in
+ *  live mode (each surface points at its own way to get a frame). */
+function ScreenContent({ shot, liveHint }: { shot: string | null; liveHint: string }) {
   const state = useStore((s) => s.state); const mode = useStore((s) => s.mode);
+  if (shot) return <img src={shot} alt="Unit screen mirror" />;
+  return (
+    <div className="mock-screen" role="img" aria-label="Mock unit screen">
+      <strong>WingmanQOL</strong>
+      <span>{state.transport.playing ? '▶ Playing' : '■ Stopped'} · {state.transport.bpm} BPM</span>
+      <span>Sequence {state.transport.sequence} · {state.unit.firmware}</span>
+      <span className="muted">{mode === 'mock' ? 'Mock screen — connect to a unit for live frames' : liveHint}</span>
+    </div>);
+}
+
+/**
+ * Compact mirror for the right inspector: fits the inspector width.
+ * Layout mirrors the unit face: B1–B3 buttons on the top row, the
+ * screen, then K1–K3 and the encoder below. Every button sends a
+ * remote_tap command through the store, same as the full Mirror page.
+ */
+export function CompactMirror() {
+  const command = useStore((s) => s.command); const note = useStore((s) => s.note);
+  const tap = (key: string) => { command({ type: 'remote_tap', key }, (s) => s); note(`Remote tap: ${key}`); };
+  return <div className="compact-mirror">
+    <div className="compact-mirror-row compact-mirror-row-top">
+      {['b1', 'b2', 'b3'].map((k) => (
+        <button key={k} onClick={() => tap(k)} aria-label={`Remote ${k.toUpperCase()}`}>{k.toUpperCase()}</button>))}
+    </div>
+    <div className="compact-mirror-screen">
+      <ScreenContent shot={null} liveHint="Open the Mirror page for a live frame" />
+    </div>
+    <div className="compact-mirror-row compact-mirror-row-bottom">
+      {['k1', 'k2', 'k3'].map((k) => (
+        <button key={k} onClick={() => tap(k)} aria-label={`Remote ${k.toUpperCase()}`}>{k.toUpperCase()}</button>))}
+      <button onClick={() => tap('encoder')} aria-label="Remote encoder">Encoder</button>
+    </div>
+  </div>;
+}
+
+export function MirrorPanel() {
+  const mode = useStore((s) => s.mode);
   const unitUrl = useStore((s) => s.unitUrl);
   const command = useStore((s) => s.command); const note = useStore((s) => s.note);
   const [shot, setShot] = useState<string | null>(null);
@@ -15,13 +56,7 @@ export function MirrorPanel() {
       <span className="muted">screen mirror + remote control (placeholder frame until the screen source is pinned)</span></div>
     <div className="mirror">
     <div className="mirror-screen">
-      {shot ? <img src={shot} alt="Unit screen mirror" /> : (
-        <div className="mock-screen" role="img" aria-label="Mock unit screen">
-          <strong>WingmanQOL</strong>
-          <span>{state.transport.playing ? '▶ Playing' : '■ Stopped'} · {state.transport.bpm} BPM</span>
-          <span>Sequence {state.transport.sequence} · {state.unit.firmware}</span>
-          <span className="muted">{mode === 'mock' ? 'Mock screen — connect to a unit for live frames' : 'Press Refresh frame for a live screenshot'}</span>
-        </div>)}
+      <ScreenContent shot={shot} liveHint="Press Refresh frame for a live screenshot" />
     </div>
     <div className="remote">
       <button onClick={() => {

@@ -13,14 +13,20 @@
 #include "wingman/wingman.hpp"
 #include <algorithm>
 #include <cmath>
+#include <chrono>
+#include <thread>
 
 namespace wingman {
 namespace {
 
 // Precise unpinned reasons: which feature, which hook is missing.
 const char* kTransportReason =
-    "model only: transport play-stop hook unpinned, no hardware evidence yet; "
-    "not applied to unit";
+    "MIDI transport not sent: no MIDI backend/stock port available; "
+    "model only, not applied to unit";
+const char* kMidiAppliedReason =
+    "applied via stock MIDI input (unit ALSA sequencer route; requires "
+    "stock settings MIDI Port USB, Pad MIDI In On, MIDI Sync In MIDI "
+    "Clock, Receive Program Change Sequence)";
 const char* kTrackReason =
     "F01/F02 model only: stock multi-track dispatch hook unpinned, no hardware "
     "evidence yet; not applied to unit";
@@ -392,6 +398,7 @@ Json StateModel::toJson() const {
   state.set("song", songToJsonUnlocked());
   state.set("trackView", trackViewToJsonUnlocked());
   state.set("quantize", quantizeToJsonUnlocked());
+  state.set("midi", midiToJsonUnlocked());
   state.set("mod", mod);
   state.set("jobs", Json::makeArray());
   return state;
@@ -654,6 +661,88 @@ bool StateModel::readFromSidecar(const Sidecar& sidecar, std::string* error) {
   return true;
 }
 
+
+// ------------------------------------------------------------ MIDI
+StateModel::~StateModel() { stopClockUnlocked(); }
+
+bool StateModel::sendMidiUnlocked(const MidiEvent& ev, std::string& error) {
+  if (!midi_) { error = "no MIDI backend configured"; return false; }
+  return midi_->send(ev, &error);
+}
+
+void StateModel::startClockUnlocked() {
+  stopClockUnlocked();
+  clockBpm_ = bpm_;
+  clockRun_ = true;
+  auto* th = new std::thread([this]() {
+    // 24 PPQN MIDI clock at the model BPM.
+    auto next = std::chrono::steady_clock::now();
+    while (clockRun_) {
+      std::string err;
+      MidiEvent ev; ev.kind = MidiEvent::Kind::Clock;
+      if (midi_) midi_->send(ev, &err);
+      double bpm = clockBpm_.load();
+      if (bpm < 20) bpm = 20;
+      next += std::chrono::microseconds(
+          static_cast<int64_t>(60.0e6 / (bpm * 24.0)));
+      std::this_thread::sleep_until(next);
+    }
+  });
+  clockThread_ = th;
+}
+void StateModel::stopClockUnlocked() {
+  clockRun_ = false;
+  if (clockThread_) {
+    auto* th = static_cast<std::thread*>(clockThread_);
+    if (th->joinable()) th->join();
+    delete th;
+    clockThread_ = nullptr;
+  }
+}
+
+Json StateModel::midiToJsonUnlocked() const {
+  Json j = Json::makeObject();
+  Json backend = midi_ ? midi_->status() : Json::makeObject();
+  if (!midi_) {
+    backend.set("backend", Json::makeString("none"));
+    backend.set("available", Json::makeBool(false));
+    backend.set("stockClientFound", Json::makeBool(false));
+    backend.set("detail", Json::makeString("no MIDI backend configured"));
+  }
+  j.set("backend", backend);
+  Json required = Json::makeArray();
+  auto req = [&](const char* key, const char* label, bool confirmed) {
+    Json r = Json::makeObject();
+    r.set("key", Json::makeString(key));
+    r.set("label", Json::makeString(label));
+    r.set("confirmed", Json::makeBool(confirmed));
+    required.arr.push_back(r);
+  };
+  req("midiPortUsb", "MIDI Port: USB", midiConfirmPortUsb_);
+  req("padMidiIn", "Pad MIDI In: On", midiConfirmPadIn_);
+  req("midiSyncIn", "MIDI Sync In: MIDI Clock", midiConfirmSyncIn_);
+  req("receiveProgramChange", "Receive Program Change: Sequence",
+      midiConfirmProgramChange_);
+  j.set("requiredSettings", required);
+  bool allConfirmed = midiConfirmPortUsb_ && midiConfirmPadIn_ &&
+                      midiConfirmSyncIn_ && midiConfirmProgramChange_;
+  j.set("settingsConfirmed", Json::makeBool(allConfirmed));
+  j.set("ready", Json::makeBool(backend.getBool("available", false) &&
+                                allConfirmed));
+  j.set("padNoteBase", Json::makeNumber(36));
+  j.set("padChannel", Json::makeNumber(1));
+  j.set("note", Json::makeString(
+      "Stock MIDI settings cannot be read back; detection covers the "
+      "ALSA route to stock's input port, the checklist is confirmed "
+      "by the user in Settings. Pads/transport/sequence control use "
+      "stock's own MIDI input, no internal hooks."));
+  return j;
+}
+Json StateModel::midiStatusJson() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return midiToJsonUnlocked();
+}
+
 // ------------------------------------------------------------ commands
 Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
   std::string name = cmd.getString("command", cmd.getString("type", ""));
@@ -702,6 +791,16 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
       playing_ = true; songPlaying_ = false;
       lastPlaybackTrigger_ = "sequence";
       modelUpdated = true; reason = kTransportReason;
+      {
+        std::string merr;
+        MidiEvent start; start.kind = MidiEvent::Kind::Start;
+        if (sendMidiUnlocked(start, merr)) {
+          applied = true; reason = kMidiAppliedReason;
+          startClockUnlocked();
+        } else {
+          reason = std::string(kTransportReason) + " (" + merr + ")";
+        }
+      }
       // F19: sequence playback triggers the global click schedule.
       if (metronomeOn_ && metronomeGlobal_ && metronomeOnSequence_) {
         result = Json::makeObject();
@@ -729,6 +828,36 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
     else if (name == "stop") {
       playing_ = false; songPlaying_ = false;
       modelUpdated = true; reason = kTransportReason;
+      stopClockUnlocked();
+      std::string merr;
+      MidiEvent stop; stop.kind = MidiEvent::Kind::Stop;
+      if (sendMidiUnlocked(stop, merr)) {
+        applied = true; reason = kMidiAppliedReason;
+      } else {
+        reason = std::string(kTransportReason) + " (" + merr + ")";
+      }
+    }
+    else if (name == "set_midi_settings") {
+      // User-confirmed stock MIDI settings checklist (item: settings
+      // detection). Booleans only; unknown keys ignored.
+      if (cmd.has("midiPortUsb")) midiConfirmPortUsb_ = cmd.getBool("midiPortUsb", false);
+      if (cmd.has("padMidiIn")) midiConfirmPadIn_ = cmd.getBool("padMidiIn", false);
+      if (cmd.has("midiSyncIn")) midiConfirmSyncIn_ = cmd.getBool("midiSyncIn", false);
+      if (cmd.has("receiveProgramChange"))
+        midiConfirmProgramChange_ = cmd.getBool("receiveProgramChange", false);
+      modelUpdated = true; applied = true;
+      reason = "MIDI settings checklist recorded (mod-side)";
+      if (onMidiSettingsChanged) {
+        // Persist after releasing? Callback writes settings.conf;
+        // it reads confirmed flags only, no state lock needed there.
+        auto cb = onMidiSettingsChanged;
+        std::thread([cb]() { cb(); }).detach();
+      }
+      result = midiToJsonUnlocked(); hasResult = true;
+    }
+    else if (name == "midi_status" || name == "get_midi_status") {
+      result = midiToJsonUnlocked(); hasResult = true;
+      reason = "MIDI route/settings status (detection, nothing sent)";
     }
     else if (name == "trigger_pad") {
       if (!finiteNumber(cmd, "pad", num) || num < 1 || num > 16) { ok = false; error = "pad must be 1-16"; }
@@ -736,8 +865,30 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
         selectedPad_ = static_cast<int>(num);
         lastPlaybackTrigger_ = "pad";
         modelUpdated = true;
-        reason = "model only: pad trigger hook unpinned, no hardware evidence yet; "
-                 "not applied to unit";
+        {
+          double vel = 0.79;  // ~100/127
+          if (finiteNumber(cmd, "velocity", vel)) vel = clamp01(vel);
+          int velocity = std::max(1, std::min(127,
+              static_cast<int>(std::llround(vel * 127))));
+          int note = 35 + selectedPad_;  // PAD n = 35+n, ch1 (pinned)
+          std::string merr;
+          MidiEvent on; on.kind = MidiEvent::Kind::NoteOn;
+          on.channel = 0; on.data1 = note; on.data2 = velocity;
+          if (sendMidiUnlocked(on, merr)) {
+            applied = true; reason = kMidiAppliedReason;
+            auto backend = midi_;
+            std::thread([backend, note]() {
+              std::this_thread::sleep_for(std::chrono::milliseconds(250));
+              std::string e;
+              MidiEvent off; off.kind = MidiEvent::Kind::NoteOff;
+              off.channel = 0; off.data1 = note;
+              if (backend) backend->send(off, &e);
+            }).detach();
+          } else {
+            reason = "pad MIDI note not sent (" + merr +
+                     "); model only, not applied to unit";
+          }
+        }
         // F19: pad playback also triggers the global click (one bar
         // of schedule from the trigger, after any count-in).
         if (metronomeOn_ && metronomeGlobal_ && metronomeOnPads_) {
@@ -764,14 +915,24 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
       }
     } else if (name == "set_bpm") {
       if (!finiteNumber(cmd, "bpm", num) || num < 20 || num > 300) { ok = false; error = "bpm must be 20-300"; }
-      else { bpm_ = num; modelUpdated = true; reason = kTransportReason; }
+      else { bpm_ = num; clockBpm_ = num; modelUpdated = true; reason = "model BPM updated; MIDI clock follows while playing"; }
     } else if (name == "select_sequence") {
-      reason = "F17 model only: stock sequence/song dispatch hook unpinned, "
-               "no hardware evidence yet; not applied to unit";
+      reason = "sequence Program Change not sent; model only";
       if (!finiteNumber(cmd, "sequence", num) || num < 1 || num > 128) { ok = false; error = "sequence must be 1-128"; }
       else if (!loadSequenceUnlocked(static_cast<int>(num))) {
         ok = false; error = "unknown sequence id; create it first";
-      } else modelUpdated = true;  // bars + mutes recalled (F17/F18)
+      } else {
+        modelUpdated = true;  // bars + mutes recalled (F17/F18)
+        std::string merr;
+        MidiEvent pc; pc.kind = MidiEvent::Kind::ProgramChange;
+        pc.channel = 0; pc.data1 = static_cast<int>(num) - 1;
+        if (sendMidiUnlocked(pc, merr)) {
+          applied = true; reason = kMidiAppliedReason;
+        } else {
+          reason = "sequence Program Change not sent (" + merr +
+                   "); model only, not applied to unit";
+        }
+      }
     } else if (name == "select_track") {
       TrackState* t = nullptr;
       if (!trackArg(t)) ok = false;

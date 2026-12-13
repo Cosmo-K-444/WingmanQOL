@@ -4,7 +4,7 @@ const padNames = ['Kick','Snare','Closed Hat','Open Hat','Clap','Rim','Low Tom',
 
 export function createMock() {
   const state = {
-    unit: { firmware: '1.4.0.8 (mock)', modVersion: '0.3.0-phase3-mock', connected: true },
+    unit: { firmware: '1.4.0.8 (mock)', modVersion: '0.4.0-midi-mock', connected: true },
     transport: { playing: false, bpm: 92, sequence: 1 },
     tracks: trackNames.map((name, i) => ({ id: i + 1, name, volume: 0.7, pan: 0, mute: false, solo: false })),
     pads: padNames.map((name, i) => ({ id: i + 1, name, volume: 0.8 })),
@@ -21,6 +21,15 @@ export function createMock() {
     quantize: { recQuantizeEnabled: false, gridTicks: 24, strength: 1,
       swing: 0, humanizeTicks: 6, humanizeVelocity: 8, humanizeSeed: 1 },
     routing: { direction: 'mpc_to_pc', buffer: 128, preset: 'MPC → Scarlett', helperPresent: false },
+    midi: { backend: { backend: 'mock', available: false, stockClientFound: false,
+        detail: 'mock mode; no unit MIDI route' },
+      requiredSettings: [
+        { key: 'midiPortUsb', label: 'MIDI Port: USB', confirmed: false },
+        { key: 'padMidiIn', label: 'Pad MIDI In: On', confirmed: false },
+        { key: 'midiSyncIn', label: 'MIDI Sync In: MIDI Clock', confirmed: false },
+        { key: 'receiveProgramChange', label: 'Receive Program Change: Sequence', confirmed: false },
+      ],
+      settingsConfirmed: false, ready: false, padNoteBase: 36, padChannel: 1 },
     jobs: [],
   };
   return {

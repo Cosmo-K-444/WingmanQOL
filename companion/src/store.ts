@@ -64,6 +64,7 @@ interface Store {
   addAutomationPoint: (track: number, param: string, tick: number, value: number) => void;
   eraseAutomation: (track: number, param: string, startTick: number, endTick: number) => void;
   setRouting: (patch: Partial<UnitState['routing']>) => void;
+  setMidiSetting: (key: string, confirmed: boolean) => void;
   setPlayhead: (beat: number) => void; addMockFile: (name: string) => void;
   setHelperStatus: (s: string, present?: boolean) => void;
   connect: () => Promise<void>; useMock: () => void;
@@ -902,6 +903,15 @@ export const useStore = create<Store>((set, get) => ({
             && (!param || a.param === param)));
       }
       return s;
+    });
+  },
+  setMidiSetting: (key, confirmed) => {
+    void get().command({ type: 'set_midi_settings', [key]: confirmed }, (s) => {
+      const requiredSettings = s.midi.requiredSettings.map((r) =>
+        r.key === key ? { ...r, confirmed } : r);
+      const settingsConfirmed = requiredSettings.every((r) => r.confirmed);
+      return { ...s, midi: { ...s.midi, requiredSettings, settingsConfirmed,
+        ready: settingsConfirmed && s.midi.backendAvailable } };
     });
   },
   setPlayhead: (beat) => set({ playheadBeat: beat }),

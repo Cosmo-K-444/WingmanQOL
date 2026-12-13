@@ -23,22 +23,50 @@ the unit, or any MCP client config.
 3. Guided scripts only — no silent install, ever:
    - The installer prints its whole plan and asks you to type
      `INSTALL` before writing anything.
-   - It checks Node and stops with instructions if Node is
-     missing or too old. It never downloads or installs Node.
-   - It does not edit any MCP client config, the registry,
+   - It detects Node 18+ on PATH, then a portable copy at
+     `%LOCALAPPDATA%\WingmanQOL\node\node.exe`, then portable
+     copies under `%LOCALAPPDATA%\Programs\node-*\node.exe`.
+   - If no Node 18+ is found, it stops and offers a guided
+     choice — never a silent install:
+     - `PORTABLE`: download the official Node LTS portable zip
+       from nodejs.org over HTTPS into
+       `%LOCALAPPDATA%\WingmanQOL\node`. The exact version and
+       URL are shown first, a second typed `DOWNLOAD`
+       confirmation is required, and the zip is verified
+       against the official `SHASUMS256.txt` before unpacking.
+       No PATH or registry change; the start script and client
+       config then point at that `node.exe` directly.
+     - `BROWSER`: open the official download page
+       (https://nodejs.org/en/download) and stop with
+       instructions; install Node yourself, then re-run.
+     - `ABORT`: stop; nothing is downloaded or written.
+   - `-Yes` skips only the `INSTALL` confirmation; it never
+     authorizes a Node download. With no Node 18+ found, `-Yes`
+     stops and asks for a re-run without it.
+   - It does not edit any MCP client config, PATH, the registry,
      startup items, scheduled tasks, or the firewall.
    - It does not start the server or contact the unit.
 
 ## Exact install steps (later, on the PC, after go-ahead)
 
-1. Make sure Node 18+ is installed:
-   - Open PowerShell and run `node --version`.
-   - If that fails, install Node yourself from nodejs.org,
-     then open a fresh PowerShell window.
+1. Node 18+ — the installer checks for you:
+   - It looks on PATH, then at
+     `%LOCALAPPDATA%\WingmanQOL\node\node.exe`, then under
+     `%LOCALAPPDATA%\Programs\node-*\node.exe`.
+   - If none is 18+, it offers the guided choice above
+     (`PORTABLE` / `BROWSER` / `ABORT`) before doing anything
+     else. `PORTABLE` needs no admin rights and changes no
+     system settings; the MCP config it writes references the
+     portable `node.exe` by full path.
+   - Prefer a system install? Choose `BROWSER`, install the
+     LTS from nodejs.org yourself, open a fresh PowerShell
+     window, and re-run the installer.
 2. Get the repo onto the PC (or at least this folder plus
    `companion/mcp-server/`), keeping the relative layout:
    `tools/mcp-pc/` next to `companion/mcp-server/`.
-3. Preview first — writes nothing:
+3. Preview first — writes and downloads nothing (if Node is
+   missing, the preview shows the guided choice a real run
+   would offer and plans around the portable path):
 
    ```powershell
    cd <repo>\tools\mcp-pc
@@ -55,8 +83,14 @@ the unit, or any MCP client config.
    - creates `%LOCALAPPDATA%\WingmanQOL\mcp`,
    - copies `index.mjs`, `mock-state.mjs`, `test.mjs`,
      `package.json`, `README.md`,
-   - writes `start-mcp.ps1` and `mcp-client-config.example.json`,
+   - writes `start-mcp.ps1` and `mcp-client-config.example.json`
+     (both reference the detected Node: plain `node` for a PATH
+     install, the full `node.exe` path for a portable copy),
    - verifies every copy by SHA256 and reports OK/FAIL.
+   - Note: if you chose `PORTABLE` and then decline `INSTALL`,
+     the portable Node copy stays at
+     `%LOCALAPPDATA%\WingmanQOL\node`; delete that folder to
+     remove it.
 6. Wire up your MCP client yourself:
    - Open `%LOCALAPPDATA%\WingmanQOL\mcp\mcp-client-config.example.json`.
    - Merge the `wingman-qol` entry into your client's config
@@ -92,6 +126,8 @@ the unit, or any MCP client config.
 
 1. Pull/copy the newer repo, re-run the installer, type
    `INSTALL` again.
+   - A portable Node downloaded earlier is detected and reused;
+     it is not downloaded again.
 2. Restart the MCP client so it spawns the new copy.
 3. Your client config does not change; the path is stable.
 
@@ -117,3 +153,7 @@ the unit, or any MCP client config.
 4. Delete the `wingman-qol` entry from your MCP client
    config yourself, then restart the client.
 5. Node, the repo copy, the card, and the unit are untouched.
+   - That includes a portable Node the installer downloaded:
+     `%LOCALAPPDATA%\WingmanQOL\node` is left in place (which
+     also keeps the parent `WingmanQOL` folder). Delete that
+     folder yourself if you no longer want it.
