@@ -1226,6 +1226,29 @@ int main() {
           "watchdog releases held + clears queue");
     CHECK(h.watchdogTick(99999).empty(), "watchdog idle empty");
   }
+  // ---- helper capture: log line format (pass-through logging)
+  {
+    using namespace wingman::helper;
+    uint8_t press[] = {0x90, 42, 127};
+    CHECK(formatCaptureLine(1234, "rx", 7, press, 3) ==
+              "t=1234 dir=rx fd=7 len=3 hex=90 2a 7f\n",
+          "capture rx line exact");
+    uint8_t led[] = {0x90, 36, 0};
+    CHECK(formatCaptureLine(5, "tx", 7, led, 3) ==
+              "t=5 dir=tx fd=7 len=3 hex=90 24 00\n",
+          "capture tx line exact");
+    CHECK(formatCaptureLine(5, "open", 7, nullptr, 0) ==
+              "t=5 dir=open fd=7 len=0 hex=\n",
+          "capture open marker line");
+    std::vector<uint8_t> big(300, 0xAB);
+    std::string line = formatCaptureLine(9, "rx", 3, big.data(), big.size());
+    CHECK(line.find("len=300") != std::string::npos &&
+              line.find("truncated") != std::string::npos,
+          "capture hex capped, true len kept");
+    Config cap;
+    CHECK(!cap.capture && cap.captureLogPath.empty(),
+          "capture defaults off in code; supervisor env turns it on");
+  }
   // ---- remote_tap recognised + stop_all honesty
   {
     StateModel state;

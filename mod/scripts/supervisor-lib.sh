@@ -287,6 +287,117 @@ wm_capture_identity() {
   return 0
 }
 
+# wm_setting_value <settings-file> <key>
+# Echoes the value, or nothing when the key/file is absent.
+wm_setting_value() {
+  [ -f "$1" ] || return 0
+  sed -n "s/^$2=//p" "$1" 2>/dev/null | head -1
+}
+
+# wm_helper_should_preload <mod-dir> <firmware> <pins-ok:yes|no>
+# Echoes yes/no. Capture increment (0.7.0): preload defaults ON
+# when the capture keys are absent, because installs preserve the
+# existing settings.conf (which predates the keys). Off switch,
+# any one of: helper.preload=false, helper.capture=false, or a
+# helper.off file in the mod folder. Wrong firmware, failed pins
+# or a missing helper library also mean no (plain stock fallback).
+wm_helper_should_preload() {
+  _mod=$1; _fw=$2; _pins=$3
+  [ "$_fw" = "1.4.0.8" ] || { echo no; return; }
+  [ "$_pins" = "yes" ] || { echo no; return; }
+  [ -f "$_mod/libwingman-helper.so" ] || { echo no; return; }
+  [ -f "$_mod/helper.off" ] && { echo no; return; }
+  [ "$(wm_setting_value "$_mod/settings.conf" 'helper\.preload')" = "false" ] \
+    && { echo no; return; }
+  [ "$(wm_setting_value "$_mod/settings.conf" 'helper\.capture')" = "false" ] \
+    && { echo no; return; }
+  echo yes
+}
+
+# wm_prepare_helper_preload <mod-dir>
+# Copies the helper to /tmp (card is exFAT noexec, preload from
+# the card may not map executable) and echoes the /tmp path.
+# WINGMAN_HELPER_TMP_PATH overrides the destination (tests).
+wm_prepare_helper_preload() {
+  _dest=${WINGMAN_HELPER_TMP_PATH:-/tmp/libwingman-helper.so}
+  cp "$1/libwingman-helper.so" "$_dest" 2>/dev/null || return 1
+  chmod +x "$_dest" 2>/dev/null || return 1
+  echo "$_dest"
+}
+
+# wm_rotate_capture_log <mod-dir>
+# Keeps one previous surface capture; the new boot starts clean
+# so a measurement session reads only its own presses.
+wm_rotate_capture_log() {
+  _log="$1/logs/surface-capture.log"
+  mkdir -p "$1/logs" 2>/dev/null
+  [ -f "$_log" ] && mv -f "$_log" "$_log.prev" 2>/dev/null
+  return 0
+}
+
+# wm_relaunch_stock_with_helper <mod-dir> <service> <launcher>
+#   <wait-seconds> <preload-path> <capture-log> <firmware> <hash>
+# Starts stock via systemctl with the helper preloaded through
+# the systemd manager environment, then immediately unsets that
+# environment so no later service inherits it (the running stock
+# process keeps its copy). Synthetic injection is forced OFF in
+# the environment regardless of settings: capture only.
+# Returns 0 stock seen, 1 preload/start refused (caller falls
+# back to plain stock), 3 stock not seen within the wait
+# (caller stops the service and falls back to plain stock).
+wm_relaunch_stock_with_helper() {
+  _dir=$1; _svc=$2; _launcher=$3; _wait=${4:-30}
+  _preload=$5; _caplog=$6; _fw=$7; _hash=$8
+  if [ "${WINGMAN_DRY_RUN:-0}" = "1" ]; then
+    echo "dry-run: would preload helper $_preload (capture log $_caplog, synthetic off) and relaunch stock: systemctl start $_svc, unset manager env, verify process"
+    wm_log "$_dir" "dry-run: would preload helper capture and relaunch stock via $_svc"
+    return 0
+  fi
+  command -v systemctl >/dev/null 2>&1 || {
+    wm_log "$_dir" "helper preload: systemctl unavailable; plain stock fallback"
+    return 1
+  }
+  if ! systemctl set-environment \
+      "LD_PRELOAD=$_preload" \
+      "WINGMAN_HELPER_CAPTURE=1" \
+      "WINGMAN_HELPER_CAPTURE_LOG=$_caplog" \
+      "WINGMAN_HELPER_ENABLE=0" \
+      "WINGMAN_HELPER_SYNTH_B2=0" \
+      "WINGMAN_HELPER_SURFACE_PATH=/dev/snd/midiC0D0" \
+      "WINGMAN_FIRMWARE=$_fw" \
+      "WINGMAN_STOCK_BINARY_HASH=$_hash" 2>/dev/null; then
+    wm_log "$_dir" "helper preload: set-environment failed; plain stock fallback"
+    return 1
+  fi
+  systemctl start "$_svc" 2>/dev/null
+  _start_rc=$?
+  # Always clear the manager environment, success or failure.
+  systemctl unset-environment LD_PRELOAD WINGMAN_HELPER_CAPTURE \
+    WINGMAN_HELPER_CAPTURE_LOG WINGMAN_HELPER_ENABLE \
+    WINGMAN_HELPER_SYNTH_B2 WINGMAN_HELPER_SURFACE_PATH \
+    WINGMAN_FIRMWARE WINGMAN_STOCK_BINARY_HASH 2>/dev/null \
+    || wm_log "$_dir" "WARNING helper preload: unset-environment failed"
+  if [ "$_start_rc" != "0" ]; then
+    wm_log "$_dir" "helper preload: systemctl start failed; plain stock fallback"
+    return 1
+  fi
+  wm_log "$_dir" "stock relaunch with helper capture preload service=$_svc synthetic=off"
+  _elapsed=0
+  while [ "$_elapsed" -lt "$_wait" ]; do
+    if wm_stock_process_seen; then
+      wm_log "$_dir" "stock process seen after ${_elapsed}s with helper capture; supervisor exiting non-blocking"
+      return 0
+    fi
+    sleep 1; _elapsed=$(( _elapsed + 1 ))
+  done
+  if wm_stock_process_seen; then
+    wm_log "$_dir" "stock process seen with helper capture; supervisor exiting non-blocking"
+    return 0
+  fi
+  wm_log "$_dir" "WARNING stock process not seen after ${_wait}s with helper capture; plain stock fallback"
+  return 3
+}
+
 # wm_relaunch_stock <mod-dir> <service> <launcher> <wait-seconds>
 # Card boot stops the stock service, so the supervisor MUST hand
 # stock back: systemctl start, fallback launcher in background,

@@ -76,7 +76,7 @@ function mockSlices(): ChopSlice[] {
 export function mockState(): UnitState {
   noteSeq = 0;
   return {
-    unit: { firmware: '1.4.0.8 (mock)', modVersion: '0.6.0-helper-skeleton-mock', connected: false },
+    unit: { firmware: '1.4.0.8 (mock)', modVersion: '0.7.0-helper-capture-mock', connected: false },
     transport: { playing: false, bpm: 92, sequence: 1, bars: 4 },
     tracks: trackNames.map((name, i) => ({
       id: i + 1, name,

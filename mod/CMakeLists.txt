@@ -36,10 +36,10 @@ target_link_libraries(wingman_core PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
 add_library(wingmanqol SHARED src/mod_init.cpp)
 target_link_libraries(wingmanqol PRIVATE wingman_core)
 
-# In-process helper (LD_PRELOAD shim) skeleton: pass-through by
-# default, injection gated by fingerprint + flag + measured ID +
-# watchdog heartbeat. NOT enabled by the supervisor in this build;
-# install/enable is a separate go-ahead after ID measurement.
+# In-process helper (LD_PRELOAD shim): capture increment logs
+# surface bytes pass-through; injection gated by fingerprint +
+# flag + measured ID + watchdog heartbeat, forced off by the
+# supervisor environment in the capture build.
 add_library(wingman-helper SHARED src/helper.cpp src/helper_shim.cpp)
 target_include_directories(wingman-helper PUBLIC include)
 target_link_libraries(wingman-helper PRIVATE ${CMAKE_DL_LIBS})

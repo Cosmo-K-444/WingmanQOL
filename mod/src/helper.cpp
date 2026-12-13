@@ -25,6 +25,11 @@ Config configFromEnv() {
   Config c;
   c.enabled = envFlag("WINGMAN_HELPER_ENABLE");
   c.syntheticB2 = envFlag("WINGMAN_HELPER_SYNTH_B2");
+  c.capture = envFlag("WINGMAN_HELPER_CAPTURE");
+  c.captureLogPath = envStr("WINGMAN_HELPER_CAPTURE_LOG");
+  c.captureMaxBytes =
+      static_cast<size_t>(envInt("WINGMAN_HELPER_CAPTURE_MAX_BYTES",
+                                 static_cast<int>(c.captureMaxBytes)));
   c.b2Note = envInt("WINGMAN_HELPER_B2_NOTE", -1);
   c.b2Channel = envInt("WINGMAN_HELPER_B2_CHANNEL", 0);
   c.firmware = envStr("WINGMAN_FIRMWARE");

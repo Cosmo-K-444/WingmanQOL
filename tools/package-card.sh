@@ -27,8 +27,9 @@ cp "$ROOT/mod/scripts/supervisor.sh" "$ROOT/mod/scripts/supervisor-lib.sh" \
    "$ROOT/mod/scripts/usb-gadget.sh" "$OUT/WingmanQOL/scripts/"
 cp "$BUILD/libwingmanqol.so" "$OUT/WingmanQOL/libwingmanqol.so"
 cp "$BUILD/wingman-service" "$OUT/WingmanQOL/wingman-service"
-# Helper skeleton ships in package but is NOT preloaded/enabled
-# by the supervisor in this build (flags off, install separate).
+# Helper capture ships in package; supervisor preloads it for
+# surface-byte logging only, synthetic off, off switch in
+# settings (helper.capture=false) or WingmanQOL/helper.off.
 cp "$BUILD/libwingman-helper.so" "$OUT/WingmanQOL/libwingman-helper.so"
 if [ -d "$ROOT/companion/dist" ]; then cp -R "$ROOT/companion/dist/." "$OUT/WingmanQOL/companion/"; fi
 cp "$ROOT/mod/config/settings.conf.example" "$OUT/WingmanQOL/settings.conf"

@@ -40,6 +40,7 @@ else
     cmake --build "$ROOT/build-host" -j"$JOBS"
     "$ROOT/build-host/wingman-tests"
     sh "$ROOT/tests/mod/test_supervisor.sh"
+    sh "$ROOT/tests/mod/test_helper_capture.sh" "$ROOT/build-host/libwingman-helper.so"
     echo "build: cross build and host tests passed"
     exit 0
   fi
@@ -51,5 +52,6 @@ else
   echo "build: running unit tests"
   "$ROOT/build-host/wingman-tests"
   sh "$ROOT/tests/mod/test_supervisor.sh"
+  sh "$ROOT/tests/mod/test_helper_capture.sh" "$ROOT/build-host/libwingman-helper.so"
   echo "build: host build and tests passed"
 fi

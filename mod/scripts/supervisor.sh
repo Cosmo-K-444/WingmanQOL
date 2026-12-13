@@ -6,9 +6,12 @@
 # ac50.service; if the supervisor holds boot or execs the stock
 # binary directly, the screen stays blank. Stock must come back via
 # systemctl start ac50.service (ExecStart=/usr/bin/launch-ac50).
-# Helper skeleton packaged but NOT preloaded in 0.6.0: enabling
-# waits for measured control IDs + separate install go-ahead. Every path below,
-# including errors, ends in wm_relaunch_stock.
+# Capture increment 0.7.0: supervisor preloads the helper for
+# surface-byte capture only, synthetic injection forced off.
+# Off switch: helper.preload=false, helper.capture=false, or a
+# helper.off file in WingmanQOL/. Any preload failure, wrong
+# firmware or failed pins fall back to plain stock. Every path
+# below, including errors, ends with stock relaunched.
 set -u
 
 CARD_ROOT=${WINGMAN_CARD_ROOT:-}
@@ -53,10 +56,12 @@ mkdir -p "$MOD_DIR/logs"
 printf 'WingmanQOL starting, firmware %s\n' "$FIRMWARE" > "$MOD_DIR/splash.marker"
 badge=$(sed -n 's/^overlay\.badge=//p' "$MOD_DIR/settings.conf" 2>/dev/null)
 wm_log "$MOD_DIR" "overlay badge ${badge:-true}"
+PINS_OK=no
 if [ "$FIRMWARE" = "1.4.0.8" ] && wm_verify_mod_pins "$MOD_DIR" "$MOD_DIR/mod-pins.conf"; then
-  wm_log "$MOD_DIR" "firmware 1.4.0.8 pinned, mod pins ok; helper skeleton packaged, preload off"
+  PINS_OK=yes
+  wm_log "$MOD_DIR" "firmware 1.4.0.8 pinned, mod pins ok; helper capture preload eligible"
 else
-  wm_log "$MOD_DIR" "unknown firmware or pin check failed; mod off"
+  wm_log "$MOD_DIR" "unknown firmware or pin check failed; mod off, plain stock"
 fi
 
 # 3. Companion service (Phase 1): non-blocking, failure never blocks stock.
@@ -73,6 +78,32 @@ else
   wm_log "$MOD_DIR" "companion service not started (enabled=${svc_enabled:-false})"
 fi
 
-# 4. Always hand stock back, then exit so the boot launcher finishes.
+# 4. Hand stock back, with helper capture preload when eligible
+# and not switched off; plain stock on any failure. Then exit so
+# the boot launcher finishes.
+if [ "$(wm_helper_should_preload "$MOD_DIR" "$FIRMWARE" "$PINS_OK")" = "yes" ]; then
+  PRELOAD_PATH=$(wm_prepare_helper_preload "$MOD_DIR" || echo "")
+  if [ -n "$PRELOAD_PATH" ]; then
+    wm_rotate_capture_log "$MOD_DIR"
+    wm_log "$MOD_DIR" "helper capture preload on (synthetic off); off switch: helper.capture=false or WingmanQOL/helper.off"
+    wm_relaunch_stock_with_helper "$MOD_DIR" "$STOCK_SERVICE" \
+      "$STOCK_LAUNCHER" "$STOCK_WAIT_SECONDS" "$PRELOAD_PATH" \
+      "$MOD_DIR/logs/surface-capture.log" "$FIRMWARE" "$STOCK_HASH"
+    _helper_rc=$?
+    if [ "$_helper_rc" = "0" ]; then
+      exit 0
+    fi
+    if [ "$_helper_rc" = "3" ] && command -v systemctl >/dev/null 2>&1; then
+      # Stock did not appear with the helper: stop it before the
+      # plain relaunch so no half-started service lingers.
+      systemctl stop "$STOCK_SERVICE" 2>/dev/null || true
+    fi
+    wm_log "$MOD_DIR" "helper capture preload failed rc=$_helper_rc; falling back to plain stock"
+  else
+    wm_log "$MOD_DIR" "helper capture preload prepare failed; falling back to plain stock"
+  fi
+else
+  wm_log "$MOD_DIR" "helper capture preload off (switch, firmware or pins); plain stock"
+fi
 wm_relaunch_stock "$MOD_DIR" "$STOCK_SERVICE" "$STOCK_LAUNCHER" "$STOCK_WAIT_SECONDS"
 exit 0

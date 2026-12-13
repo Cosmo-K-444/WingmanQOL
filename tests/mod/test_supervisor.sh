@@ -265,6 +265,87 @@ esac
 check "badge log + stock proof in supervisor log" yes "$r"
 
 
+# Helper capture preload decision: default on, off switches, fallback.
+mkdir -p "$TMP/helpmod/logs"
+printf 'helper-bytes' > "$TMP/helpmod/libwingman-helper.so"
+printf 'helper.enabled=false\nhelper.synthetic_b2=false\n' > "$TMP/helpmod/settings.conf"
+check "capture preload defaults on with preserved old settings" yes \
+  "$(wm_helper_should_preload "$TMP/helpmod" 1.4.0.8 yes)"
+check "capture preload off on wrong firmware" no \
+  "$(wm_helper_should_preload "$TMP/helpmod" 1.3.0.12 yes)"
+check "capture preload off when pins fail" no \
+  "$(wm_helper_should_preload "$TMP/helpmod" 1.4.0.8 no)"
+printf 'helper.capture=false\n' > "$TMP/helpmod/settings.conf"
+check "capture off switch in settings" no \
+  "$(wm_helper_should_preload "$TMP/helpmod" 1.4.0.8 yes)"
+printf 'helper.preload=false\n' > "$TMP/helpmod/settings.conf"
+check "preload off switch in settings" no \
+  "$(wm_helper_should_preload "$TMP/helpmod" 1.4.0.8 yes)"
+printf 'helper.capture=true\n' > "$TMP/helpmod/settings.conf"
+: > "$TMP/helpmod/helper.off"
+check "helper.off file is an off switch" no \
+  "$(wm_helper_should_preload "$TMP/helpmod" 1.4.0.8 yes)"
+rm "$TMP/helpmod/helper.off"
+check "capture on again after off file removed" yes \
+  "$(wm_helper_should_preload "$TMP/helpmod" 1.4.0.8 yes)"
+rm "$TMP/helpmod/libwingman-helper.so"
+check "missing helper library falls back plain" no \
+  "$(wm_helper_should_preload "$TMP/helpmod" 1.4.0.8 yes)"
+printf 'helper-bytes' > "$TMP/helpmod/libwingman-helper.so"
+# Prepare copies to the tmp preload path; rotate keeps one previous.
+check "prepare preload copies helper" "$TMP/preload.so" \
+  "$(WINGMAN_HELPER_TMP_PATH="$TMP/preload.so" wm_prepare_helper_preload "$TMP/helpmod")"
+check "prepared preload content matches" "helper-bytes" "$(cat "$TMP/preload.so")"
+printf 'old capture\n' > "$TMP/helpmod/logs/surface-capture.log"
+wm_rotate_capture_log "$TMP/helpmod"
+if [ ! -f "$TMP/helpmod/logs/surface-capture.log" ] && \
+   [ "$(cat "$TMP/helpmod/logs/surface-capture.log.prev")" = "old capture" ]; then r=yes; else r=no; fi
+check "capture log rotates to .prev" yes "$r"
+# Relaunch with helper: env set (synthetic forced off), start, env unset.
+cat > "$TMP/stubbin/systemctl" <<EOF
+#!/bin/sh
+echo "\$@" >> "$TMP/helper-systemctl.log"
+exit 0
+EOF
+printf '#!/bin/sh\necho "  500 root 1000 S /usr/bin/MPC Sample"\n' > "$TMP/stubbin/ps"
+chmod +x "$TMP/stubbin/systemctl" "$TMP/stubbin/ps"
+: > "$TMP/helper-systemctl.log"
+if PATH="$TMP/stubbin:$PATH" wm_relaunch_stock_with_helper "$TMP/helpmod" \
+    ac50.service /nope/launch-ac50 3 "$TMP/preload.so" \
+    "$TMP/helpmod/logs/surface-capture.log" 1.4.0.8 abc123; then r=ok; else r=bad; fi
+check "relaunch with helper capture succeeds" ok "$r"
+hlog=$(cat "$TMP/helper-systemctl.log")
+case "$hlog" in *"set-environment LD_PRELOAD=$TMP/preload.so"*) r=yes ;; *) r=no ;; esac
+check "manager env sets LD_PRELOAD" yes "$r"
+case "$hlog" in *"WINGMAN_HELPER_CAPTURE=1"*) r=yes ;; *) r=no ;; esac
+check "manager env turns capture on" yes "$r"
+case "$hlog" in *"WINGMAN_HELPER_ENABLE=0"*"WINGMAN_HELPER_SYNTH_B2=0"*) r=yes ;; *) r=no ;; esac
+check "manager env forces synthetic off" yes "$r"
+case "$hlog" in *"start ac50.service"*"unset-environment LD_PRELOAD"*) r=yes ;; *) r=no ;; esac
+check "stock started then manager env unset" yes "$r"
+# set-environment failure: no start attempted, caller falls back plain.
+cat > "$TMP/stubbin/systemctl" <<EOF
+#!/bin/sh
+echo "\$@" >> "$TMP/helper-systemctl2.log"
+case "\$1" in set-environment) exit 1 ;; *) exit 0 ;; esac
+EOF
+chmod +x "$TMP/stubbin/systemctl"
+: > "$TMP/helper-systemctl2.log"
+if PATH="$TMP/stubbin:$PATH" wm_relaunch_stock_with_helper "$TMP/helpmod" \
+    ac50.service /nope/launch-ac50 3 "$TMP/preload.so" \
+    "$TMP/helpmod/logs/surface-capture.log" 1.4.0.8 abc123; then r=ok; else r=bad; fi
+check "set-environment failure returns fallback" bad "$r"
+case "$(cat "$TMP/helper-systemctl2.log")" in *"start ac50.service"*) r=yes ;; *) r=no ;; esac
+check "no stock start after set-environment failure" no "$r"
+# Stock never appears with helper: rc 3 so caller stops + plain fallback.
+printf '#!/bin/sh\nexit 0\n' > "$TMP/stubbin/systemctl"
+printf '#!/bin/sh\necho "stub-ps output"\n' > "$TMP/stubbin/ps"
+chmod +x "$TMP/stubbin/systemctl" "$TMP/stubbin/ps"
+PATH="$TMP/stubbin:$PATH" wm_relaunch_stock_with_helper "$TMP/helpmod" \
+  ac50.service /nope/launch-ac50 1 "$TMP/preload.so" \
+  "$TMP/helpmod/logs/surface-capture.log" 1.4.0.8 abc123
+check "stock not seen with helper returns 3" 3 "$?"
+
 if [ "$failures" -gt 0 ]; then
   echo "$failures supervisor test failures"
   exit 1

@@ -11,8 +11,14 @@
 //      and clears the queue, so nothing can stay stuck down.
 //   4. Double-stop and device sequence flash are interfaces only,
 //      honestly not pinned, until measured on hardware.
+//   5. Capture increment (0.7.0): when capture is on, surface bytes
+//      are logged (hex, timestamped) and passed through unchanged
+//      in both directions. Capture never alters, delays or
+//      swallows a byte; synthetic injection stays forced off in
+//      the supervisor environment for this build.
 #pragma once
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -28,6 +34,9 @@ inline const char* kExpectedStockHashPrefix =
 struct Config {
   bool enabled = false;          // WINGMAN_HELPER_ENABLE=1
   bool syntheticB2 = false;      // WINGMAN_HELPER_SYNTH_B2=1
+  bool capture = false;          // WINGMAN_HELPER_CAPTURE=1
+  std::string captureLogPath;    // WINGMAN_HELPER_CAPTURE_LOG
+  size_t captureMaxBytes = 4 * 1024 * 1024;
   int b2Note = -1;               // measured B2 note ID; -1 = unmeasured
   int b2Channel = 0;             // 0-based; panel buttons are ch1
   std::string firmware;          // WINGMAN_FIRMWARE
@@ -39,6 +48,29 @@ struct Result {
   bool applied = false;
   std::string reason;
 };
+
+// One capture log line, plain and greppable:
+//   t=<monotonic ms> dir=<rx|tx|open|close|synthetic> fd=<n>
+//   len=<bytes> hex=<space-separated hex, capped at 256 bytes>
+// rx = panel to stock (read), tx = stock to panel (write, LED
+// repaint). len is the true byte count even when hex is capped.
+inline std::string formatCaptureLine(int64_t nowMs, const char* dir,
+                                     int fd, const uint8_t* data,
+                                     size_t len) {
+  char head[128];
+  std::snprintf(head, sizeof(head), "t=%lld dir=%s fd=%d len=%zu hex=",
+                static_cast<long long>(nowMs), dir, fd, len);
+  std::string out(head);
+  size_t shown = len < 256 ? len : 256;
+  char byte[4];
+  for (size_t i = 0; i < shown; ++i) {
+    std::snprintf(byte, sizeof(byte), "%s%02x", i ? " " : "", data[i]);
+    out += byte;
+  }
+  if (len > shown) out += " truncated";
+  out += "\n";
+  return out;
+}
 
 class Helper {
  public:

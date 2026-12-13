@@ -10,12 +10,19 @@ the unit is a separate go-ahead. This build is VM-only.
    pages, save, stop-all are ignored there (hardware-proven).
 2. Helper inside stock app pretends to be a finger: it inserts the
    same internal messages physical buttons/knobs send.
-3. Helper skeleton 0.6.0: pass-through by default, fingerprint
-   fail-closed, watchdog releases synthetic presses, synthetic B2
-   only behind flag plus measured ID, double-stop and device
-   sequence flash interfaces stubbed honestly (applied: false).
-4. Supervisor does NOT preload the helper in this build. Every
-   helper flag ships off.
+3. Helper skeleton 0.6.0 installed and verified pass-through
+   (preload off): fingerprint fail-closed, watchdog, synthetic
+   B2 behind flag plus measured ID, stubs honest.
+4. Capture increment 0.7.0 (VM build, install separate go-ahead):
+   supervisor preloads the helper to log surface bytes to
+   WingmanQOL/logs/surface-capture.log (rx panel-to-stock, tx
+   stock-to-panel, hex, timestamped, 4 MiB cap, one .prev kept),
+   pass-through unchanged. Synthetic forced off in the preload
+   environment. Off switch: helper.capture=false or
+   helper.preload=false in settings, or WingmanQOL/helper.off
+   file. Wrong firmware, failed pins, preload failure or stock
+   not appearing all fall back to plain stock. Capture defaults
+   on when keys are absent because installs preserve settings.
 
 ## Already pinned (applied: true via stock MIDI)
 
@@ -30,6 +37,10 @@ the unit is a separate go-ahead. This build is VM-only.
 ## Measurement session (next, with Kramer at unit)
 
 1. Throwaway project, samples loaded, one control at a time.
+   Screen results already logged 13 Dec 2026 (B1 Mix, B2 Tune,
+   B3 Filter, PAD FX grid, KNOB FX cycles, SEQ A01 75.00 BPM,
+   SAMPLE A12, MUTE yellow latch); ID numbers still need the
+   capture log from the 0.7.0 preload, B2 first.
 2. Log internal surface messages for: B1, B2, B3, SHIFT, PAD FX,
    KNOB FX, SEQ, SAMPLE, MUTE, STOP, PLAY, encoder turn/push,
    K1, K2, K3, MAIN VOLUME, FADER, PAD BANK, TAP TEMPO, ERASE.
