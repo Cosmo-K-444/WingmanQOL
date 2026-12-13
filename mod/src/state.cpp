@@ -848,11 +848,32 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
           sent = sendMidiUnlocked(e, merr) && sent;
         }
       }
-      if (sent) {
+      if (sent && !all) {
         applied = true; reason = kMidiAppliedReason;
+      } else if (sent && all) {
+        // Honest downgrade (hardware 13 Dec 2026): MIDI Stop sent,
+        // but CC120/CC123/note-offs do NOT silence long samples.
+        // True double-press Stop needs helper surface injection,
+        // pending STOP ID + timing measurement.
+        applied = false;
+        reason = "MIDI Stop sent; long-sample silence not pinned "
+                 "(stock ignores MIDI all-notes-off; helper "
+                 "double-stop pending measurement)";
       } else {
         reason = std::string(kTransportReason) + " (" + merr + ")";
       }
+    }
+    else if (name == "remote_tap") {
+      // Recognised, honestly not applied: B1-B3/encoder/mode dispatch
+      // needs helper surface injection with measured IDs.
+      std::string key = cmd.getString("key");
+      modelUpdated = false; applied = false;
+      reason = "remote_tap " + key +
+               " not applied: helper dispatch unpinned "
+               "(control IDs unmeasured)";
+      result = Json::makeObject(); hasResult = true;
+      result.set("key", Json::makeString(key));
+      result.set("helper", Json::makeString("skeleton, flag off"));
     }
     else if (name == "set_midi_settings") {
       // User-confirmed stock MIDI settings checklist (item: settings

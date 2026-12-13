@@ -6,7 +6,8 @@
 # ac50.service; if the supervisor holds boot or execs the stock
 # binary directly, the screen stays blank. Stock must come back via
 # systemctl start ac50.service (ExecStart=/usr/bin/launch-ac50).
-# No LD_PRELOAD yet: that waits for hook pinning. Every path below,
+# Helper skeleton packaged but NOT preloaded in 0.6.0: enabling
+# waits for measured control IDs + separate install go-ahead. Every path below,
 # including errors, ends in wm_relaunch_stock.
 set -u
 
@@ -53,7 +54,7 @@ printf 'WingmanQOL starting, firmware %s\n' "$FIRMWARE" > "$MOD_DIR/splash.marke
 badge=$(sed -n 's/^overlay\.badge=//p' "$MOD_DIR/settings.conf" 2>/dev/null)
 wm_log "$MOD_DIR" "overlay badge ${badge:-true}"
 if [ "$FIRMWARE" = "1.4.0.8" ] && wm_verify_mod_pins "$MOD_DIR" "$MOD_DIR/mod-pins.conf"; then
-  wm_log "$MOD_DIR" "firmware 1.4.0.8 pinned, mod pins ok; skeleton: no preload yet"
+  wm_log "$MOD_DIR" "firmware 1.4.0.8 pinned, mod pins ok; helper skeleton packaged, preload off"
 else
   wm_log "$MOD_DIR" "unknown firmware or pin check failed; mod off"
 fi

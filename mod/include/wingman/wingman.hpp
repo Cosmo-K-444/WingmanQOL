@@ -16,7 +16,7 @@
 
 namespace wingman {
 
-inline const char* kModVersion = "0.5.0-refinements";
+inline const char* kModVersion = "0.6.0-helper-skeleton";
 inline const char* kTargetFirmware = "1.4.0.8";
 inline const char* kModFolderName = "WingmanQOL";
 inline const char* kSidecarExtension = ".wmqol";

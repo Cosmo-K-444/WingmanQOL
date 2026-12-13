@@ -16,3 +16,10 @@ service.bind=0.0.0.0
 build.firmware=1.4.0.8
 build.stock_build_id=
 build.stock_binary_hash=2b1ce171e951c90bf08cf375d7db9065f1782745b07a436bb2d22fdaabba0af0
+
+# In-process helper skeleton (0.6.0). ALL OFF in this build: the
+# supervisor does not preload it. Enabling needs measured control
+# IDs (guided session) plus a separate install go-ahead.
+helper.enabled=false
+helper.synthetic_b2=false
+helper.b2_note=

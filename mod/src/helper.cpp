@@ -1,0 +1,35 @@
+#include "wingman/helper.hpp"
+#include <cstdlib>
+#include <string>
+
+namespace wingman::helper {
+namespace {
+bool envFlag(const char* name) {
+  const char* v = std::getenv(name);
+  return v && std::string(v) == "1";
+}
+std::string envStr(const char* name) {
+  const char* v = std::getenv(name);
+  return v ? v : "";
+}
+int envInt(const char* name, int dflt) {
+  const char* v = std::getenv(name);
+  if (!v || !*v) return dflt;
+  char* end = nullptr;
+  long n = std::strtol(v, &end, 10);
+  return (end && *end == '\0') ? static_cast<int>(n) : dflt;
+}
+}  // namespace
+
+Config configFromEnv() {
+  Config c;
+  c.enabled = envFlag("WINGMAN_HELPER_ENABLE");
+  c.syntheticB2 = envFlag("WINGMAN_HELPER_SYNTH_B2");
+  c.b2Note = envInt("WINGMAN_HELPER_B2_NOTE", -1);
+  c.b2Channel = envInt("WINGMAN_HELPER_B2_CHANNEL", 0);
+  c.firmware = envStr("WINGMAN_FIRMWARE");
+  c.stockHash = envStr("WINGMAN_STOCK_BINARY_HASH");
+  c.heartbeatTimeoutMs = envInt("WINGMAN_HELPER_HEARTBEAT_MS", 3000);
+  return c;
+}
+}  // namespace wingman::helper

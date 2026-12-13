@@ -27,6 +27,9 @@ cp "$ROOT/mod/scripts/supervisor.sh" "$ROOT/mod/scripts/supervisor-lib.sh" \
    "$ROOT/mod/scripts/usb-gadget.sh" "$OUT/WingmanQOL/scripts/"
 cp "$BUILD/libwingmanqol.so" "$OUT/WingmanQOL/libwingmanqol.so"
 cp "$BUILD/wingman-service" "$OUT/WingmanQOL/wingman-service"
+# Helper skeleton ships in package but is NOT preloaded/enabled
+# by the supervisor in this build (flags off, install separate).
+cp "$BUILD/libwingman-helper.so" "$OUT/WingmanQOL/libwingman-helper.so"
 if [ -d "$ROOT/companion/dist" ]; then cp -R "$ROOT/companion/dist/." "$OUT/WingmanQOL/companion/"; fi
 cp "$ROOT/mod/config/settings.conf.example" "$OUT/WingmanQOL/settings.conf"
 cp "$ROOT/mod/config/supervisor.conf.example" "$OUT/WingmanQOL/supervisor.conf"
@@ -64,7 +67,7 @@ print(f"mcp-pc installer zip written to {out}")
 PYEOF
 
 # Hash pins for mod files, checked by the supervisor before launch.
-( cd "$OUT/WingmanQOL" && sha256sum libwingmanqol.so wingman-service \
+( cd "$OUT/WingmanQOL" && sha256sum libwingmanqol.so libwingman-helper.so wingman-service \
     scripts/supervisor.sh scripts/supervisor-lib.sh scripts/usb-gadget.sh \
     > mod-pins.conf )
 

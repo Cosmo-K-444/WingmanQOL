@@ -9,6 +9,7 @@
 // deterministic humanize + spread, F17 sequences/song, F18 mutes,
 // F19 metronome schedule, F23 automation erase, phase3 sidecar.
 #include "wingman/wingman.hpp"
+#include "wingman/helper.hpp"
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -1180,6 +1181,66 @@ int main() {
     resp = runCmd(bare, "{\"command\":\"play\"}");
     CHECK(!resp.getBool("applied"), "no backend play applied:false");
     runCmd(bare, "{\"command\":\"stop\"}");
+  }
+
+  // ---- helper skeleton: fail-closed gates + watchdog
+  {
+    using namespace wingman::helper;
+    Config base;
+    base.firmware = kExpectedFirmware;
+    base.stockHash = kExpectedStockHashPrefix;
+    Helper off(base);
+    CHECK(!off.queueSyntheticB2(1000).applied, "helper flag off refuses B2");
+    Config wrong = base; wrong.enabled = true; wrong.syntheticB2 = true;
+    wrong.b2Note = 42; wrong.firmware = "1.3.0.12";
+    Helper bad(wrong); bad.heartbeat(1000);
+    CHECK(!bad.fingerprintOk() && !bad.queueSyntheticB2(1000).applied,
+          "fingerprint mismatch fail-closed");
+    Config unmeasured = base; unmeasured.enabled = true;
+    unmeasured.syntheticB2 = true;  // b2Note stays -1
+    Helper un(unmeasured); un.heartbeat(1000);
+    auto r = un.queueSyntheticB2(1000);
+    CHECK(!r.applied && r.reason.find("not measured") != std::string::npos,
+          "unmeasured B2 ID refused, never guessed");
+    Config ok = base; ok.enabled = true; ok.syntheticB2 = true;
+    ok.b2Note = 42;
+    Helper h(ok);
+    CHECK(!h.queueSyntheticB2(1000).applied,
+          "no heartbeat watchdog refuses B2");
+    h.heartbeat(1000);
+    CHECK(h.queueSyntheticB2(1100).applied && h.hasQueued(),
+          "all gates pass queues synthetic B2");
+    auto bytes = h.drain(64);
+    CHECK(bytes.size() == 6 && bytes[0] == 0x90 && bytes[1] == 42 &&
+              bytes[3] == 0x80 && bytes[4] == 42,
+          "B2 press+release bytes paired");
+    CHECK(!h.queueDoubleStop(1100).applied, "double-stop stub honest");
+    CHECK(!h.queueSequenceFlash("Sequence 2").applied,
+          "device flash stub honest");
+    // Watchdog expiry releases held press and clears queue.
+    h.heartbeat(2000);
+    CHECK(h.queueSyntheticB2(2000).applied, "requeue for watchdog");
+    auto rel = h.watchdogTick(2000 + 3001);
+    CHECK(rel.size() == 3 && rel[0] == 0x80 && rel[1] == 42 &&
+              !h.hasQueued(),
+          "watchdog releases held + clears queue");
+    CHECK(h.watchdogTick(99999).empty(), "watchdog idle empty");
+  }
+  // ---- remote_tap recognised + stop_all honesty
+  {
+    StateModel state;
+    auto backend = std::make_shared<RecordingMidiBackend>();
+    state.setMidiBackend(backend);
+    Json resp = runCmd(state, "{\"command\":\"remote_tap\",\"key\":\"b2\"}");
+    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
+              resp.getString("reason").find("unpinned") != std::string::npos,
+          "remote_tap recognised applied:false, not unknown command");
+    resp = runCmd(state, "{\"command\":\"stop_all\"}");
+    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
+              resp.getString("reason").find("not pinned") != std::string::npos,
+          "stop_all downgraded honest until helper double-stop");
+    resp = runCmd(state, "{\"command\":\"stop\"}");
+    CHECK(resp.getBool("applied"), "plain stop still applied:true");
   }
 
   std::printf("%d checks, %d failures\n", checks, failures);
