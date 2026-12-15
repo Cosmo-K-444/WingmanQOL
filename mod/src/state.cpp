@@ -25,6 +25,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <mutex>
 
 namespace wingman {
 namespace {
@@ -64,19 +65,37 @@ const char* kPalette[16] = {"#e74c3c", "#e67e22", "#f1c40f", "#2ecc71",
                             "#0984e3", "#6c5ce7", "#d63031", "#636e72"};
 
 bool writeHelperTrigger(const std::string& trigger) {
+  // 0.3.25 marker-race fix: append-only queue. The old single-slot
+  // tmp+rename file lost rapid confirmation markers when a later
+  // write replaced an earlier one before the helper polled it.
+  // Each line is consumed once, in order, by helper_shim.
   const char* env = std::getenv("WINGMAN_HELPER_TRIGGER_PATH");
   std::string path = (env && *env) ? env : "/tmp/wingman-helper-trigger";
-  static std::atomic<int64_t> counter{0};
-  int64_t seq = std::chrono::duration_cast<std::chrono::milliseconds>(
-      std::chrono::system_clock::now().time_since_epoch()).count() * 1000 +
-      (counter.fetch_add(1) % 1000);
-  std::string tmp = path + ".tmp";
-  FILE* f = std::fopen(tmp.c_str(), "w");
+  static std::mutex queueMutex;
+  static int64_t lastSeq = 0;
+  std::lock_guard<std::mutex> lock(queueMutex);
+  int64_t nowSeq = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count() * 1000;
+  int64_t seq = std::max(nowSeq, lastSeq + 1);
+  lastSeq = seq;
+  FILE* f = std::fopen(path.c_str(), "a");
   if (!f) return false;
-  std::fprintf(f, "surface %lld %s\n", static_cast<long long>(seq),
-               trigger.c_str());
-  return std::fclose(f) == 0 && std::rename(tmp.c_str(), path.c_str()) == 0;
+  bool ok = std::fprintf(f, "surface %lld %s\n",
+                         static_cast<long long>(seq), trigger.c_str()) > 0;
+  ok = ok && std::fflush(f) == 0;
+  return std::fclose(f) == 0 && ok;
 }
+
+}  // namespace
+std::string readPadBankLetter(){
+ const char* env=std::getenv("WINGMAN_PAD_BANK_STATE_PATH"); std::string path=(env&&*env)?env:"/tmp/wingman-pad-bank";
+ FILE* f=std::fopen(path.c_str(),"r"); if(!f)return "unknown"; int c=std::fgetc(f); std::fclose(f);
+ return (c>='A'&&c<='H')?std::string(1,static_cast<char>(c)):"unknown";
+}
+bool writeHelperTriggerForPhase3(const std::string& trigger) {
+  return writeHelperTrigger(trigger);
+}
+namespace {
 double clamp01(double v) { return std::max(0.0, std::min(1.0, v)); }
 bool finiteNumber(const Json& cmd, const char* key, double& out) {
   const Json* v = cmd.find(key);
@@ -414,6 +433,11 @@ Json StateModel::toJson() const {
   state.set("routing", routing_);
   state.set("knobFx", knobFx_);
   state.set("selection", selection);
+  Json padBank=Json::makeObject(); std::string bankLetter=readPadBankLetter();
+  padBank.set("letter",Json::makeString(bankLetter)); padBank.set("held",Json::makeBool(padBankHeld_));
+  padBank.set("source",Json::makeString(bankLetter=="unknown"?"unknown: no stock bank-letter LED seen yet":"device-led: stock TX controllers 57-64 A-H"));
+  padBank.set("identity",Json::makeString("PAD BANK measured ch1 note 35; pads 1-8 while held choose A-H"));
+  state.set("padBank",padBank);
   // Shared page state, top-level and nested (redesign item 1).
   state.set("companionPage", Json::makeString(companionPage_));
   state.set("mpcPage", Json::makeString(mpcPage_));
@@ -911,7 +935,7 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
       if (key == "enc_push" || key == "enter") key = "encoder_push";
       static const char* kButtons[] = {"b1", "b2", "b3", "shift",
           "pad_fx", "knob_fx", "sample", "seq", "mute", "stop",
-          "play", "encoder_push"};
+          "play", "encoder_push", "pad_bank"};
       static const char* kControls[] = {"k1", "k2", "k3", "fader"};
       auto inList = [](const char* const* list, size_t n,
                        const std::string& k) {
@@ -1046,6 +1070,23 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
       result = midiToJsonUnlocked(); hasResult = true;
       reason = "MIDI route/settings status (detection, nothing sent)";
     }
+    else if (name=="pad_bank_hold" || name=="get_pad_bank") {
+      modelUpdated=false; applied=false; result=Json::makeObject(); hasResult=true;
+      if(name=="get_pad_bank"){
+        result.set("letter",Json::makeString(readPadBankLetter())); result.set("held",Json::makeBool(padBankHeld_));
+        result.set("source",Json::makeString("device-led controllers 57-64 A-H; unknown until stock sends one"));
+        reason="PAD BANK device bank read from stock bank-letter LED state; nothing sent";
+      } else {
+        std::string action=cmd.getString("action"); std::string trigger;
+        if(action=="down")trigger="pad_bank_down"; else if(action=="up")trigger="pad_bank_up"; else if(action=="heartbeat")trigger="pad_bank_heartbeat";
+        result.set("action",Json::makeString(action));
+        if(trigger.empty()){reason="pad_bank_hold action must be down, up or heartbeat";result.set("confirmed",Json::makeBool(false));}
+        else{bool wrote=writeHelperTrigger(trigger); if(wrote&&action=="down")padBankHeld_=true; if(wrote&&action=="up")padBankHeld_=false;
+          reason=wrote?"PAD BANK "+action+" trigger sent to helper (measured ch1 note 35, lease watchdog armed; hardware verify pending)":"PAD BANK trigger file could not be written";
+          result.set("trigger",Json::makeString(trigger));result.set("confirmed",Json::makeBool(wrote));result.set("held",Json::makeBool(padBankHeld_));result.set("letter",Json::makeString(readPadBankLetter()));
+          if(logger)logger->info("pad_bank_hold action="+action+" trigger="+trigger+" confirmed="+(wrote?"true":"false"));}
+      }
+    }
     else if (name == "trigger_pad") {
       if (!finiteNumber(cmd, "pad", num) || num < 1 || num > 16) { ok = false; error = "pad must be 1-16"; }
       else if (cmd.getBool("shift", false)) {
@@ -1053,9 +1094,12 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
         reason = "SHIFT+PAD not measured; nothing sent, refusing to guess";
         result = Json::makeObject(); hasResult = true;
         result.set("helper", Json::makeString("refused, nothing sent"));
+      } else if (cmd.getBool("bankChoice",false) && num>8) {
+        modelUpdated=false;applied=false;reason="PAD BANK held: pads 9-16 refused; stock lights pads 1-8 for banks A-H";result=Json::makeObject();hasResult=true;result.set("helper",Json::makeString("refused, nothing sent"));
       } else {
-        selectedPad_ = static_cast<int>(num);
-        lastPlaybackTrigger_ = "pad";
+        bool bankChoice=cmd.getBool("bankChoice",false);
+        int padNum=static_cast<int>(num);
+        if(!bankChoice){selectedPad_=padNum;lastPlaybackTrigger_="pad";}
         modelUpdated = true;
         // Synthetic surface pad (0.3.19): measured channel 10
         // physical pad press via helper, replacing the old
@@ -1066,25 +1110,24 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
         if (finiteNumber(cmd, "velocity", vel)) vel = clamp01(vel);
         int velocity = std::max(1, std::min(127,
             static_cast<int>(std::llround(vel * 127))));
-        std::string trigger = "pad " + std::to_string(selectedPad_) +
+        std::string trigger = "pad " + std::to_string(padNum) +
                               " " + std::to_string(velocity);
         bool wrote = writeHelperTrigger(trigger);
         applied = false;  // honest until hardware-proven
         reason = wrote
             ? "synthetic surface pad trigger sent to helper (" +
                   trigger +
-                  "; plays once and switches selection, hardware "
-                  "verify pending)"
+                  (bankChoice?"; bank commits on pad press, screen/selection unchanged, hardware verify pending)":"; plays once and switches selection, hardware verify pending)")
             : "synthetic surface pad trigger file could not be written";
         result = Json::makeObject(); hasResult = true;
         result.set("helper", Json::makeString(
                                  wrote ? "trigger sent, verify pending"
                                        : "trigger write failed"));
         result.set("trigger", Json::makeString(trigger));
-        result.set("pad", Json::makeNumber(selectedPad_));
+        result.set("pad", Json::makeNumber(padNum)); result.set("bankChoice",Json::makeBool(bankChoice)); if(bankChoice)result.set("bank",Json::makeString(std::string(1,static_cast<char>('A'+padNum-1))));
         // F19: pad playback also triggers the global click (one bar
         // of schedule from the trigger, after any count-in).
-        if (metronomeOn_ && metronomeGlobal_ && metronomeOnPads_) {
+        if (!bankChoice && metronomeOn_ && metronomeGlobal_ && metronomeOnPads_) {
           result.set("metronomeTrigger", Json::makeString("pad"));
           Json schedule = Json::makeArray();
           for (const ClickEvent& c :

@@ -101,6 +101,8 @@ inline constexpr int kMeasuredB2Channel = 0;
 inline constexpr int64_t kB2HoldMs = 120;  // measured about 119 ms
 inline constexpr int64_t kButtonHoldMs = 120;
 inline constexpr int kShiftNote = 49;
+inline constexpr int kPadBankNote = 35;  // measured 15 Dec 2026 ch1
+inline constexpr int kBankLetterFirstCc = 57;  // A; H=64
 inline int measuredButtonNote(const std::string& key) {
   if (key == "b1") return 12;
   if (key == "b2") return 13;
@@ -114,6 +116,7 @@ inline int measuredButtonNote(const std::string& key) {
   if (key == "stop") return 81;
   if (key == "play") return 82;
   if (key == "encoder_push") return 111;
+  if (key == "pad_bank") return 35;
   return -1;
 }
 inline int measuredControlNumber(const std::string& key) {
@@ -154,6 +157,7 @@ struct Config {
                                  // <card>/autorun/WingmanQOL
   bool askOnce = false;          // WINGMAN_HELPER_ASK_ONCE=1
   bool rebootB2 = false;         // WINGMAN_HELPER_REBOOT_B2=1
+  bool popupRead = false;        // WINGMAN_HELPER_POPUP_READ=1
 };
 
 // Ask-once / Reboot B2 arming: supervisor env flag AND exact
@@ -166,8 +170,143 @@ inline bool fingerprintMatches(const Config& cfg) {
 inline bool askOnceArmed(const Config& cfg) {
   return cfg.askOnce && fingerprintMatches(cfg) && !cfg.cardRoot.empty();
 }
+// Helper popup-read (0.3.30 consolidated crash-evidence build,
+// opt-in route): read-only
+// committed-popup following for Time Correct / Project Save /
+// Sample Save only. One call-site redirect at a start-up call
+// captures the stock screen-state object pointer (arguments
+// forwarded unchanged), then a helper thread polls the
+// committed popup identity read-only and publishes claimed
+// names only. Every gate below fails closed to unknown:
+// exact fingerprint, expected instruction word at the site,
+// pointer alignment, identity ranges, registration sanity.
+// Memory scan is rejected by design. Hardware following is
+// unproven until Mirror + API agree per claimed popup, so
+// the service keeps applied:false / popupRouteProven:false.
+// 0.3.28 hardware result: armed route crashed stock at
+// startup twice (plain-stock fallback, double prompt);
+// popup_read=false isolation booted clean, so the patch /
+// capture route is the isolated cause, exact faulting
+// instruction unknown. 0.3.29 defaulted OFF in the
+// supervisor (explicit true opts in for proof only) and
+// hardened safe reads / patch window / BTI pads, but the
+// 0.3.29 proof boot still crashed stock twice (rc=135),
+// so hardening alone was not the fix. 0.3.30 removes the
+// two remaining trampoline hazards the crash evidence
+// cannot exclude: (1) no indirect branch into stock --
+// the exit veneer direct-branches to the original target,
+// so a BTI-enforced entry that is not an indirect landing
+// pad is never reached indirectly; (2) no stack shift --
+// the trampoline restores SP and x30 exactly and tail-
+// exits, so any stack-passed arguments keep their original
+// offsets. Default stays OFF, explicit true opts in only,
+// and the route is still unproven until hardware proof.
+// Constants below are the measured firmware 1.4.0.8 values.
+inline bool popupReadArmed(const Config& cfg) {
+  return cfg.popupRead && fingerprintMatches(cfg);
+}
+inline constexpr uintptr_t kPopupCaptureSiteOffset = 0x1b8b5a4;
+inline constexpr uintptr_t kPopupWrapperOffset = 0x1e05190;
+inline constexpr uintptr_t kPopupCommittedOffset = 0xd8;
+inline constexpr uintptr_t kModeCommittedOffset = 0x80;
+inline constexpr uintptr_t kPopupRegistryOffset = 0x130;
+inline constexpr uintptr_t kPopupRegistryStride = 0xa0;
+inline constexpr uint32_t kPopupIdNone = 0x3080;
+inline constexpr uint32_t kPopupIdProjectSave = 0x30fb;
+inline constexpr uint32_t kPopupIdSampleSave = 0x30fc;
+inline constexpr uint32_t kPopupIdTimeCorrect = 0x3100;
+inline constexpr uint32_t kPopupIdFirst = 0x3080;
+inline constexpr uint32_t kPopupIdLast = 0x311f;
+inline constexpr uint32_t kModeIdFirst = 0x2080;
+inline constexpr uint32_t kModeIdLast = 0x20ff;
+// ARM64 BL encoding from site to target (both load-base
+// relative); 0 when the branch cannot reach (out of range or
+// unaligned), which callers treat as fail-closed.
+inline constexpr uint32_t blInstructionWord(uintptr_t site,
+                                            uintptr_t target) {
+  int64_t delta = static_cast<int64_t>(target) -
+                  static_cast<int64_t>(site);
+  if (delta % 4 != 0) return 0;
+  int64_t words = delta / 4;
+  if (words < -(1LL << 25) || words >= (1LL << 25)) return 0;
+  return 0x94000000u |
+         (static_cast<uint32_t>(words) & 0x03ffffffu);
+}
+inline constexpr uint32_t kPopupCaptureSiteWord =
+    blInstructionWord(kPopupCaptureSiteOffset, kPopupWrapperOffset);
+// ARM64 direct B encoding (0.3.30 exit veneer); 0 when out
+// of range or unaligned, fail-closed like the BL encoder.
+inline constexpr uint32_t bInstructionWord(uintptr_t site,
+                                           uintptr_t target) {
+  int64_t delta = static_cast<int64_t>(target) -
+                  static_cast<int64_t>(site);
+  if (delta % 4 != 0) return 0;
+  int64_t words = delta / 4;
+  if (words < -(1LL << 25) || words >= (1LL << 25)) return 0;
+  return 0x14000000u |
+         (static_cast<uint32_t>(words) & 0x03ffffffu);
+}
+// Exit veneer layout (0.3.30): bti c; b <original target>.
+// The direct branch is encoded at install time from the two
+// runtime addresses; word 1 is bInstructionWord(veneer+4,
+// target). Reached only by indirect branch from the
+// trampoline, hence the bti c landing pad first.
+inline constexpr uint32_t kPopupExitVeneerBtiWord = 0xd503245fu;
+// Veneer layout (0.3.29): bti c; ldr x16, #16; br x16; nop;
+// .quad trampoline at +16 (8-aligned literal). The bti c
+// landing pad keeps the veneer valid if branch-target
+// identification is ever enforced; it is a nop otherwise.
+inline constexpr uint32_t kPopupVeneerWords[4] = {
+    0xd503245fu,  // bti c
+    0x58000090u,  // ldr x16, #16
+    0xd61f0200u,  // br x16
+    0xd503201fu,  // nop (literal alignment padding)
+};
+inline constexpr uintptr_t kPopupVeneerLiteralOffset = 16;
+inline bool popupIdentityInRange(uint32_t id) {
+  return id >= kPopupIdFirst && id <= kPopupIdLast;
+}
+inline bool modeIdentityInRange(uint32_t id) {
+  return id >= kModeIdFirst && id <= kModeIdLast;
+}
+// Claimed-only mapping: none plus the three claimed popups;
+// every other identity (in range or not) is unknown.
+inline const char* mapPopupIdentity(uint32_t id) {
+  if (id == kPopupIdNone) return "none";
+  if (id == kPopupIdTimeCorrect) return "time-correct";
+  if (id == kPopupIdProjectSave) return "project-save";
+  if (id == kPopupIdSampleSave) return "sample-save";
+  return "unknown";
+}
+// Registration vector sanity: begin <= end, whole entries,
+// count within the identity space. Pointers as integers so
+// host tests can use fake memory values.
+inline bool popupRegistrySane(uintptr_t begin, uintptr_t end) {
+  if (begin == 0 || end < begin) return false;
+  uintptr_t bytes = end - begin;
+  if (bytes % kPopupRegistryStride != 0) return false;
+  return bytes / kPopupRegistryStride <=
+         (kPopupIdLast - kPopupIdFirst + 1);
+}
+// Full first-capture validation from field values read out of
+// the captured object. Any doubt rejects the capture.
+inline bool popupCaptureSane(uintptr_t object, uint32_t popupId,
+                             uint32_t modeId, uintptr_t regBegin,
+                             uintptr_t regEnd) {
+  return object != 0 && (object & 0xf) == 0 &&
+         popupIdentityInRange(popupId) &&
+         modeIdentityInRange(modeId) &&
+         popupRegistrySane(regBegin, regEnd);
+}
+inline const char* mapHelperPopup(const char* popup) {
+  if (!popup) return "unknown";
+  std::string p(popup);
+  if (p == "none" || p == "time-correct" || p == "project-save" ||
+      p == "sample-save") return popup;
+  return "unknown";
+}
 inline bool rebootB2Armed(const Config& /*cfg*/) {
-  // 0.3.21 HOLD: Reboot B2 code is disabled in code until
+  // 0.3.24 HOLD: Reboot B2 code is disabled in code until
   // after all phases complete (docs/REBOOT-B2-HISTORY.md).
   // No env flag, setting value, or fingerprint can arm it:
   // candidate/record/arm/conversion/parsing/tick/logging are
@@ -874,7 +1013,14 @@ class Helper {
       shiftWatchdogReleased_ = true;
       queued = true;
     }
-    if (held_.empty()) return queued || !queue_.empty();
+    if (padBankHeld_ && (!heartbeatFresh(nowMs) || nowMs > padBankLeaseUntilMs_)) {
+      if (held_.empty()) { queueRecord(0x80,kPadBankNote,0,nowNs); padBankHeld_=false; padBankLeaseUntilMs_=-1; padBankWatchdogReleased_=true; queued=true; }
+      else padBankUpPending_=true;
+    }
+    if (held_.empty()) {
+      if (padBankHeld_ && padBankUpPending_) { queueRecord(0x80,kPadBankNote,0,nowNs); padBankHeld_=false; padBankLeaseUntilMs_=-1; padBankUpPending_=false; queued=true; }
+      return queued || !queue_.empty();
+    }
     bool expired = !heartbeatFresh(nowMs);
     std::vector<Held> keep;
     for (const Held& h : held_) {
@@ -891,9 +1037,13 @@ class Helper {
       }
     }
     held_ = keep;
+    if(held_.empty()&&padBankHeld_&&padBankUpPending_){queueRecord(0x80,kPadBankNote,0,nowNs);padBankHeld_=false;padBankLeaseUntilMs_=-1;padBankUpPending_=false;queued=true;}
     return queued || !queue_.empty();
   }
-  bool syntheticHeld() const { return !held_.empty() || shiftHeld_; }
+  bool syntheticHeld() const { return !held_.empty() || shiftHeld_ || padBankHeld_; }
+  bool padBankHeld() const { return padBankHeld_; }
+  bool padBankWatchdogReleased() const { return padBankWatchdogReleased_; }
+  char bankLetter() const { return bankLetter_; }
   bool shiftHeld() const { return shiftHeld_; }
   bool shiftWatchdogReleased() const { return shiftWatchdogReleased_; }
   static constexpr int64_t kShiftLeaseMs = 2500;
@@ -926,6 +1076,19 @@ class Helper {
     shiftLeaseUntilMs_ = -1;
     return {true, "SHIFT release queued"};
   }
+  static constexpr int64_t kPadBankLeaseMs = 2500;
+  static constexpr int64_t kPadBankSettleMs = 400;
+  Result queuePadBankDown(int64_t nowMs,int64_t nowNs=0){
+    Result gate=gateCheck(nowMs); if(!gate.applied)return gate;
+    padBankLeaseUntilMs_=nowMs+kPadBankLeaseMs;
+    if(padBankHeld_) return {true,"PAD BANK already held; lease renewed"};
+    if(!held_.empty()) return {false,"synthetic press already held; one action only"};
+    if(shiftHeld_) return {false,"SHIFT+PAD BANK not measured; refusing to guess"};
+    queueRecord(0x90,kPadBankNote,127,nowNs); padBankHeld_=true; padBankDownMs_=nowMs; padBankUpPending_=false; padBankWatchdogReleased_=false;
+    return {true,"PAD BANK down queued and held under lease (measured ch1 note 35; hardware verify pending)"};
+  }
+  Result queuePadBankHeartbeat(int64_t nowMs){ if(!padBankHeld_)return{false,"PAD BANK not held; nothing to renew"}; padBankLeaseUntilMs_=nowMs+kPadBankLeaseMs; return{true,"PAD BANK lease renewed"}; }
+  Result queuePadBankUp(int64_t nowMs,int64_t nowNs=0){(void)nowMs; if(!padBankHeld_)return{true,"PAD BANK not held; already released"}; if(!held_.empty()){padBankUpPending_=true;return{true,"PAD BANK release queued after pad release"};} queueRecord(0x80,kPadBankNote,0,nowNs);padBankHeld_=false;padBankLeaseUntilMs_=-1;return{true,"PAD BANK release queued"};}
   // Synthetic physical pad (0.3.19): measured ch10 note,
   // press 0x99, release 0x89 after the tap hold (physical
   // holds measured 47-132 ms; 120 ms matches buttons).
@@ -938,6 +1101,10 @@ class Helper {
     if (note < 0) return {false, "pad must be 1-16"};
     if (shiftHeld_)
       return {false, "SHIFT+PAD not measured; refusing to guess"};
+    if (padBankHeld_ && pad > 8)
+      return {false, "PAD BANK held: pads 9-16 refused; stock lights pads 1-8 for banks A-H"};
+    if (padBankHeld_ && nowMs - padBankDownMs_ < kPadBankSettleMs)
+      return {false, "PAD BANK held: wait 400 ms for bank-choice display before pad"};
     if (!held_.empty())
       return {false, "synthetic press already held; one action only"};
     int vel = velocity < 1 ? 1 : velocity > 127 ? 127 : velocity;
@@ -945,8 +1112,8 @@ class Helper {
                 static_cast<uint8_t>(vel), nowNs);
     held_.push_back({0x99, note, nowMs + kButtonHoldMs});
     return {true, "synthetic PAD " + std::to_string(pad) +
-                      " surface press queued via helper "
-                      "(hardware verify pending)"};
+                      (padBankHeld_ ? " bank-choice press queued via helper (bank commits on pad press; hardware verify pending)"
+                                    : " surface press queued via helper (hardware verify pending)")};
   }
 
   // Double STOP (0.12.0): STOP note 81 and the 230 ms interval
@@ -1014,7 +1181,16 @@ class Helper {
   }
   std::string feedSurfaceTx(const uint8_t* data, size_t len,
                             int64_t nowMs) {
-    if (!rebootB2Armed()) return "";
+    // Real bank truth (0.3.24): stock TX bank-letter LEDs
+    // b0 39..40 = A..H, value >0 on. Observe only.
+    std::string bankTag;
+    for (const SurfaceEvent& e : parseSurfaceEvents(data, len)) {
+      if ((e.status & 0xF0)==0xB0 && (e.status&0x0F)==0 && e.data1>=kBankLetterFirstCc && e.data1<kBankLetterFirstCc+8 && e.data2>0) {
+        char letter=static_cast<char>('A'+(e.data1-kBankLetterFirstCc));
+        if(letter!=bankLetter_){bankLetter_=letter;bankTag=std::string("bank=")+letter;}
+      }
+    }
+    if (!rebootB2Armed()) return bankTag;
     std::string tag;
     for (const SurfaceEvent& e : parseSurfaceEvents(data, len)) {
       uint8_t kind = e.status & 0xF0;
@@ -1034,6 +1210,7 @@ class Helper {
       std::string t = power_.feedTxLed(e.data1, on, nowMs);
       if (!t.empty()) tag += (tag.empty() ? "" : " ") + t;
     }
+    if(!bankTag.empty()) tag += (tag.empty()?"":" ")+bankTag;
     return tag;
   }
   std::string powerTick(int64_t nowMs) {
@@ -1057,6 +1234,7 @@ class Helper {
   bool shiftHeld_ = false;
   int64_t shiftLeaseUntilMs_ = -1;
   bool shiftWatchdogReleased_ = false;
+  bool padBankHeld_=false; int64_t padBankLeaseUntilMs_=-1; int64_t padBankDownMs_=-1; bool padBankUpPending_=false; bool padBankWatchdogReleased_=false; char bankLetter_='?';
   PowerPromptReboot power_;
 };
 

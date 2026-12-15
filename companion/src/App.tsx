@@ -11,7 +11,7 @@ import {
 } from './components/Phase2Panels';
 import {
   AutomationPanel, MetronomePanel, QuantizePanel, SequencesSongPanel,
-  SettingsPanel, TrackViewPhase3Panel,
+  Phase3StatusPanel, SettingsPanel, TrackViewPhase3Panel,
 } from './components/Phase3Panels';
 import { MirrorPanel, RoutingPanel } from './components/RoutingMirror';
 import { useDoubleTap } from './components/doubleTap';
@@ -125,6 +125,8 @@ function PageBody({ page }: { page: PageId }) {
       return <RoutingPanel />;
     case 'mirror':
       return <MirrorPanel />;
+    case 'phase3':
+      return <><Phase3StatusPanel /><TrackViewPhase3Panel /><QuantizePanel /><SequencesSongPanel /><MetronomePanel /><AutomationPanel /></>;
     case 'settings':
       return <SettingsPanel />;
   }

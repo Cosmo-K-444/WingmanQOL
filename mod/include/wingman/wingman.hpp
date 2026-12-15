@@ -17,7 +17,7 @@
 
 namespace wingman {
 
-inline const char* kModVersion = "0.3.21";
+inline const char* kModVersion = "0.3.30";
 inline const char* kTargetFirmware = "1.4.0.8";
 inline const char* kModFolderName = "WingmanQOL";
 inline const char* kSidecarExtension = ".wmqol";
@@ -385,6 +385,8 @@ struct NoteState {
   int velocity = 100;      // 1-127
   int64_t fadeInTicks = 0;   // F04 note fades, 0 = none
   int64_t fadeOutTicks = 0;
+  double tuneSemitones = 0;  // F05 Spread tune transform
+  int sliceIndex = -1;       // F05 Spread slice transform, -1 = none
 };
 struct AutomationPoint {
   int id = 0;
@@ -454,6 +456,7 @@ struct QuantizeSettings {
   double swing = 0;                   // 0..0.75, delays off-beat grid slots
   int64_t humanizeTicks = 6;          // max +/- timing offset
   int humanizeVelocity = 8;           // max +/- velocity offset
+  int64_t humanizeLengthTicks = 0;    // max +/- length offset (0.3.26)
   uint64_t humanizeSeed = 1;          // deterministic: same seed, same result
 };
 
@@ -471,6 +474,17 @@ int64_t quantizeTick(int64_t tick, int64_t gridTicks, double strength,
 // (seed, noteId, salt). Same inputs always give the same offset.
 int64_t humanizeTickOffset(uint64_t seed, int noteId, int64_t amountTicks);
 int humanizeVelocityOffset(uint64_t seed, int noteId, int amount);
+int64_t humanizeLengthOffset(uint64_t seed, int noteId, int64_t amountTicks);
+// 0.3.26 claimed popup following: only these three are claimed;
+// anything else must report unknown (fail-closed).
+bool isClaimedPopup(const std::string& popup);
+std::string claimedPopupLabel(const std::string& popup);
+// 0.3.30 helper popup-read opt-in route (default off until hardware proof): claimed names only,
+// every other identity maps to unknown. Helper publishes from
+// its read-only route; following stays applied:false until
+// hardware proof vs Mirror per claimed popup.
+std::string mapCommittedPopup(const std::string& popup);
+bool committedPopupFresh(int64_t publishedMs, int64_t nowMs);
 // Spread: tick for the index-th of count notes evenly redistributed
 // across [startTick, endTick). First note lands on startTick.
 int64_t spreadTick(int index, int count, int64_t startTick, int64_t endTick);
@@ -511,6 +525,7 @@ struct SaveProjectAssessment {
   std::string message;
 };
 
+bool writeHelperTriggerForPhase3(const std::string& trigger);
 class StateModel {
  public:
   StateModel();
@@ -575,6 +590,7 @@ class StateModel {
   bool metronomeExcludeFromRecordings_ = true;
   std::string lastPlaybackTrigger_;  // "pad" / "sequence" / "song" / ""
   bool songPlaying_ = false;
+  bool padBankHeld_ = false;
   // Shared page state (redesign): companion sidebar selection and the
   // last page reported for the unit screen. Sync to the unit screen
   // stays applied:false until the page dispatch/input hooks are pinned.
@@ -587,6 +603,11 @@ class StateModel {
   int nextAutomationId_ = 1;
   TrackSelectionState selectionRange_;
   QuantizeSettings quantize_;
+  std::string committedPopup_ = "unknown";  // fail-closed
+  std::string committedPopupSource_ = "model";
+  int64_t committedPopupPublishedMs_ = 0;
+  struct Phase3Snapshot { bool valid=false; int track=0; std::string label; std::vector<NoteState> notes; std::vector<AutomationPoint> automation; };
+  Phase3Snapshot phase3Snapshot_;
   Json phase3Unknown_ = Json::makeObject();  // preserved unknown fields
   int nextTrackId_ = kDefaultTrackCount + 1;
   int nextNoteId_ = 1;

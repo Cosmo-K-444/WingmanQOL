@@ -12,6 +12,40 @@ import Knob from './Knob';
 
 const stepOf = (tick: number) => Math.floor(tick / 24);
 
+export function Phase3StatusPanel() {
+  const command = useStore((s) => s.command);
+  const note = useStore((s) => s.note);
+  const padBank = useStore((s) => s.state.padBank);
+  const [capture, setCapture] = useState('');
+  const [confirmText, setConfirmText] = useState('');
+  const items: [number, string, string, string][] = [
+    [1,'Track View selection/loop/fades','model-only','Throwaway: SEQ, select small range, loop it, fade only if labelled, save/reload throwaway, report screen each step.'],
+    [2,'Rec Quantize/Humanize/Spread','model-only','Throwaway: record PAD1 off-grid, open stock Time Correct/quantize as labelled, apply 1/16, play back, report timing.'],
+    [3,'Sequences and Song','partial: MIDI start','Throwaway Seq1+Seq2, stock Song chain Seq1 x1 then Seq2 x1, PLAY, report sequence at each bar, STOP.'],
+    [4,'Mutes per sequence','model-only','Throwaway: mute PAD1 in Seq1, switch Seq2, mute PAD2, switch back, report lights each time.'],
+    [5,'Metronome and count-in','model + browser preview','Throwaway: enable stock click/count-in as labelled, PLAY 1-bar then 2-bar count-in, record throwaway take, report click in take.'],
+    [6,'Erasing automation','model-only','Throwaway: record K1 movement, play back, hold ERASE + move K1, play back, report movement gone/notes remain.'],
+    [7,'Page following','partial: Sample/Sequence proven','Stop playback. One button at a time: SAMPLE, SEQ, PAD FX, KNOB FX, then labelled page buttons only if chosen. Report screen each press.'],
+    [8,'PAD BANK + pad bank','partial: synthetic hold built','Note bank, companion hold PAD BANK, tap PAD5, release, report bank/screen/lights/indicator. Physical tap cycles.'],
+  ];
+  return <section className="panel" aria-label="Phase 3 status">
+    <div className="panel-head"><h2>Phase 3 items 1–8</h2><span className="muted">honest route status · capture + confirmation · Reboot B2 disabled</span></div>
+    <p className="muted">Device bank: <strong>{padBank.letter}</strong> · {padBank.source}. PAD BANK measured ch1 note 35; held pads 1–8 choose A–H.</p>
+    <ol className="song-list">{items.map(([n,title,status,actions])=>(
+      <li key={n} className="song-row"><span>{n}. {title}<br/><small className="muted">{actions}</small></span>
+      <span className="row wrap"><span className="badge">{status}</span>
+      <button type="button" onClick={()=>{setCapture(`Capture item ${n} marker sent. Safety: throwaway only where stated. ${actions} Report screen/lights exactly; log evidence is read after marker.`);void command({type:'phase3_capture',item:n},(s)=>s);note(`Phase 3 capture item ${n} marker sent; no identity guessed.`);}}>Capture {n}</button>
+      <button type="button" onClick={()=>{setConfirmText(`Confirm item ${n}: verdict unknown until evidence. Automated where safe: synthetic measured presses, Mirror, LED/surface log, API state, project compare, audio timing/level. Manual prompts: screen names, lights, ear timing, conditional setup, first throwaway proof. Safety: ${actions}`);void command({type:'phase3_confirm',item:n},(s)=>s);note(`Phase 3 confirmation item ${n} plan requested; verdict unknown until evidence.`);}}>Confirm {n}</button></span></li>))}
+    </ol>
+    <div className="row wrap"><button type="button" onClick={()=>{void command({type:'phase3_status'},(s)=>s);note('Phase 3 status requested; nothing sent to unit.');}}>Check Phase 3 status</button>
+    <button type="button" onClick={()=>{setConfirmText('Confirm all groups 1-8: manual-first consolidated confirmation. Documented stock behaviour and prior proof are not retested. Only unknown Wingman claims need evidence; verdict unknown until evidence. Model-only stays not applied until unit evidence proves change.');void command({type:'phase3_confirm_all'},(s)=>s);note('Phase 3 confirmation for all groups requested; verdicts unknown until evidence.');}}>Confirm all 1–8</button>
+    <button type="button" onClick={()=>{void command({type:'get_pad_bank'},(s)=>s);note('Device bank requested from stock LED truth.');}}>Check device bank</button></div>
+    {capture && <p role="status">{capture}</p>}
+    {confirmText && <p role="status">{confirmText}</p>}
+    <p className="muted">Capture and confirmation markers send no control and are queued so rapid markers are not lost. Manuals and prior proof are checked first; documented stock behaviour is not retested. Confirmation verdict is pass, fail, or unknown only after evidence for the unknown Wingman claim. Model-only stays model-only until throwaway hardware proof.</p>
+  </section>;
+}
+
 export function TrackViewPhase3Panel() {
   const view = useStore((s) => s.state.trackView);
   const tracks = useStore((s) => s.state.tracks);

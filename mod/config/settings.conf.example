@@ -1,4 +1,4 @@
-# WingmanQOL settings (0.3.21). Copy to WingmanQOL/settings.conf on the card.
+# WingmanQOL settings (0.3.30). Copy to WingmanQOL/settings.conf on the card.
 # Unknown keys are preserved. Bad lines are ignored, not fatal.
 
 # The one harmless Phase 0 toggle: overlay badge on/off.
@@ -66,9 +66,17 @@ helper.b2_note=13
 # boot still asks as usual. Off = second prompt returns
 # (answer No; the duplicate guard refuses a second launch).
 helper.ask_once=true
-# Reboot B2 held until after all phases complete (0.3.21):
+# Reboot B2 held until after all phases complete (0.3.30):
 # code disabled, any value ignored, stock prompt only.
 helper.reboot_b2=false
+
+# Helper popup-read (0.3.30 crash fix): companion follows
+# Time Correct, Project Save and Sample Save popups read-
+# only; every other popup reports unknown. DEFAULT OFF
+# until hardware proof passes: the 0.3.28 armed route
+# crashed stock at startup. Only explicit true opts in for
+# a proof boot; absent, false, or any other value is off.
+helper.popup_read=false
 
 # USB gadget MAC pinning (0.11.0): unit dev_addr fixed across
 # boots, reference-style scheme bind-mount early once before

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { getBrowserAudioState, startDefaultBrowserAudio, subscribeBrowserAudio } from '../audio';
+import { getBrowserAudioState, setBrowserAudioEnabled, startDefaultBrowserAudio, subscribeBrowserAudio } from '../audio';
 import { useStore } from '../store';
 import { fetchMirrorFrame, type MirrorBatch } from '../api';
 import Knob from './Knob';
@@ -513,7 +513,7 @@ export function MirrorPanel() {
   const triggerPad = useStore((s) => s.triggerPad);
   const remoteControl = useStore((s) => s.remoteControl);
   const remoteEncoder = useStore((s) => s.remoteEncoder);
-  const shiftHold = useStore((s) => s.shiftHold);
+  const shiftHold = useStore((s) => s.shiftHold); const padBankHold=useStore((s)=>s.padBankHold); const padBankStatus=useStore((s)=>s.padBankStatus); const padBank=useStore((s)=>s.state.padBank);
   const shiftStatus = useStore((s) => s.shiftStatus);
   const setShift = useStore((s) => s.setShift);
   const selectedPad = useStore((s) => s.selectedPad);
@@ -523,10 +523,8 @@ export function MirrorPanel() {
   const shiftDownAt = useRef(0);
   const shiftComboUsed = useRef(false);
   const [vals, setVals] = useState<Record<string, number>>({ k1: 0.5, k2: 0.5, k3: 0.5, fader: 0.5 });
-  // No bank state or PAD BANK command exists in the service (checked
-  // against its measured surface keys), so the bank letter is a local
-  // visual state only and is never claimed as device-applied.
-  const [bank, setBank] = useState('A');
+  const bank = /^[A-H]$/.test(padBank.letter) ? padBank.letter : 'A';
+  const [bankHeld,setBankHeld]=useState(false); const bankPointers=useRef(new Set<number>()); const bankDownAt=useRef(0);
   const [status, setStatus] = useState(
     'Measured controls send real commands. Dashed controls are visual only — ' +
     'not measured, no command sent, not claimed working.');
@@ -553,6 +551,11 @@ export function MirrorPanel() {
     };
   }, [shiftActive, shiftHold, setShift]);
 
+  useEffect(()=>{ if(!bankHeld)return; padBankHold('down'); const timer=window.setInterval(()=>padBankHold('heartbeat'),1000);
+    const release=()=>padBankHold('up'); const vis=()=>{if(document.hidden)release();};
+    window.addEventListener('pagehide',release);document.addEventListener('visibilitychange',vis);
+    return()=>{window.clearInterval(timer);window.removeEventListener('pagehide',release);document.removeEventListener('visibilitychange',vis);padBankHold('up');};
+  },[bankHeld,padBankHold]);
   const visualNote = (m: string) => { setStatus(m); note(m); };
 
   const tap = (key: string, name: string) => {
@@ -580,21 +583,15 @@ export function MirrorPanel() {
     remoteControl(key, v);
   };
   const pressPad = (n: number) => {
-    if (shiftActive) {
-      visualNote(`SHIFT + PAD ${n} is not a measured combination, so nothing was sent. ` +
-        'Unlock SHIFT to trigger the pad.');
-      return;
+    if (shiftActive) { visualNote(`SHIFT + PAD ${n} is not a measured combination, so nothing was sent. Unlock SHIFT to trigger the pad.`); return; }
+    if (bankHeld) {
+      if(n>8){visualNote(`PAD BANK held: PAD ${n} refused. Stock lights pads 1-8 for banks A-H.`);return;}
+      const wait=Math.max(0,450-(Date.now()-bankDownAt.current));
+      const send=()=>{triggerPad(n,true);setStatus(`PAD BANK held + PAD ${n} sent; bank ${'ABCDEFGH'[n-1]} should commit on pad press, screen unchanged. Indicator follows stock LED truth.`);};
+      if(wait)window.setTimeout(send,wait);else send(); return;
     }
     triggerPad(n);
-    setStatus(`Pad ${n} surface press sent; sample should play once and ` +
-      `selection should switch (bank letter ${bank} is a local visual ` +
-      'state only; the device bank is not claimed).');
-  };
-  const cycleBank = () => {
-    const next = BANKS[(BANKS.indexOf(bank) + 1) % BANKS.length];
-    setBank(next);
-    visualNote(`Bank ${next} shown locally only. PAD BANK is not measured, ` +
-      'so no command was sent and the device bank is not claimed to have changed.');
+    setStatus(`Pad ${n} surface press sent; sample should play once and selection should switch. Device bank ${padBank.letter} from stock LED truth.`);
   };
   const btn = (key: string, label: string, subLabel?: string, tone: Tone = 'dark') => (
     <PanelButton key={key} label={label} subLabel={subLabel} tone={tone} measured
@@ -642,9 +639,9 @@ export function MirrorPanel() {
           {/* One shared 4-column grid (EFGH over ABCD) so the green
               pill below sits in the same column as the active letter:
               A/E column 1, B/F column 2, C/G column 3, D/H column 4.
-              Local visual state only; no device bank is claimed. */}
+              Device bank from stock letter LEDs 57-64. */}
           <div className="fp-bank" data-active-bank={bank}
-            aria-label={`Pad bank letters, ${bank} shown locally`}>
+            aria-label={`Pad bank letters, device bank ${padBank.letter} from stock LED truth`}>
             {['E', 'F', 'G', 'H', 'A', 'B', 'C', 'D'].map((letter) =>
               <span key={letter} className={bank === letter ? 'active' : ''}>{letter}</span>)}
             <div className="fp-bank-light" aria-hidden="true"
@@ -720,8 +717,14 @@ export function MirrorPanel() {
                 </div>
                 <div className="fp-sub-label">SHIFT</div>
               </div>
-              <PanelButton label={'PAD\nBANK'} shiftActive={shiftActive}
-                visualNote={visualNote} onPress={cycleBank} />
+              <div className="fp-button-wrap"><button type="button" className={`fp-button tone-dark${bankHeld?' shift-light':''}`}
+                aria-pressed={bankHeld} aria-label="PAD BANK (hold, then tap pads 1-8 for banks A-H; tap alone cycles)"
+                title="PAD BANK measured ch1 note 35: hold then pads 1-8 choose A-H; tap alone cycles"
+                onPointerDown={(e)=>{e.preventDefault();(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);bankPointers.current.add(e.pointerId);bankDownAt.current=Date.now();setBankHeld(true);setStatus('PAD BANK held. Tap pads 1-8 for banks A-H, or release alone to cycle one bank.');}}
+                onPointerUp={(e)=>{bankPointers.current.delete(e.pointerId);if(!bankPointers.current.size)setBankHeld(false);}}
+                onPointerCancel={(e)=>{bankPointers.current.delete(e.pointerId);if(!bankPointers.current.size)setBankHeld(false);}}
+                onLostPointerCapture={(e)=>{bankPointers.current.delete(e.pointerId);if(!bankPointers.current.size)setBankHeld(false);}}>
+                <span>PAD</span><span>BANK</span></button><div className="fp-sub-label fp-sub-empty" aria-hidden="true" /></div>
             </div>
 
             <PanelFader value={vals.fader} shiftActive={shiftActive} onChange={turn('fader')} />
@@ -793,7 +796,7 @@ export function MirrorPanel() {
       </div>
     </div>
     <p className="muted" aria-live="polite">{status}</p>
-    <p className="muted" aria-live="polite">{shiftStatus}</p>
+    <p className="muted" aria-live="polite">{shiftStatus}</p><p className="muted" aria-live="polite">{padBankStatus} Device bank {padBank.letter} · {padBank.source}</p>
     <p className="muted">
       Hold SHIFT with one finger and tap another control with a second finger,
       or use the lock side (left third) of the combined SHIFT button.
@@ -864,12 +867,14 @@ export function RoutingPanel() {
     </div>
     {!ready && <p className="muted">Direction, buffer and preset unlock after the helper answers and pairing succeeds.</p>}
     <div className="callout" aria-label="Browser audio">
-      {browserAudio.status === 'granted'
-        ? <strong>Browser output</strong>
-        : <button type="button" disabled={browserAudio.status === 'asking'}
-            onClick={() => { void startDefaultBrowserAudio(true); }}>
-            {browserAudio.status === 'asking' ? 'Asking…' : 'Use browser'}
-          </button>}
+      <div className="row wrap">
+        <strong>Browser output</strong>
+        <button type="button" className={browserAudio.enabled !== false && browserAudio.status !== 'off' ? 'toggle on' : 'toggle'} aria-pressed={browserAudio.enabled !== false && browserAudio.status !== 'off'} disabled={browserAudio.status === 'asking'} onClick={() => { void setBrowserAudioEnabled(!(browserAudio.enabled !== false && browserAudio.status !== 'off')); }}>
+          {browserAudio.enabled !== false && browserAudio.status !== 'off' ? 'On' : 'Off'}
+        </button>
+        {browserAudio.status !== 'granted' && browserAudio.status !== 'off' && <button type="button" disabled={browserAudio.status === 'asking'} onClick={() => { void startDefaultBrowserAudio(true); }}>{browserAudio.status === 'asking' ? 'Asking…' : 'Use browser'}</button>}
+        <span className={browserAudio.status === 'granted' ? 'badge ok' : 'badge'}>{browserAudio.status === 'granted' ? 'On — playing' : browserAudio.status === 'off' ? 'Off' : browserAudio.status === 'asking' ? 'Asking permission' : browserAudio.status === 'blocked' ? 'Permission needed' : browserAudio.status === 'error' || browserAudio.status === 'unavailable' ? 'Failed to start' : 'Not started'}</span>
+      </div>
       {browserAudio.selectedInput && (
         <p className="muted">Selected input: {browserAudio.selectedInput}</p>)}
       <p className="muted" aria-live="polite">{browserAudio.message}</p>

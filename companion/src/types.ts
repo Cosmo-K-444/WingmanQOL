@@ -55,11 +55,11 @@ export interface Track {
 }
 
 export type PageId = 'tracks' | 'step-edit' | 'sample' | 'chop' | 'mixer'
-  | 'browser' | 'tuner-key' | 'metronome' | 'routing' | 'mirror' | 'settings';
+  | 'browser' | 'tuner-key' | 'metronome' | 'routing' | 'mirror' | 'phase3' | 'settings';
 
 export const PAGES: { id: PageId; label: string }[] = [
   { id: 'tracks', label: 'Tracks' },
-  { id: 'step-edit', label: 'Step Edit' },
+  { id: 'step-edit', label: 'Sequence' },
   { id: 'sample', label: 'Sample' },
   { id: 'chop', label: 'Chop' },
   { id: 'mixer', label: 'Mixer' },
@@ -68,6 +68,7 @@ export const PAGES: { id: PageId; label: string }[] = [
   { id: 'metronome', label: 'Metronome' },
   { id: 'routing', label: 'Routing' },
   { id: 'mirror', label: 'Mirror' },
+  { id: 'phase3', label: 'Phase 3' },
   { id: 'settings', label: 'Settings' },
 ];
 export const isPageId = (v: unknown): v is PageId =>
@@ -209,6 +210,7 @@ export interface UnitState {
   chop: ChopState;
   tuner: TunerState;
   selection: { track: number; pad: number };
+  padBank: { letter: string; held: boolean; source: string };
   midi: MidiState;
   jobs: Job[];
 }
@@ -232,7 +234,7 @@ export interface FileNode { name: string; path: string; kind: 'folder' | 'file';
 export const MCP_TOOLS = ['get_state','get_project','get_tracks','get_pads','get_sequences','get_parameters','screenshot','play','stop','trigger_pad','set_bpm','select_sequence','select_track','select_pad','set_parameter','set_track_volume','set_pad_volume','set_mute','set_solo','set_knob_fx','set_metronome','list_files','upload_sample','download_file','load_project','save_project','assign_sample_to_pad','get_routing','set_routing_preset','set_direction','set_buffer','start_job','job_status','cancel_job',
   'rename_track','set_track_pan','duplicate_track','clear_track','get_notes','add_note','delete_note','clear_notes','get_chops','chop_sample','set_chop_point','get_tuner','set_tuner_reference','get_key','set_key','get_sample_trim','set_sample_trim','apply_sample_trim',
   // Phase 3 + page sync
-  'get_page','set_companion_page','set_mpc_page','get_track_view','set_track_selection','set_selection_loop','apply_selection_fades','set_rec_quantize','quantize_notes','humanize_notes','spread_notes','create_sequence','rename_sequence','duplicate_sequence','delete_sequence','set_song_chain','add_song_step','remove_song_step','move_song_step','clear_song','play_song','get_mutes','set_mutes','clear_mutes','get_metronome_schedule','get_automation','add_automation_point','erase_automation','clear_automation','get_midi_status','set_midi_settings'] as const;
+  'phase3_status','phase3_capture','phase3_confirm','phase3_confirm_all','capture_pad_bank','pad_bank_hold','get_pad_bank','preview_automation_erase','get_page','set_companion_page','set_mpc_page','get_track_view','set_track_selection','set_selection_loop','apply_selection_fades','set_rec_quantize','quantize_notes','humanize_notes','spread_notes','create_sequence','rename_sequence','duplicate_sequence','delete_sequence','set_song_chain','add_song_step','remove_song_step','move_song_step','clear_song','play_song','get_mutes','set_mutes','clear_mutes','get_metronome_schedule','get_automation','add_automation_point','erase_automation','clear_automation','undo_phase3','set_committed_popup','get_committed_popup','clear_selection_loop','get_midi_status','set_midi_settings'] as const;
 
 /** Default MIDI pitch per pad (GM-ish drum map, pads 1-16). */
 export const PAD_PITCH = [36, 38, 42, 46, 39, 37, 43, 48, 49, 51, 70, 63, 56, 60, 62, 64];
@@ -616,6 +618,9 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
       track: Math.max(1, Math.round(num(selection.track, fallback?.selection.track ?? 1))),
       pad: clamp(Math.round(num(selection.pad, fallback?.selection.pad ?? 1)), 1, 16),
     },
+    padBank: (() => { const b=rec(s.padBank); const letter=str(b.letter, fallback?.padBank.letter ?? 'unknown');
+      return { letter: /^[A-H]$/.test(letter)?letter:'unknown', held: bool(b.held, fallback?.padBank.held ?? false),
+        source: str(b.source, fallback?.padBank.source ?? 'unknown: no stock bank-letter LED seen yet') }; })(),
     midi: (() => {
       const base = fallback?.midi ?? defaultMidi();
       const m = rec(s.midi); const backend = rec(m.backend);

@@ -15,7 +15,7 @@ export type Mode = 'mock' | 'connected';
 /** This companion build. Shown right of "Companion" in the
  * header and compared with the unit mod version: a mismatch
  * means this tab is stale and must be hard-reloaded. */
-export const COMPANION_VERSION = '0.3.21';
+export const COMPANION_VERSION = '0.3.30';
 
 /** Last command verdict, shown in the applied/model-only banner. */
 export interface LastResult extends CommandResult { at: number; mock: boolean; }
@@ -25,9 +25,9 @@ interface Store {
   selectedTrack: number; selectedPad: number; playheadBeat: number; activePad: number | null;
   files: FileNode[];
   helperStatus: string; log: string[]; lastResult: LastResult | null;
-  shiftHeld: boolean; shiftStatus: string; sequenceFlash: string | null;
+  shiftHeld: boolean; shiftStatus: string; padBankStatus: string; sequenceFlash: string | null;
   lastSeenAt: number | null; manualMock: boolean;
-  setShift: (v: boolean) => void; shiftHold: (action: 'down' | 'up' | 'heartbeat') => void; remoteTap: (key: string) => void;
+  setShift: (v: boolean) => void; shiftHold: (action: 'down' | 'up' | 'heartbeat') => void; padBankHold: (action: 'down' | 'up' | 'heartbeat') => void; remoteTap: (key: string) => void;
   remoteControl: (key: string, value: number) => void;
   remoteEncoder: (steps: number) => void;
   setUnitUrl: (v: string) => void;
@@ -37,7 +37,7 @@ interface Store {
     onResult?: (result: CommandResult, s: UnitState) => UnitState) => Promise<CommandResult | null>;
   play: () => void; stop: () => void; stopAll: () => void; setBpm: (bpm: number) => void; selectSequence: (n: number) => void;
   setSequenceBars: (bars: number) => void;
-  triggerPad: (id: number) => void; selectTrack: (id: number) => void; selectPad: (id: number) => void;
+  triggerPad: (id: number, bankChoice?: boolean) => void; selectTrack: (id: number) => void; selectPad: (id: number) => void;
   setTrack: (id: number, patch: Partial<Track>) => void;
   renameTrack: (id: number, name: string) => void;
   duplicateTrack: (id: number) => number;
@@ -85,6 +85,8 @@ let cancelClickPreview: (() => void) | null = null;
 const stopClickPreview = () => { cancelClickPreview?.(); cancelClickPreview = null; };
 let commandSeq = 0;
 let pollTimer: number | null = null;
+let bankPollTimer: number | null = null;
+let bankPollBusy = false;
 let reconnectTimer: number | null = null;
 let noteSeq = 0;
 const newNoteId = () => `n-${Date.now().toString(36)}-${++noteSeq}`;
@@ -109,13 +111,13 @@ export const useStore = create<Store>((set, get) => ({
   helperStatus: 'Not checked yet',
   log: ['Connecting to the unit automatically; mock mode if unreachable.'],
   lastResult: null, shiftHeld: false,
-  shiftStatus: 'SHIFT status not confirmed yet', sequenceFlash: null,
+  shiftStatus: 'SHIFT status not confirmed yet', padBankStatus: 'PAD BANK status not confirmed yet', sequenceFlash: null,
   lastSeenAt: null, manualMock: false,
   setShift: (shiftHeld) => set({ shiftHeld }),
   // True held SHIFT (0.3.19): down/up/heartbeat lease to the
   // helper. While held, taps go as themselves; stock applies
   // its own SHIFT meaning. No short wrap is sent any more.
-  // 0.3.21: shiftStatus reflects the confirmed service result
+  // 0.3.26: shiftStatus reflects the confirmed service result
   // (trigger write confirmed), never local lock state alone.
   shiftHold: (action) => {
     if (action !== 'heartbeat')
@@ -139,6 +141,15 @@ export const useStore = create<Store>((set, get) => ({
           set({ shiftStatus: msg }); get().note(msg);
         }
       });
+  },
+  padBankHold: (action) => {
+    if(action!=='heartbeat') set({padBankStatus:`PAD BANK ${action} sent, waiting for service confirmation…`});
+    void get().command({type:'pad_bank_hold',action},(s)=>s).then((result)=>{
+      if(action==='heartbeat'){if(!result||!result.ok)set({padBankStatus:'PAD BANK heartbeat not confirmed; watchdog will release if renewals keep failing'});return;}
+      const detail=result?.result as {confirmed?:boolean;letter?:string}|undefined;
+      const msg=result?.ok&&detail?.confirmed?`PAD BANK ${action} confirmed by service; device bank ${detail.letter??'unknown'} from stock LED truth`:`PAD BANK ${action} NOT confirmed: ${result?.error??result?.reason??'no response from unit'}`;
+      set({padBankStatus:msg});get().note(msg);
+    });
   },
   remoteTap: (key) => {
     void get().command({ type: 'remote_tap', key, shift: false }, (s) => s);
@@ -282,12 +293,12 @@ export const useStore = create<Store>((set, get) => ({
       return s;
     });
   },
-  triggerPad: (id) => {
+  triggerPad: (id, bankChoice=false) => {
     if (get().shiftHeld) { get().note(`SHIFT+PAD ${id} is not a measured combination, so nothing was sent.`); return; }
     const pad = get().state.pads.find((p) => p.id === id);
-    set({ selectedPad: id, activePad: id });
+    set(bankChoice?{activePad:id}:{selectedPad:id,activePad:id});
     window.setTimeout(() => { if (get().activePad === id) set({ activePad: null }); }, 180);
-    if (get().mode === 'mock') {
+    if (get().mode === 'mock' && !bankChoice) {
       previewPad(id, pad?.volume ?? 0.8);
       // F19: pad trigger also starts the global click (mock preview:
       // count-in + one bar, kick odd / snare even).
@@ -298,7 +309,7 @@ export const useStore = create<Store>((set, get) => ({
           transport.bpm, 1, metronome.countInBars, metronome.volume);
       }
     }
-    void get().command({ type: 'trigger_pad', pad: id }, (s) => s);
+    void get().command({ type: 'trigger_pad', pad: id, bankChoice }, (s) => s);
   },
   selectTrack: (id) => {
     set({ selectedTrack: id });
@@ -1034,7 +1045,34 @@ export const useStore = create<Store>((set, get) => ({
             get().note('Unit unreachable (reboot/replug?). Mock mode; auto-reconnect running.');
             scheduleReconnect();
           });
-      }, 5000);
+      }, 1000);
+      // 0.3.26 bank-lag fix: API truth updates in ~73 ms, but the
+      // old 5 s full-state poll made the screen lag for seconds.
+      // Poll only the lightweight bank truth every 250 ms and
+      // update only that field; full state remains 1 s.
+      if (bankPollTimer) window.clearInterval(bankPollTimer);
+      bankPollTimer = window.setInterval(() => {
+        if (get().mode !== 'connected' || bankPollBusy) return;
+        bankPollBusy = true;
+        sendCommand(get().unitUrl, { type: 'get_pad_bank' })
+          .then((result) => {
+            const detail = result.result as { letter?: string; held?: boolean } | undefined;
+            if (!result.ok || !detail?.letter) return;
+            const current = get().state.padBank;
+            const letter = /^[A-H]$/.test(detail.letter) ? detail.letter : 'unknown';
+            const held = detail.held === true;
+            if (current.letter !== letter || current.held !== held) {
+              set((s) => ({ state: { ...s.state, padBank: {
+                letter, held,
+                source: letter === 'unknown'
+                  ? 'unknown: no stock bank-letter LED seen yet'
+                  : 'device-led: stock TX controllers 57-64 A-H',
+              } } }));
+            }
+          })
+          .catch(() => { /* full-state poll owns disconnect handling */ })
+          .finally(() => { bankPollBusy = false; });
+      }, 250);
       get().note('Connected. Commands now go to the unit; the banner reports applied vs model-only.');
     } catch (e) {
       set({ mode: 'mock',
@@ -1043,6 +1081,8 @@ export const useStore = create<Store>((set, get) => ({
     }
   },
   useMock: () => {
+    if (bankPollTimer) window.clearInterval(bankPollTimer);
+    bankPollTimer = null;
     ws?.close();
     ws = null;
     set({

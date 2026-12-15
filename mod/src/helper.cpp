@@ -41,6 +41,7 @@ Config configFromEnv() {
   c.modDir = envStr("WINGMAN_MOD_DIR");
   c.askOnce = envFlag("WINGMAN_HELPER_ASK_ONCE");
   c.rebootB2 = envFlag("WINGMAN_HELPER_REBOOT_B2");
+  c.popupRead = envFlag("WINGMAN_HELPER_POPUP_READ");
   return c;
 }
 }  // namespace wingman::helper

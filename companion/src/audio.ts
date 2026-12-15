@@ -234,16 +234,19 @@ async function labelledInputs(): Promise<MediaDeviceInfo[]> {
 }
 
 export type BrowserAudioState = {
-  status: 'idle'|'asking'|'granted'|'blocked'|'unavailable'|'error';
+  status: 'idle'|'off'|'asking'|'granted'|'blocked'|'unavailable'|'error';
+  enabled?: boolean;
   message: string;
   selectedInput?: string;
 };
-let browserAudioState: BrowserAudioState = { status:'idle', message:'Browser output not started yet.' };
+const REMEMBER_ENABLED='wingman-browser-output-enabled';
+function rememberedEnabled(){try{return window.localStorage.getItem(REMEMBER_ENABLED)!=='0';}catch{return true;}}
+let browserAudioState: BrowserAudioState = { status:'idle', enabled:true, message:'Browser output not started yet.' };
 const browserAudioListeners = new Set<() => void>();
 const browserMonitor = new BrowserMonitor();
 let browserAudioStarted = false;
 function setBrowserAudioState(next: BrowserAudioState) {
-  browserAudioState = next;
+  browserAudioState = {...next, enabled: next.enabled ?? browserAudioState.enabled};
   browserAudioListeners.forEach((fn) => fn());
 }
 export function subscribeBrowserAudio(fn: () => void) {
@@ -252,15 +255,20 @@ export function subscribeBrowserAudio(fn: () => void) {
 }
 export function getBrowserAudioState() { return browserAudioState; }
 
+export function stopBrowserAudio(){browserMonitor.stop();browserAudioStarted=false;setBrowserAudioState({status:'off',enabled:false,message:'Browser output off. Browser capture and output stopped; Audinaut route is unchanged.'});return browserAudioState;}
+export async function setBrowserAudioEnabled(enabled:boolean){try{window.localStorage.setItem(REMEMBER_ENABLED,enabled?'1':'0');}catch{} if(!enabled)return stopBrowserAudio(); setBrowserAudioState({...browserAudioState,enabled:true,status:'idle',message:'Browser output on. Starting selected MPC Sample input…'}); return startDefaultBrowserAudio(true);}
 /** Default browser audio: ask for audio-input permission on first
  *  companion open (HTTPS secure context), auto-default to the MPC
  *  Sample input, remember it, and report the exact selected input
  *  and exact error on failure. Routing says Browser output only
  *  when a verified MPC track is playing; otherwise Use browser. */
 export async function startDefaultBrowserAudio(force = false): Promise<BrowserAudioState> {
+  if(!rememberedEnabled()&&!force){browserMonitor.stop();setBrowserAudioState({status:'off',enabled:false,message:'Browser output off. Turn it on in Routing to start the selected MPC Sample input.'});return browserAudioState;}
   if (browserAudioStarted && !force) return browserAudioState;
   if (browserAudioState.status === 'asking') return browserAudioState;
   browserAudioStarted = true;
+  try{window.localStorage.setItem(REMEMBER_ENABLED,'1');}catch{}
+  setBrowserAudioState({...browserAudioState,enabled:true});
   if (!window.isSecureContext) {
     setBrowserAudioState({ status:'blocked', message:'Browser blocked audio-input permission on this plain HTTP address, so Browser output is not active. Open the companion over HTTPS, then use the Use browser button, or keep using Audinaut.' });
     return browserAudioState;

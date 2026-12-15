@@ -76,7 +76,7 @@ function mockSlices(): ChopSlice[] {
 export function mockState(): UnitState {
   noteSeq = 0;
   return {
-    unit: { firmware: '1.4.0.8 (mock)', modVersion: '0.3.21 (mock)', connected: false },
+    unit: { firmware: '1.4.0.8 (mock)', modVersion: '0.3.30 (mock)', connected: false },
     transport: { playing: false, bpm: 92, sequence: 1, bars: 4 },
     tracks: trackNames.map((name, i) => ({
       id: i + 1, name,
@@ -114,7 +114,7 @@ export function mockState(): UnitState {
       key: 'A minor', scale: 'natural minor',
       confidence: 0.72, source: 'model',
     },
-    selection: { track: 1, pad: 1 },
+    selection: { track: 1, pad: 1 }, padBank: { letter: 'A', held: false, source: 'mock' },
     midi: defaultMidi(),
     jobs: [],
   };

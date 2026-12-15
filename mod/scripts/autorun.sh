@@ -1,5 +1,5 @@
 #!/bin/sh
-# WingmanQOL card entry point (0.3.21). autorun.sh lives at the
+# WingmanQOL card entry point (0.3.30). autorun.sh lives at the
 # card root in both supported layouts:
 #   root layout:    <card>/WingmanQOL/
 #   autorun layout: <card>/autorun/WingmanQOL/  (Kramer's new card)
@@ -7,7 +7,7 @@
 # Boot flow on firmware 1.4.0.8:
 #   - Developer Mode on: the unit asks at each start whether to run
 #     the card script. Answer Yes to the FIRST prompt. Ask-once
-#     (0.3.21) should stop the relaunched stock asking a second
+#     (0.3.30) should stop the relaunched stock asking a second
 #     time; this file itself is never renamed, hidden or moved.
 #     If a second prompt still appears, answer No: the duplicate
 #     guard refuses a second supervisor/stock launch. "No" (or no
@@ -60,7 +60,7 @@ fi
 export WINGMAN_CARD_ROOT="$CARD_ROOT"
 export WINGMAN_MOD_DIR="$MOD_DIR"
 mkdir -p "$MOD_DIR/logs"
-printf '%s autorun: Developer Mode Yes path taken version=0.3.21 card_root=%s mod_dir=%s (ask-once should skip second prompt; if it appears answer No, duplicate guard refuses a second launch)\n' \
+printf '%s autorun: Developer Mode Yes path taken version=0.3.30 card_root=%s mod_dir=%s (ask-once should skip second prompt; if it appears answer No, duplicate guard refuses a second launch)\n' \
   "$(date '+%Y-%m-%dT%H:%M:%S' 2>/dev/null)" "$CARD_ROOT" "$MOD_DIR" \
   >> "$MOD_DIR/logs/supervisor.log"
 if [ "$MOD_DIR" = "$AUTO_MOD" ] && [ -d "$ROOT_MOD" ] && \

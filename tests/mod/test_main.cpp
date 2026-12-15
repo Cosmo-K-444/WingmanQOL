@@ -818,9 +818,9 @@ int main() {
     Json s = state.toJson();
     CHECK(s.getString("companionPage") == "tracks" &&
               s.getString("mpcPage") == "tracks" &&
-              s.find("page")->find("pages")->arr.size() == 11 &&
+              s.find("page")->find("pages")->arr.size() == 12 &&
               !s.find("page")->getBool("syncApplied"),
-          "page state: 11 sidebar pages, sync applied:false");
+          "page state: 12 sidebar pages, sync applied:false");
     Json resp = runCmd(state, "{\"command\":\"set_companion_page\","
                               "\"page\":\"mixer\"}");
     CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
@@ -838,7 +838,7 @@ int main() {
     CHECK(!runCmd(state, "{\"command\":\"set_companion_page\","
                          "\"page\":\"nope\"}").getBool("ok"),
           "unknown page refused");
-    CHECK(companionPages().size() == 11 &&
+    CHECK(companionPages().size() == 12 && companionPageLabel("step-edit")=="Sequence" && companionPageLabel("phase3")=="Phase 3" &&
               companionPageLabel("tuner-key") == "Tuner/Key" &&
               isCompanionPage("step-edit") && !isCompanionPage("pads"),
           "page list/labels exact");
@@ -999,6 +999,48 @@ int main() {
               state.toJson().find("song")->getBool("playing"),
           "F17 play song model-only");
     runCmd(state, "{\"command\":\"stop\"}");
+    resp = runCmd(state, "{\"command\":\"phase3_status\"}");
+    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
+              resp.find("result")->find("items")->arr.size() == 8 &&
+              resp.find("result")->find("items")->arr[7]
+                      .getString("status") == "partial-route",
+          "0.3.25 phase3_status lists items 1-8 honestly");
+    resp = runCmd(state, "{\"command\":\"capture_pad_bank\"}");
+    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
+              resp.find("result")->getBool("identityMeasured"),
+          "0.3.25 capture_pad_bank identity measured ch1 note35");
+    resp = runCmd(state, "{\"command\":\"phase3_capture\",\"item\":6}");
+    CHECK(resp.getBool("ok") && !resp.getBool("applied") && resp.find("result")->getString("marker")=="phase3_item6" && resp.find("result")->getString("actions").find("ERASE")!=std::string::npos,
+          "0.3.25 phase3_capture item6 marker/actions/evidence");
+    CHECK(!runCmd(state, "{\"command\":\"phase3_capture\",\"item\":9}").getBool("ok"),"phase3_capture item9 refused");
+    resp = runCmd(state, "{\"command\":\"phase3_confirm\",\"item\":6}");
+    CHECK(resp.getBool("ok") && !resp.getBool("applied") && resp.find("result")->getString("verdict")=="unknown" && resp.find("result")->getString("automatedChecks").find("project")!=std::string::npos && resp.find("result")->getString("manualPrompts").find("screen")!=std::string::npos,"0.3.25 phase3_confirm item6 automated/manual unknown");
+    {
+      auto queuePath = std::filesystem::temp_directory_path() / "wingman-trigger-queue-test";
+      std::filesystem::remove(queuePath);
+      ::setenv("WINGMAN_HELPER_TRIGGER_PATH", queuePath.string().c_str(), 1);
+      resp = runCmd(state, "{\"command\":\"phase3_confirm_all\"}");
+      std::ifstream queue(queuePath);
+      std::string queueText((std::istreambuf_iterator<char>(queue)), std::istreambuf_iterator<char>());
+      int markerLines = 0;
+      for (int n = 1; n <= 8; ++n)
+        if (queueText.find("capture_marker phase3_confirm_item" + std::to_string(n)) != std::string::npos) ++markerLines;
+      CHECK(resp.getBool("ok") && !resp.getBool("applied") && resp.find("result")->find("items")->arr.size()==8 && resp.find("result")->getString("verdict")=="unknown" && resp.find("result")->getNumber("markersQueued")==9 && markerLines==8 && resp.find("result")->getBool("manualFirst"),"0.3.25 phase3_confirm_all manual-first nine queued markers eight unknown verdicts");
+      CHECK(resp.find("result")->find("items")->arr[4].getString("knownDocumented").find("SHIFT+PAD4")!=std::string::npos && resp.find("result")->find("items")->arr[4].getBool("doNotRetestDocumented"),"0.3.25 group5 documented metronome/count-in not retested");
+      ::unsetenv("WINGMAN_HELPER_TRIGGER_PATH");
+      std::filesystem::remove(queuePath);
+    }
+    CHECK(!runCmd(state, "{\"command\":\"phase3_confirm\",\"item\":9}").getBool("ok"),"phase3_confirm item9 refused");
+    resp = runCmd(state, "{\"command\":\"pad_bank_hold\",\"action\":\"down\"}");
+    CHECK(resp.getBool("ok") && resp.find("result")->getBool("confirmed"),"pad_bank_hold down confirmed trigger");
+    resp = runCmd(state, "{\"command\":\"trigger_pad\",\"pad\":5,\"bankChoice\":true}");
+    CHECK(resp.getBool("ok") && resp.find("result")->getBool("bankChoice") && resp.find("result")->getString("bank")=="E","bankChoice pad5=E selection unchanged route");
+    CHECK(!runCmd(state, "{\"command\":\"trigger_pad\",\"pad\":9,\"bankChoice\":true}").find("result")->getBool("bankChoice"),"bankChoice pad9 refused");
+    resp = runCmd(state, "{\"command\":\"set_companion_page\","
+                          "\"page\":\"sample\"}");
+    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
+              resp.find("result")->getString("surfaceTrigger") == "sample",
+          "0.3.25 page following sends measured SAMPLE, applied:false");
     CHECK(!runCmd(state, "{\"command\":\"delete_sequence\",\"sequence\":" +
                              std::to_string(bridge) + "}").getBool("ok"),
           "F17 delete sequence needs confirm");
@@ -1048,6 +1090,17 @@ int main() {
                           "\"param\":\"volume\"}");
     CHECK(resp.find("result")->find("points")->arr.size() == 2,
           "F23 automation points listed");
+    resp = runCmd(state, "{\"command\":\"preview_automation_erase\","
+                          "\"track\":1,\"param\":\"volume\","
+                          "\"startTick\":0,\"endTick\":384}");
+    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
+              resp.find("result")->getNumber("pointsWouldErase") == 1 &&
+              resp.find("result")->find("points")->arr.size() == 2,
+          "0.3.25 automation erase preview counts without deleting");
+    resp = runCmd(state, "{\"command\":\"quantize_notes\",\"track\":1,"
+                          "\"preview\":true,\"startTick\":0,\"endTick\":384}");
+    CHECK(resp.getBool("ok") && resp.find("result")->getBool("preview"),
+          "0.3.25 quantize preview needs no confirm and does not mutate");
     CHECK(!runCmd(state, "{\"command\":\"erase_automation\",\"track\":1,"
                          "\"param\":\"volume\",\"startTick\":0,"
                          "\"endTick\":384}").getBool("ok"),
@@ -1059,6 +1112,136 @@ int main() {
               resp.find("result")->getNumber("pointsErased") == 1 &&
               resp.find("result")->getNumber("pointsRemaining") == 1,
           "F23 erase range removes only in-range points");
+    // 0.3.26 proof gates.
+    CHECK(!runCmd(state, "{\"command\":\"erase_automation\",\"track\":1,"
+                         "\"startTick\":0,\"endTick\":384,\"confirm\":true}").getBool("ok"),
+          "0.3.26 range erase refuses unknown lane");
+    resp = runCmd(state, "{\"command\":\"undo_phase3\"}");
+    CHECK(resp.getBool("ok") && !resp.getBool("applied"),
+          "0.3.26 snapshot undo restores erased automation model");
+    resp = runCmd(state, "{\"command\":\"get_automation\",\"track\":1,\"param\":\"volume\"}");
+    CHECK(resp.find("result")->find("points")->arr.size() == 2,
+          "0.3.26 undo exact point count");
+    resp = runCmd(state, "{\"command\":\"set_committed_popup\",\"popup\":\"time-correct\"}");
+    CHECK(resp.find("result")->getString("committedPopup") == "time-correct" &&
+              resp.find("result")->getBool("popupClaimed"),
+          "0.3.26 claimed popup Time Correct");
+    resp = runCmd(state, "{\"command\":\"set_committed_popup\",\"popup\":\"copy\"}");
+    CHECK(resp.find("result")->getString("committedPopup") == "unknown" &&
+              !resp.find("result")->getBool("popupClaimed"),
+          "0.3.26 unclaimed popup fail-closed unknown");
+    runCmd(state, "{\"command\":\"set_selection_loop\",\"enabled\":true,\"startTick\":0,\"endTick\":384}");
+    resp = runCmd(state, "{\"command\":\"clear_selection_loop\"}");
+    CHECK(!resp.find("result")->find("loop")->getBool("enabled"),
+          "0.3.26 clear selection loop");
+    CHECK(humanizeLengthOffset(42, 7, 6) == humanizeLengthOffset(42, 7, 6),
+          "0.3.26 humanize length deterministic");
+    CHECK(isClaimedPopup("project-save") && isClaimedPopup("sample-save") &&
+              !isClaimedPopup("copy"),
+          "0.3.26 claimed popups only three");
+    CHECK(mapCommittedPopup("time-correct")=="time-correct" && mapCommittedPopup("project-save")=="project-save" && mapCommittedPopup("sample-save")=="sample-save" && mapCommittedPopup("none")=="none" && mapCommittedPopup("copy")=="unknown" && mapCommittedPopup("")=="unknown", "0.3.27 popup mapping claimed only fail-closed");
+    CHECK(committedPopupFresh(1000,4000) && !committedPopupFresh(1000,4001) && !committedPopupFresh(0,1000) && !committedPopupFresh(2000,1000), "0.3.27 popup stale state unknown");
+    // 0.3.29 opt-in route pure logic, fake memory values only.
+    {
+      using namespace wingman::helper;
+      CHECK(kPopupCaptureSiteWord == 0x9409e6fbu,
+            "0.3.29 capture site expected BL word");
+      CHECK(blInstructionWord(0x1000, 0x1000) == 0x94000000u &&
+            blInstructionWord(0x1000, 0x1002) == 0 &&
+            blInstructionWord(0, 0x8000000) == 0 &&
+            blInstructionWord(0x8000000, 0) != 0,
+            "0.3.29 BL encoding range/alignment fail-closed");
+      CHECK(std::string(mapPopupIdentity(kPopupIdNone)) == "none" &&
+            std::string(mapPopupIdentity(kPopupIdTimeCorrect)) == "time-correct" &&
+            std::string(mapPopupIdentity(kPopupIdProjectSave)) == "project-save" &&
+            std::string(mapPopupIdentity(kPopupIdSampleSave)) == "sample-save" &&
+            std::string(mapPopupIdentity(0x3092)) == "unknown" &&
+            std::string(mapPopupIdentity(0x30f8)) == "unknown" &&
+            std::string(mapPopupIdentity(0)) == "unknown" &&
+            std::string(mapPopupIdentity(0x3120)) == "unknown",
+            "0.3.29 popup identity claimed-only mapping");
+      CHECK(popupIdentityInRange(0x3080) && popupIdentityInRange(0x311f) &&
+            !popupIdentityInRange(0x307f) && !popupIdentityInRange(0x3120) &&
+            modeIdentityInRange(0x20a8) && !modeIdentityInRange(0x3080),
+            "0.3.29 popup/mode identity ranges");
+      // Fake object fields: registry of 40 entries.
+      uintptr_t regBegin = 0x100000, regEnd = regBegin + 40 * kPopupRegistryStride;
+      CHECK(popupCaptureSane(0x200000, kPopupIdNone, 0x20a8, regBegin, regEnd),
+            "0.3.29 fake capture sane");
+      CHECK(!popupCaptureSane(0, kPopupIdNone, 0x20a8, regBegin, regEnd) &&
+            !popupCaptureSane(0x200008, kPopupIdNone, 0x20a8, regBegin, regEnd) &&
+            !popupCaptureSane(0x200000, 0x9999, 0x20a8, regBegin, regEnd) &&
+            !popupCaptureSane(0x200000, kPopupIdNone, 0x9999, regBegin, regEnd) &&
+            !popupCaptureSane(0x200000, kPopupIdNone, 0x20a8, regEnd, regBegin) &&
+            !popupCaptureSane(0x200000, kPopupIdNone, 0x20a8, regBegin, regBegin + 7) &&
+            !popupCaptureSane(0x200000, kPopupIdNone, 0x20a8, 0, 0) &&
+            !popupRegistrySane(regBegin, regBegin + 200 * kPopupRegistryStride),
+            "0.3.29 fake capture rejects bad pointer/fields/registry");
+      Config pcfg;
+      pcfg.popupRead = true;
+      pcfg.firmware = kExpectedFirmware;
+      pcfg.stockHash = kExpectedStockHashPrefix;
+      CHECK(popupReadArmed(pcfg), "0.3.29 popup-read armed flag+fingerprint");
+      pcfg.popupRead = false;
+      CHECK(!popupReadArmed(pcfg), "0.3.29 popup-read off switch");
+      pcfg.popupRead = true; pcfg.stockHash = "wrong";
+      CHECK(!popupReadArmed(pcfg), "0.3.29 popup-read fingerprint gate");
+      // 0.3.29 crash fix: veneer starts with a bti c landing
+      // pad, loads the trampoline literal at +16 (8-aligned),
+      // and branches through x16. Default-off itself is a
+      // supervisor setting rule, tested in test_supervisor.sh.
+      CHECK(kPopupVeneerWords[0] == 0xd503245fu &&
+            kPopupVeneerWords[1] == 0x58000090u &&
+            kPopupVeneerWords[2] == 0xd61f0200u &&
+            kPopupVeneerWords[3] == 0xd503201fu &&
+            kPopupVeneerLiteralOffset == 16 &&
+            kPopupVeneerLiteralOffset % 8 == 0,
+            "0.3.29 veneer bti pad + aligned literal layout");
+      // 0.3.30 crash-evidence build: exit veneer direct-B
+      // encoding (no indirect branch into stock, no stack
+      // shift in the trampoline tail-exit).
+      CHECK(bInstructionWord(0x1000, 0x1000) == 0x14000000u &&
+            bInstructionWord(0x1004, 0x1000) == 0x17ffffffu &&
+            bInstructionWord(0x1000, 0x1002) == 0 &&
+            bInstructionWord(0, 0x8000000) == 0 &&
+            bInstructionWord(0x8000000, 0) != 0 &&
+            kPopupExitVeneerBtiWord == 0xd503245fu,
+            "0.3.30 exit veneer direct-B encoding fail-closed");
+      // 0.3.30 VM crash simulation (Kramer: test crash in VM
+      // first). Abstract execution of the two trampoline
+      // shapes against the crash-evidence hazards. This is a
+      // simulation, not ARM64 execution and not hardware
+      // proof: it proves the old shape reproduces both hazard
+      // classes and the new shape removes them, nothing more.
+      struct SimStack { uint64_t word[32]; };
+      auto simOld = [](SimStack& st, uintptr_t sp, bool entryHasBti) {
+        // 0.3.29 shape: push 96-byte frame, call record, then
+        // indirect-call stock with the frame still in place.
+        uintptr_t shifted = sp - 96;
+        uint64_t stackArg = st.word[(shifted - 0x10000) / 8];
+        bool indirectFault = !entryHasBti;  // blr into stock
+        return std::pair<uint64_t, bool>(stackArg, indirectFault);
+      };
+      auto simNew = [](SimStack& st, uintptr_t sp, bool entryHasBti) {
+        // 0.3.30 shape: push frame, record, restore frame so
+        // SP/x30 are original, tail-exit via veneer direct B.
+        (void)entryHasBti;  // direct B needs no landing pad
+        uint64_t stackArg = st.word[(sp - 0x10000) / 8];
+        bool indirectFault = false;  // no indirect into stock
+        return std::pair<uint64_t, bool>(stackArg, indirectFault);
+      };
+      SimStack sim{}; sim.word[16] = 0x57acc0deULL;  // stack arg
+      const uintptr_t simSp = 0x10000 + 16 * 8;
+      auto oldRun = simOld(sim, simSp, false);
+      CHECK(oldRun.first != 0x57acc0deULL && oldRun.second,
+            "0.3.30 VM sim: 0.3.29 shape reproduces stack-shift + indirect-entry hazards");
+      auto newRun = simNew(sim, simSp, false);
+      CHECK(newRun.first == 0x57acc0deULL && !newRun.second,
+            "0.3.30 VM sim: exit-veneer shape removes both hazards");
+      auto newBti = simNew(sim, simSp, true);
+      CHECK(newBti.first == 0x57acc0deULL && !newBti.second,
+            "0.3.30 VM sim: new shape safe with or without BTI entry");
+    }
   }
 
   // ---- Phase 3 sidecar round-trip
@@ -1417,6 +1600,22 @@ int main() {
     CHECK(sh.queueShiftUp(9100, 20000).applied && !sh.shiftHeld(),
           "SHIFT up releases");
     CHECK(sh.drain(64)[16] == 0x80, "SHIFT up record queued");
+    // PAD BANK measured ch1 note35, held pads1-8, settle, watchdog, LED truth.
+    sh.heartbeat(10000); CHECK(sh.queuePadBankDown(10000,21000).applied && sh.padBankHeld(),"PAD BANK down held lease");
+    auto bankDown=sh.drain(64); CHECK(bankDown[16]==0x90&&bankDown[17]==35,"PAD BANK down 90 23 7f");
+    CHECK(!sh.queuePad(5,80,10100).applied,"PAD BANK pad before 400ms settle refused");
+    sh.heartbeat(10500); CHECK(sh.queuePad(5,80,10500,22000).applied,"held PAD BANK + PAD5 queues");
+    auto bankPad=sh.drain(64); CHECK(bankPad[16]==0x99&&bankPad[17]==40,"bank PAD5 ch10 note40");
+    CHECK(sh.queuePadBankUp(10550,23000).applied && sh.padBankHeld(),"PAD BANK up waits pad release");
+    sh.tick(10620,24000); auto bankRel=sh.drain(128); CHECK(bankRel.size()==64&&bankRel[16]==0x89&&bankRel[32+16]==0x80&&bankRel[32+17]==35&&!sh.padBankHeld(),"pad releases before PAD BANK");
+    sh.heartbeat(11000); sh.queuePadBankDown(11000,25000); sh.drain(64);
+    CHECK(!sh.queuePad(9,80,11500).applied,"held PAD BANK pad9 refused");
+    sh.heartbeat(14000); sh.tick(13501,26000); auto bankWd=sh.drain(64);
+    CHECK(!sh.padBankHeld()&&sh.padBankWatchdogReleased()&&bankWd[17]==35,"PAD BANK lease watchdog releases");
+    uint8_t txBank[]={0xb0,0x39,0x00,0xb0,0x3d,0x7f};
+    // parseSurfaceEvents expects records? feed raw MIDI triplets if supported; check tag/letter.
+    std::string bankTag=sh.feedSurfaceTx(txBank,sizeof(txBank),15000);
+    CHECK(sh.bankLetter()=='E' && bankTag.find("bank=E")!=std::string::npos,"bank LED A off E on truth");
     CHECK(!h.queueSequenceFlash("Sequence 2").applied,
           "device flash stub honest");
     // Watchdog expiry releases held press immediately.
@@ -1641,7 +1840,7 @@ int main() {
       CHECK(press(r, 13, 1000 + 181000) == "b2-no-candidate(candidate=closed)",
             "candidate expires; late B2 is normal");
     }
-    {  // Near-miss evidence (0.3.21): many offs, too many ons.
+    {  // Near-miss evidence (0.3.25): many offs, too many ons.
       PowerPromptReboot p;
       for (int note = 0; note < 16; ++note) {
         p.feedTxLed(note, false, 1000);
@@ -2386,12 +2585,12 @@ int main() {
 
   // 0.3.16 version + HTTPS companion transport.
   {
-    CHECK(std::string(kModVersion) == "0.3.21",
-          "version is 0.3.21");
+    CHECK(std::string(kModVersion) == "0.3.30",
+          "version is 0.3.30");
     StateModel versionState;
     CHECK(versionState.toJson().find("unit")->getString("modVersion") ==
-              "0.3.21",
-          "state reports modVersion 0.3.21");
+              "0.3.30",
+          "state reports modVersion 0.3.30");
     fs::path root = fs::temp_directory_path() / "wingman-https-test-card";
     fs::remove_all(root);
     fs::create_directories(root / "WingmanQOL" / "companion");

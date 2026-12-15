@@ -48,7 +48,7 @@ target_link_libraries(wingmanqol PRIVATE wingman_core)
 # supervisor environment in the capture build.
 add_library(wingman-helper SHARED src/helper.cpp src/helper_shim.cpp)
 target_include_directories(wingman-helper PUBLIC include)
-target_link_libraries(wingman-helper PRIVATE ${CMAKE_DL_LIBS})
+target_link_libraries(wingman-helper PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
 
 # Standalone service for host testing / mock unit.
 add_executable(wingman-service src/service_main.cpp)

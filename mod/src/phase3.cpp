@@ -7,7 +7,10 @@
 // the matching hook. No stock addresses anywhere.
 #include "wingman/wingman.hpp"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 
 namespace wingman {
 namespace {
@@ -111,7 +114,7 @@ double unitFromSeed(uint64_t seed, int noteId, uint64_t salt) {
 std::vector<std::string> companionPages() {
   return {"tracks",   "step-edit", "sample",  "chop",
           "mixer",    "browser",   "tuner-key", "metronome",
-          "routing",  "mirror",    "settings"};
+          "routing",  "mirror",    "phase3", "settings"};
 }
 bool isCompanionPage(const std::string& page) {
   for (const std::string& p : companionPages())
@@ -120,7 +123,8 @@ bool isCompanionPage(const std::string& page) {
 }
 std::string companionPageLabel(const std::string& page) {
   if (page == "tracks") return "Tracks";
-  if (page == "step-edit") return "Step Edit";
+  if (page == "step-edit") return "Sequence";
+  if (page == "phase3") return "Phase 3";
   if (page == "sample") return "Sample";
   if (page == "chop") return "Chop";
   if (page == "mixer") return "Mixer";
@@ -161,6 +165,27 @@ int humanizeVelocityOffset(uint64_t seed, int noteId, int amount) {
   if (amount <= 0) return 0;
   double u = unitFromSeed(seed, noteId, 2);
   return static_cast<int>(std::llround((u * 2.0 - 1.0) * amount));
+}
+int64_t humanizeLengthOffset(uint64_t seed, int noteId, int64_t amountTicks) {
+  if (amountTicks <= 0) return 0;
+  double u = unitFromSeed(seed, noteId, 3);
+  return static_cast<int64_t>(std::llround((u * 2.0 - 1.0) * static_cast<double>(amountTicks)));
+}
+bool isClaimedPopup(const std::string& popup) {
+  return popup == "time-correct" || popup == "project-save" || popup == "sample-save";
+}
+std::string mapCommittedPopup(const std::string& popup) {
+  return (popup == "none" || isClaimedPopup(popup)) ? popup : "unknown";
+}
+bool committedPopupFresh(int64_t publishedMs, int64_t nowMs) {
+  return publishedMs > 0 && nowMs >= publishedMs && nowMs - publishedMs <= 3000;
+}
+std::string claimedPopupLabel(const std::string& popup) {
+  if (popup == "time-correct") return "Time Correct";
+  if (popup == "project-save") return "Project Save";
+  if (popup == "sample-save") return "Sample Save";
+  if (popup == "none") return "None";
+  return "Unknown";
 }
 int64_t spreadTick(int index, int count, int64_t startTick, int64_t endTick) {
   if (count <= 1 || endTick <= startTick) return startTick;
@@ -213,6 +238,13 @@ Json StateModel::pageToJsonUnlocked() const {
     pages.arr.push_back(entry);
   }
   page.set("pages", pages);
+  page.set("committedPopup", Json::makeString(committedPopup_));
+  page.set("committedPopupLabel", Json::makeString(claimedPopupLabel(committedPopup_)));
+  page.set("popupClaimed", Json::makeBool(isClaimedPopup(committedPopup_)));
+  page.set("popupFailClosed", Json::makeBool(true));
+  page.set("popupSource", Json::makeString(committedPopupSource_));
+  page.set("popupPublishedMs", Json::makeNumber(static_cast<double>(committedPopupPublishedMs_)));
+  page.set("popupRouteProven", Json::makeBool(false));
   page.set("syncApplied", Json::makeBool(false));
   page.set("syncReason", Json::makeString(kPageReason));
   return page;
@@ -323,6 +355,7 @@ Json StateModel::quantizeToJsonUnlocked() const {
   q.set("humanizeTicks",
         Json::makeNumber(static_cast<double>(quantize_.humanizeTicks)));
   q.set("humanizeVelocity", Json::makeNumber(quantize_.humanizeVelocity));
+  q.set("humanizeLengthTicks", Json::makeNumber(static_cast<double>(quantize_.humanizeLengthTicks)));
   q.set("humanizeSeed",
         Json::makeNumber(static_cast<double>(quantize_.humanizeSeed)));
   return q;
@@ -353,6 +386,7 @@ bool StateModel::loadSequenceUnlocked(int id) {
   target = findSequence(id);  // sync does not reallocate, kept for clarity
   sequence_ = id;
   sequenceBars_ = target->bars;
+  selectionRange_.loopEnabled = false;  // 0.3.26: loop never leaks across switch
   for (TrackState& t : tracks_) {
     auto it = target->mutes.find(t.id);
     t.mute = it != target->mutes.end() ? it->second : false;
@@ -688,6 +722,248 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
     return true;
   };
 
+  auto snapshotTrack = [&](TrackState* t, const std::string& label) {
+    phase3Snapshot_.valid = true; phase3Snapshot_.track = t->id;
+    phase3Snapshot_.label = label; phase3Snapshot_.notes = t->notes;
+    phase3Snapshot_.automation = t->automation;
+  };
+  // 0.3.26: one-level snapshot undo for transforms / range erase.
+  if (name == "undo_phase3") {
+    reason = "0.3.26 snapshot undo in shared model; unit route unproven, applied:false";
+    if (!phase3Snapshot_.valid) { ok=false; error="nothing to undo"; return true; }
+    TrackState* t = findTrack(phase3Snapshot_.track);
+    if (!t) { ok=false; error="snapshot track no longer exists"; return true; }
+    t->notes = phase3Snapshot_.notes; t->automation = phase3Snapshot_.automation;
+    result = Json::makeObject();
+    result.set("undone", Json::makeString(phase3Snapshot_.label));
+    result.set("track", Json::makeNumber(t->id));
+    phase3Snapshot_.valid = false; modelUpdated = true; hasResult = true;
+    return true;
+  }
+  // 0.3.29: helper popup-read opt-in route (default off until hardware proof), fail-closed. The
+  // helper publishes "<epoch-ms> <popup> helper-committed-popup"
+  // to /tmp/wingman-committed-popup from its read-only route
+  // (claimed popups only). Following is hardware-unproven
+  // until Mirror + API agree per claimed popup, so this stays
+  // applied:false and popupRouteProven:false; a stale,
+  // malformed or unclaimed publication maps to unknown.
+  // set_committed_popup remains the model test route.
+  if (name == "set_committed_popup" || name == "get_committed_popup") {
+    reason = "0.3.30 helper popup-read opt-in route (default off until hardware proof) fail-closed; hardware following unproven, applied:false";
+    if (name == "set_committed_popup") {
+      committedPopup_ = mapCommittedPopup(cmd.getString("popup", "unknown"));
+      committedPopupSource_ = "model";
+      committedPopupPublishedMs_ = 0;
+      modelUpdated = true;
+    } else {
+      const char* env = std::getenv("WINGMAN_POPUP_STATE_PATH");
+      std::string path = (env && *env) ? env : "/tmp/wingman-committed-popup";
+      if (FILE* f = std::fopen(path.c_str(), "r")) {
+        long long published = 0; char popup[64] = {0}; char source[64] = {0};
+        int got = std::fscanf(f, "%lld %63s %63s", &published, popup, source);
+        std::fclose(f);
+        auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        if (got == 3 && std::string(source) == "helper-committed-popup" &&
+            committedPopupFresh(published, now)) {
+          committedPopup_ = mapCommittedPopup(popup);
+          committedPopupSource_ = "helper-committed-popup";
+          committedPopupPublishedMs_ = published;
+        } else {
+          committedPopup_ = "unknown";
+          committedPopupSource_ = "helper-committed-popup";
+          committedPopupPublishedMs_ = published;
+        }
+      }
+    }
+    result = pageToJsonUnlocked(); hasResult = true; return true;
+  }
+  if (name == "clear_selection_loop") {
+    reason = kF04Reason;
+    selectionRange_.loopEnabled = false; modelUpdated = true;
+    result = trackViewToJsonUnlocked(); hasResult = true; return true;
+  }
+
+  // ---------------------------------------------------------- status (0.3.25)
+  if (name == "phase3_status") {
+    reason = "Phase 3 items 1-8 status: proven routes and model-only "
+             "routes named honestly; nothing sent to the unit";
+    auto item = [](int n, const char* title, const char* status,
+                   bool appliedRoute, const char* route,
+                   const char* nextProof) {
+      Json j = Json::makeObject();
+      j.set("item", Json::makeNumber(n));
+      j.set("title", Json::makeString(title));
+      j.set("status", Json::makeString(status));
+      j.set("appliedRoute", Json::makeBool(appliedRoute));
+      j.set("route", Json::makeString(route));
+      j.set("nextProof", Json::makeString(nextProof));
+      return j;
+    };
+    Json items = Json::makeArray();
+    items.arr.push_back(item(1, "Track View selection/loop/fades",
+        "model-only", false,
+        "selection, loop, fades and dry-run preview in shared model",
+        "throwaway project: unit selection/loop/fades survive save/reload"));
+    items.arr.push_back(item(2, "Rec Quantize/Humanize/Spread",
+        "model-only", false,
+        "deterministic transforms with dry-run preview in shared model",
+        "throwaway sequences: recorded notes change on unit"));
+    items.arr.push_back(item(3, "Sequences and Song",
+        "partial-route", true,
+        "sequence select and song start via stock MIDI Program Change "
+        "+ Start/clock when MIDI route is ready; chain edits model-only",
+        "song chain switches sequences in order on unit"));
+    items.arr.push_back(item(4, "Mutes per sequence",
+        "model-only", false,
+        "mutes stored per sequence and recalled in shared model",
+        "unit mute state recalls per sequence"));
+    items.arr.push_back(item(5, "Metronome and count-in",
+        "model-only", false,
+        "click schedule model plus browser preview; no unit click claimed",
+        "unit click at BPM, count-in, absent from recordings"));
+    items.arr.push_back(item(6, "Erasing automation",
+        "model-only", false,
+        "range/param erase with preview count and confirm gate in model; "
+        "stock hold-ERASE lane clear unchanged",
+        "throwaway project: unit automation erased in range only"));
+    items.arr.push_back(item(7, "Page following",
+        "partial-route", false,
+        "companion Sample/Sequence pages send measured SAMPLE/SEQ; "
+        "Kramer hardware-proved Sample and Sequence screens follow; "
+        "0.3.30 helper popup-read opt-in only (default off after "
+        "0.3.28 startup crash) for Time Correct/Project Save/"
+        "Sample Save only, fail-closed unknown, hardware unproven",
+        "claimed popup open/cancel: fresh Mirror frame + API agreement each"));
+    items.arr.push_back(item(8, "PAD BANK plus pad bank choice",
+        "partial-route", false,
+        "PAD BANK measured ch1 note 35; stock held PAD BANK + pads 1-8 jumps A-H, "
+        "bank commits on pad press; synthetic hold + device-led indicator built, verify pending",
+        "companion hold PAD BANK, tap pad 5, bank E + indicator match, disconnect watchdog"));
+    result = Json::makeObject();
+    result.set("items", items);
+    result.set("rebootB2", Json::makeString("disabled in code, held until after all phases"));
+    hasResult = true;
+    return true;
+  }
+
+  if (name == "phase3_confirm" || name == "phase3_confirm_all") {
+    struct Confirm { const char* title; const char* status; const char* automated; const char* manual; const char* pass; const char* fail; const char* unknown; const char* safety; };
+    static const Confirm confirms[8] = {
+      {"Track View selection/loop/fades","model-only","Synthetic transport timing, Mirror, project compare before/after save/reload, audio wrap/fade level where recording route is available.","Throwaway screen names, loop wrap heard, volume then filter fade smooth, probability-zero note visible and silent.","Throwaway loop wraps at chosen range, fade heard without jump/click, saved/reloaded state matches claim.","Wrap/fade/probability differs, save loses claimed state, or screen does not match.","Parameter identity/range, runtime loop write survival, or audio evidence missing.","Throwaway duplicated sequence/project only; stop playback before edits; never save over real project."},
+      {"Rec Quantize/Humanize/Spread","model-only transforms; stock quantize/Time Correct real","Project tick compare, synthetic pads/transport, RT Swing audio offset, undo project compare.","Screen swing/RT values, pad lights first-after-All, undo feel, recorded feel after RT off.","Known off-grid starts move as claimed, lengths/automation preserved, undo restores, RT changes playback not stored ticks.","Starts/lengths/automation move wrongly, undo differs, or RT rewrites ticks.","Swing display mapping, event scope, collisions, or tick evidence missing.","Throwaway sequence only; no real recording; strength/Humanize/Spread not claimed as stock settings."},
+      {"Sequences and Song","partial-route","Synthetic Song pads where measured, Mirror, LED log, audio bar-switch timing, project compare convert/undo.","Screen wording, selected/current/next state, HLD hold exit, convert undo offered.","Seq A switches to Seq B at bar boundary, HLD holds past advance point, indicator/screen/audio agree.","Switch early/late/missing, HLD advances, or screen/LED/audio disagree.","Beyond-16 mapping, hold exit, convert reachability, or bar evidence missing.","Throwaway Seq1/Seq2/song only; enter Song stopped; low volume; stop before editing."},
+      {"Mutes per sequence","model-only; stock setting/storage real","Project compare A/B mutes, LED log, audio presence/absence, queued switch timing.","Record and restore original TRACK MUTE STATE PER SEQUENCE setting; audible/lights setting on/off, solo/pad lights.","Setting on recalls destination mutes; setting off mechanism matches project evidence; lights/audio agree at commit.","Wrong sequence mutes recall, lights/audio disagree, or original setting not restored.","Setting-off propagation/copy/suppress mechanism, solo/pad route, or timing evidence missing.","Throwaway sequences only; record original setting first and restore it after."},
+      {"Metronome and count-in","model + browser preview; stock one-bar click real","Mirror output names, settings/project compare, line/USB audio click timing and recording transient check.","Exact output names if Mirror unclear, headphone/line ear check, first count timing, loop/Song cases.","One-bar count-in at BPM, click routing matches screen, click absent from throwaway recording if claimed.","Count length/timing wrong, click in recording, or output differs from screen.","Output count/names, RecordEvents scope, recording tap point, or audio evidence missing.","Throwaway sequence/project, low volume; two-bar count-in is not stock and must not be claimed."},
+      {"Erasing automation","model-only range erase; stock whole-lane erase real","Synthetic knob/ERASE where measured, project event count/type/owner/parameter compare, undo compare, notes remain check.","Hand movement first, screen/knob identity, playback automation, mode messages, erase dialog.","Whole lane clears only matching type/owner/parameter, notes remain, undo restores; range claim only if range evidence proves it.","Notes removed, wrong lane/range erased, undo differs, or playback still moves.","Parameter ID/owner/thinning/count-in gate or event evidence missing.","Throwaway project only; automation erase destructive inside throwaway; confirm before erase."},
+      {"Page following","partial Sample/Sequence proven","Synthetic measured SAMPLE/SEQ, Mirror frame/screen label, LED repaint log, API page state.","Conditional popup setup/screen names, second Sequence condition, Note Repeat identity, overlay appearance.","Claimed page screen follows each time and Mirror/LED/API agree; unmeasured pages remain unknown.","Screen does not follow, wrong page/popup/overlay, or API claims more than screen.","Committed dispatch pointer, popup reachability, overlay state, or screen evidence missing.","Stop playback; one button at a time; do not press PLAY/MUTE/ERASE/record in page capture."},
+      {"PAD BANK plus pad bank choice","partial synthetic route built","LED log PAD BANK controller35 and bank letters57-64, API device bank, Mirror/screen unchanged check, watchdog log.","Companion hold plus PAD5 bank/screen/lights/indicator, physical cycle, disconnect watchdog, light appearance.","Bank jumps A-H as chosen, commits on pad press, indicator matches MPC, release does not cycle again, watchdog releases.","Wrong bank, screen changes, indicator mismatch, stuck held PAD BANK, or release cycles again.","Synthetic timing/watchdog/indicator evidence missing until hardware proof.","Stop playback or harmless sequence; bank change only; pads9-16 refused while held."}
+    };
+    static const char* known[8] = {
+      "Manual/analysis: stock has no Track View or saved selection loop; automation and probability data are real.",
+      "Akai manual: Rec Quantize, Time Correct selected/All Q/Shift/Swing/Do It/Cancel/undo, RT Swing live behaviour. Do not retest documented stock controls.",
+      "Akai manual: Song list insert/remove/play order/start highlighted/export. Do not retest documented Song basics.",
+      "Akai manual: pad mute colours/events remain/unmute all; analysis: per-sequence track mute storage and setting default on.",
+      "Akai manual: SHIFT+TAP TEMPO/METRO Off/On/Record, SHIFT+PAD4 count-in toggle, one-bar count-in. Do not retest documented controls.",
+      "Akai manual: K1-K3/fader automation recording and hold-ERASE plus parameter control whole-lane erase with confirm.",
+      "Akai manual routes plus prior Mirror proof: SAMPLE, SEQ, SHIFT+SEQ, PAD FX, KNOB FX overlay. Do not repeat proven page tests.",
+      "Akai manual PAD BANK cycle/direct jump plus prior synthetic A/E/F, LED and API timing proof. Do not repeat proven bank choice."
+    };
+    static const char* unknownClaim[8] = {
+      "Wingman runtime selection-loop survival, volume/filter fade parameter writing, probability-zero gate/preservation.",
+      "Wingman Strength/Humanize/Spread transforms, sidecar restore/undo, numeric swing mapping if displayed.",
+      "Companion current/next/selected truth, HLD exit, beyond-16 route, convert undo exposure if claimed.",
+      "Mute setting-off mechanism, solo/pad recall rule, queue-to-commit timing.",
+      "Click output names/routing and presence in USB/line/headphone/browser/Audinaut/recorded take; count-in event scope.",
+      "Automation parameter map, Wingman range erase, thinning, special IDs, count-in automation gate.",
+      "Companion following for claimed popups/overlays only, committed page identity, Note Repeat surface identity, second Sequence condition if distinguished.",
+      "Companion indicator lag fix, physical tap timing, disconnect watchdog, every-page claim if made."
+    };
+    static const char* route[8] = {
+      "Consolidated route: Wingman selection/sidecar plus throwaway runtime-loop, fade and probability evidence; deviation flagged, model-only until unit evidence.",
+      "Consolidated route: stock quantize/Time Correct/RT left to stock; Wingman transforms with sidecar restore and undo evidence.",
+      "Consolidated route: stock Song queue/bar commit/HLD observation through Mirror/LED/API/audio; direct controller write is a deviation.",
+      "Consolidated route: throwaway A/B project compare, LED and audio timing; original mute setting recorded and restored.",
+      "Consolidated route: Mirror/settings evidence plus USB/line audio and recorded-take transient check; longer/global count-in is a deviation.",
+      "Consolidated route: stock whole-lane erase left to stock; Wingman range erase only with parameter map, confirm and undo snapshot evidence.",
+      "Consolidated route: measured synthetic routes, Mirror/LED/API agreement, claimed popups only; committed-pointer polling is a deviation.",
+      "Consolidated route: 250 ms bank-truth poll, LED/API timing, physical tap measurement and watchdog evidence."
+    };
+    auto makeConfirm = [&](int n) {
+      const Confirm& c = confirms[n-1]; Json j = Json::makeObject();
+      j.set("item", Json::makeNumber(n)); j.set("title", Json::makeString(c.title));
+      j.set("status", Json::makeString(c.status)); j.set("verdict", Json::makeString("unknown"));
+      j.set("appliedRoute", Json::makeBool(false));
+      j.set("automatedChecks", Json::makeString(c.automated));
+      j.set("manualPrompts", Json::makeString(c.manual));
+      j.set("passCriteria", Json::makeString(c.pass));
+      j.set("failCriteria", Json::makeString(c.fail));
+      j.set("unknownCriteria", Json::makeString(c.unknown));
+      j.set("safety", Json::makeString(c.safety));
+      j.set("knownDocumented", Json::makeString(known[n-1]));
+      j.set("unknownClaim", Json::makeString(unknownClaim[n-1]));
+      j.set("confirmationRoute", Json::makeString(route[n-1]));
+      j.set("manualFirst", Json::makeBool(true));
+      j.set("doNotRetestDocumented", Json::makeBool(true));
+      j.set("evidenceSources", Json::makeString("synthetic measured presses, Mirror, LED/surface log, companion API, project compare, audio timing/level where available, Kramer screen/light/ear report"));
+      return j;
+    };
+    if (name == "phase3_confirm_all") {
+      bool wrote = writeHelperTriggerForPhase3("capture_marker phase3_confirm_all");
+      int markersQueued = wrote ? 1 : 0;
+      Json items = Json::makeArray();
+      for (int n=1;n<=8;++n) {
+        items.arr.push_back(makeConfirm(n));
+        if (writeHelperTriggerForPhase3("capture_marker phase3_confirm_item"+std::to_string(n))) ++markersQueued;
+      }
+      wrote = markersQueued == 9;
+      reason = wrote ? "Phase 3 confirmation plan for all groups 1-8; nine queued markers sent, no control sent, verdicts unknown until evidence" : "Phase 3 confirmation plan for all groups 1-8; marker queue incomplete, no control sent, verdicts unknown until evidence";
+      result = Json::makeObject(); result.set("items", items); result.set("marker", Json::makeString("phase3_confirm_all")); result.set("markerSent", Json::makeBool(wrote)); result.set("markersQueued", Json::makeNumber(markersQueued)); result.set("manualFirst", Json::makeBool(true)); result.set("verdict", Json::makeString("unknown")); hasResult = true; return true;
+    }
+    int64_t itemNum=0; if(!intField(cmd,"item",itemNum)||itemNum<1||itemNum>8){ok=false;error="phase3_confirm item must be 1-8";return true;}
+    bool wrote = writeHelperTriggerForPhase3("capture_marker phase3_confirm_item"+std::to_string(itemNum));
+    reason = wrote ? "Phase 3 confirmation plan; marker sent, no control sent, verdict unknown until evidence" : "Phase 3 confirmation plan; marker could not be written, no control sent, verdict unknown until evidence";
+    result = makeConfirm(static_cast<int>(itemNum)); result.set("marker", Json::makeString("phase3_confirm_item"+std::to_string(itemNum))); result.set("markerSent", Json::makeBool(wrote)); hasResult = true; return true;
+  }
+
+  if (name == "capture_pad_bank") {
+    bool wrote = writeHelperTriggerForPhase3("capture_marker pad_bank");
+    reason = wrote
+        ? "PAD BANK capture marker sent to helper log; identity already measured ch1 note 35. "
+          "Use phase3_capture item 8 for synthetic proof; no bank change was sent by marker"
+        : "PAD BANK capture marker could not be written; nothing sent";
+    result = Json::makeObject();
+    result.set("helper", Json::makeString(wrote ? "capture marker sent" : "trigger write failed"));
+    result.set("identityMeasured", Json::makeBool(true)); result.set("identity", Json::makeString("channel 1 note 35 press 90 23 7f release 80 23 00"));
+    result.set("instruction", Json::makeString(
+        "PAD BANK identity measured. For proof: companion hold PAD BANK, tap pad 5, report bank/screen/indicator."));
+    hasResult = true;
+    return true;
+  }
+
+
+  if (name == "phase3_capture") {
+    int64_t itemNum=0; if(!intField(cmd,"item",itemNum)||itemNum<1||itemNum>8){ok=false;error="phase3_capture item must be 1-8";return true;}
+    struct Cap{const char* title;const char* safety;const char* actions;const char* evidence;};
+    static const Cap caps[8]={
+      {"Track View selection/loop/fades","Throwaway duplicated sequence/project only. Do not save over a real project; stop playback first.","1 Press Capture. 2 Physical SEQ. 3 On stock Sequence screen select a small note range using labelled screen controls/encoder exactly as shown, report screen. 4 Set loop to that range, report screen. 5 Change one note fade/velocity only if stock labels it, report screen. 6 Save throwaway, reload it, report whether selection/loop/fade survived.","Marker then RX identities/order for SEQ/encoder/buttons, TX LED/screen-correlated bursts, Kramer screen reports, save/reload survival. No identity guessed from labels alone."},
+      {"Rec Quantize/Humanize/Spread","Throwaway sequence only, empty or duplicated. No real recording.","1 Press Capture. 2 SEQ RECORD, PLAY, tap PAD 1 four times deliberately off-grid, STOP, SEQ RECORD off. 3 Open stock Time Correct/quantize as labelled on screen, set 1/16, apply to throwaway, report screen. 4 Play back and report timing change. Humanize/spread have no claimed stock route; do not hunt menus.","Marker, pad ch10 notes/timing, SEQ RECORD/PLAY/STOP identities if pressed, quantize screen actions RX/TX order, before/after playback report. Humanize/spread stay model-only unless evidence shows a stock route."},
+      {"Sequences and Song","Throwaway sequences/song only. Keep volume low; stop playback before editing.","1 Press Capture. 2 Make/open throwaway Seq 1 and Seq 2 with different pad pattern. 3 Open stock Song as labelled, chain Seq1 x1 then Seq2 x1. 4 PLAY from song start, report screen/sequence at each bar and when Seq2 starts. 5 STOP.","Marker, song/transport RX identities, sequence-change timing vs bars, LED/screen reports, any Program Change/Start/clock evidence in logs. Chain switching must be observed, not assumed."},
+      {"Mutes per sequence","Throwaway sequences only. Mute changes must be harmless if saved.","1 Press Capture. 2 In Seq1 press MUTE, tap PAD1 to mute, MUTE off, report pad lights/screen. 3 Switch to Seq2 by stock sequence selection, report lights. 4 Mute PAD2 in Seq2. 5 Switch back Seq1, report whether PAD1 mute returned and PAD2 did not.","Marker, MUTE ch1 note43, pad ch10 identities, sequence switch actions, TX pad LED colours per sequence, Kramer light/screen reports."},
+      {"Metronome and count-in","Throwaway sequence/project only. Low volume. Recording check only into throwaway sample/project.","1 Press Capture. 2 Enable stock click/count-in exactly as labelled in settings/screen, count-in 1 bar, report screen. 3 PLAY, report click beats and count-in bars. 4 Repeat count-in 2 bars. 5 Record throwaway USB/line take while click plays, play take back, report click present or absent.","Marker, settings/PLAY RX identities, click timing vs BPM from Kramer report, count-in length, recording playback report. No unit click claimed until heard and absent from recording."},
+      {"Erasing automation","Throwaway project/sequence only. Automation erase is destructive inside throwaway only.","1 Press Capture. 2 Select PAD1, SEQ RECORD, PLAY, turn K1 slowly up then down, SEQ RECORD off, STOP. 3 Play back, report parameter movement. 4 Hold stock ERASE and move K1 once to clear its lane, report screen. 5 Play back, report movement gone and notes still play.","Marker, K1 CC16 values during record, ERASE identity from RX bytes, K1 during erase, playback before/after. Range erase stays model-only until unit automation data route is proven."},
+      {"Page following","Stop playback. One physical button at a time; report screen before next press. Do not press PLAY, MUTE, ERASE or record buttons in this capture.","1 Press Capture. 2 Press SAMPLE, report screen. 3 SEQ, report. 4 PAD FX, report. 5 KNOB FX, report. 6 Only if Kramer chooses, press one labelled page button at a time such as CHOP or LOOP, report exact screen after each.","Marker, RX identity/channel/note for each press, TX LED repaint, Kramer screen label each time. Only measured+screen-confirmed pages may be wired for following."},
+      {"PAD BANK plus pad bank choice","Stop playback or harmless sequence. Bank change only; no recording.","1 Press Capture. 2 Note current bank. 3 Companion Mirror hold PAD BANK at least 1 second, tap companion PAD5, release PAD BANK, report bank/screen/pad lights/companion indicator. 4 Physical PAD BANK tap once, report bank cycle. 5 Disconnect/close companion while holding synthetic PAD BANK only if Kramer chooses watchdog test, report PAD BANK light/bank after.","Marker, synthetic PAD BANK ch1 note35 down/up, PAD5 ch10 note40, TX bank LED A off/E on controllers57/61, indicator match, watchdog release log if tested."}
+    };
+    const Cap& c=caps[itemNum-1];
+    bool wrote=writeHelperTriggerForPhase3("capture_marker phase3_item"+std::to_string(itemNum));
+    reason=wrote?"Phase 3 capture marker sent; follow exact throwaway actions and report screen/lights. Marker sends no control and guesses no identity":"Phase 3 capture marker could not be written; nothing sent";
+    result=Json::makeObject(); result.set("item",Json::makeNumber(static_cast<double>(itemNum))); result.set("title",Json::makeString(c.title));
+    result.set("marker",Json::makeString("phase3_item"+std::to_string(itemNum))); result.set("markerSent",Json::makeBool(wrote));
+    result.set("safety",Json::makeString(c.safety)); result.set("actions",Json::makeString(c.actions)); result.set("evidenceNeeded",Json::makeString(c.evidence));
+    result.set("appliedRoute",Json::makeBool(false)); hasResult=true; return true;
+  }
+
   // ---------------------------------------------------------- page sync
   if (name == "get_page") {
     reason = kPageReason;
@@ -704,7 +980,7 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
       ok = false;
       error = "page must be one of: tracks, step-edit, sample, chop, "
               "mixer, browser, tuner-key, metronome, routing, mirror, "
-              "settings";
+              "phase3, settings";
       return true;
     }
     if (origin == "mpc" || origin == "unit") {
@@ -715,6 +991,26 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
     } else if (origin == "companion") {
       companionPage_ = page;
       reason = kPageReason;
+      // 0.3.24 partial page following: only measured SAMPLE (6) /
+      // SEQ (7) buttons are sent; applied stays false until the
+      // unit screen is hardware-confirmed to follow.
+      std::string key = page == "sample" ? "sample"
+                        : page == "step-edit" ? "seq" : "";
+      if (!key.empty()) {
+        bool wrote = writeHelperTriggerForPhase3("button " + key);
+        reason = wrote
+            ? "measured " + key + " surface button trigger sent for "
+              "page following; hardware verify pending, applied:false "
+              "until unit screen confirms"
+            : "page model updated; surface trigger write failed, "
+              "not applied to unit";
+        result = pageToJsonUnlocked();
+        result.set("surfaceTrigger", Json::makeString(key));
+        result.set("triggerSent", Json::makeBool(wrote));
+        modelUpdated = true;
+        hasResult = true;
+        return true;
+      }
     } else {
       ok = false;
       error = "origin must be companion or mpc";
@@ -786,7 +1082,9 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
   }
   if (name == "apply_selection_fades") {
     reason = kF04Reason;
-    if (!needConfirm()) return true;
+    const bool preview = cmd.getBool("preview", false) ||
+                         cmd.getBool("dryRun", false);
+    if (!preview && !needConfirm()) return true;
     int64_t fadeIn = selectionRange_.fadeInTicks;
     int64_t fadeOut = selectionRange_.fadeOutTicks;
     int64_t v = 0;
@@ -816,24 +1114,29 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
       start = selectionRange_.startTick;
       end = selectionRange_.endTick;
     }
-    selectionRange_.fadeInTicks = fadeIn;
-    selectionRange_.fadeOutTicks = fadeOut;
     int changed = 0;
     if (t) {
       for (NoteState& n : t->notes) {
         if (n.startTick >= start && n.startTick < end) {
-          n.fadeInTicks = fadeIn;
-          n.fadeOutTicks = fadeOut;
+          if (!preview) {
+            n.fadeInTicks = fadeIn;
+            n.fadeOutTicks = fadeOut;
+          }
           ++changed;
         }
       }
     }
-    modelUpdated = true;
+    if (!preview) {
+      selectionRange_.fadeInTicks = fadeIn;
+      selectionRange_.fadeOutTicks = fadeOut;
+      modelUpdated = true;
+    }
     result = Json::makeObject();
     result.set("track", Json::makeNumber(t ? t->id : 0));
     result.set("notesChanged", Json::makeNumber(changed));
     result.set("fadeInTicks", Json::makeNumber(static_cast<double>(fadeIn)));
     result.set("fadeOutTicks", Json::makeNumber(static_cast<double>(fadeOut)));
+    result.set("preview", Json::makeBool(preview));
     result.set("trackView", trackViewToJsonUnlocked());
     hasResult = true;
     return true;
@@ -922,7 +1225,9 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
   if (name == "quantize_notes" || name == "humanize_notes" ||
       name == "spread_notes") {
     reason = kF05Reason;
-    if (!needConfirm()) return true;
+    const bool preview = cmd.getBool("preview", false) ||
+                         cmd.getBool("dryRun", false);
+    if (!preview && !needConfirm()) return true;
     TrackState* t = nullptr;
     if (!trackArg(t)) {
       ok = false;
@@ -938,8 +1243,14 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
     double strength = quantize_.strength, swing = quantize_.swing;
     int64_t humanTicks = quantize_.humanizeTicks;
     int humanVel = quantize_.humanizeVelocity;
+    int64_t humanLen = quantize_.humanizeLengthTicks; int64_t v = 0;
+    std::string spreadMode = cmd.getString("spreadMode", "tick");
+    double spreadSemitones = 12;
+    if (cmd.has("humanizeLengthTicks") && (!intField(cmd,"humanizeLengthTicks",v) || v<0 || v>kTicksPerQuarter)) { ok=false; error="humanizeLengthTicks out of range"; return true; }
+    if (cmd.has("humanizeLengthTicks")) humanLen = v;
+    if (spreadMode != "tick" && spreadMode != "tune" && spreadMode != "slice") { ok=false; error="spreadMode must be tick, tune or slice"; return true; }
+    if (cmd.has("spreadSemitones") && (!finiteNumber(cmd,"spreadSemitones",spreadSemitones) || spreadSemitones < -24 || spreadSemitones > 24)) { ok=false; error="spreadSemitones must be -24..24"; return true; }
     uint64_t seed = quantize_.humanizeSeed;
-    int64_t v = 0;
     if (cmd.has("gridTicks")) {
       if (!intField(cmd, "gridTicks", v) || v < 1 ||
           v > kTicksPerQuarter * 4) {
@@ -1007,6 +1318,7 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
                 return a->startTick < b->startTick ||
                        (a->startTick == b->startTick && a->id < b->id);
               });
+    if (!preview) snapshotTrack(t, name);
     int changed = 0;
     Json moves = Json::makeArray();
     for (size_t i = 0; i < targets.size(); ++i) {
@@ -1018,16 +1330,51 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
         to = quantizeTick(from, grid, strength, swing);
       } else if (name == "humanize_notes") {
         to = from + humanizeTickOffset(seed, n.id, humanTicks);
-        n.velocity = std::max(
+        int64_t newLen = std::max<int64_t>(1, n.lengthTicks + humanizeLengthOffset(seed, n.id, humanLen));
+        if (!preview) n.lengthTicks = newLen;
+        int newVel = std::max(
             1, std::min(127, n.velocity +
                                  humanizeVelocityOffset(seed, n.id, humanVel)));
+        if (!preview) n.velocity = newVel;
+        else {
+          // Preview reports the would-be velocity without mutating.
+          Json move = Json::makeObject();
+          move.set("noteId", Json::makeNumber(n.id));
+          move.set("fromTick", Json::makeNumber(static_cast<double>(from)));
+          int64_t pto = std::max<int64_t>(0, std::min(to, totalTicks - n.lengthTicks));
+          move.set("toTick", Json::makeNumber(static_cast<double>(pto)));
+          move.set("velocity", Json::makeNumber(newVel));
+          moves.arr.push_back(move);
+          if (pto != from || newVel != velFrom) ++changed;
+          continue;
+        }
+      } else if (spreadMode == "tune") {
+        double frac = targets.size() <= 1 ? 0 : static_cast<double>(i) / static_cast<double>(targets.size() - 1);
+        double newTune = -spreadSemitones / 2 + frac * spreadSemitones;
+        if (!preview) n.tuneSemitones = newTune;
+        Json move = Json::makeObject();
+        move.set("noteId", Json::makeNumber(n.id));
+        move.set("fromTick", Json::makeNumber(static_cast<double>(from)));
+        move.set("toTick", Json::makeNumber(static_cast<double>(from)));
+        move.set("tuneSemitones", Json::makeNumber(newTune));
+        moves.arr.push_back(move); ++changed; continue;
+      } else if (spreadMode == "slice") {
+        if (!preview) n.sliceIndex = static_cast<int>(i);
+        Json move = Json::makeObject();
+        move.set("noteId", Json::makeNumber(n.id));
+        move.set("fromTick", Json::makeNumber(static_cast<double>(from)));
+        move.set("toTick", Json::makeNumber(static_cast<double>(from)));
+        move.set("sliceIndex", Json::makeNumber(static_cast<double>(i)));
+        moves.arr.push_back(move); ++changed; continue;
       } else {
         to = spreadTick(static_cast<int>(i),
                         static_cast<int>(targets.size()), start, end);
       }
       to = std::max<int64_t>(0, std::min(to, totalTicks - n.lengthTicks));
-      n.startTick = to;
-      n.step = static_cast<int>(to / kTicksPerStep);
+      if (!preview) {
+        n.startTick = to;
+        n.step = static_cast<int>(to / kTicksPerStep);
+      }
       if (to != from || n.velocity != velFrom) ++changed;
       Json move = Json::makeObject();
       move.set("noteId", Json::makeNumber(n.id));
@@ -1036,18 +1383,21 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
       move.set("velocity", Json::makeNumber(n.velocity));
       moves.arr.push_back(move);
     }
-    std::sort(t->notes.begin(), t->notes.end(),
-              [](const NoteState& a, const NoteState& b) {
-                return a.startTick < b.startTick ||
-                       (a.startTick == b.startTick && a.id < b.id);
-              });
-    modelUpdated = true;
+    if (!preview) {
+      std::sort(t->notes.begin(), t->notes.end(),
+                [](const NoteState& a, const NoteState& b) {
+                  return a.startTick < b.startTick ||
+                         (a.startTick == b.startTick && a.id < b.id);
+                });
+      modelUpdated = true;
+    }
     result = Json::makeObject();
     result.set("track", Json::makeNumber(t->id));
     result.set("notesConsidered",
                Json::makeNumber(static_cast<double>(targets.size())));
     result.set("notesChanged", Json::makeNumber(changed));
     result.set("seed", Json::makeNumber(static_cast<double>(seed)));
+    result.set("preview", Json::makeBool(preview));
     result.set("moves", moves);
     hasResult = true;
     return true;
@@ -1196,8 +1546,36 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
       playing_ = true;
       songPlaying_ = true;
       lastPlaybackTrigger_ = "song";
+      // 0.3.24 partial route: select first song sequence via stock
+      // MIDI Program Change, then Start + clock. Later chain steps
+      // are model-only until timed switching is hardware-proven.
+      {
+        int firstSeq = song_.front().sequence;
+        loadSequenceUnlocked(firstSeq);
+        std::string merr;
+        MidiEvent pc; pc.kind = MidiEvent::Kind::ProgramChange;
+        pc.channel = 0; pc.data1 = firstSeq - 1;
+        bool pcSent = sendMidiUnlocked(pc, merr);
+        MidiEvent start; start.kind = MidiEvent::Kind::Start;
+        bool startSent = pcSent && sendMidiUnlocked(start, merr);
+        if (startSent) {
+          applied = true;
+          startClockUnlocked();
+          reason = "song start applied via stock MIDI Program Change "
+                   "+ Start/clock for first sequence; later chain "
+                   "switching model-only, hardware verify pending";
+        } else {
+          reason = std::string(kF17Reason) + " (MIDI song start not sent: " +
+                   merr + ")";
+        }
+        result = Json::makeObject();
+        result.set("firstSequence", Json::makeNumber(firstSeq));
+        result.set("midiProgramChangeSent", Json::makeBool(pcSent));
+        result.set("midiStartSent", Json::makeBool(startSent));
+        result.set("chainSwitching", Json::makeString("model-only"));
+      }
       // F19: song playback triggers the global click schedule.
-      result = Json::makeObject();
+      if (!result.isObject()) result = Json::makeObject();
       result.set("song", songToJsonUnlocked());
       if (metronomeOn_ && metronomeGlobal_ && metronomeOnSong_) {
         int bars = 0;
@@ -1377,6 +1755,7 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
     for (const TrackState& t : tracks_)
       mutes.set(std::to_string(t.id), Json::makeBool(t.mute));
     result.set("sequence", Json::makeNumber(sequence_));
+    result.set("storedPerSequence", Json::makeBool(true));
     result.set("mutes", mutes);
     hasResult = true;
     return true;
@@ -1429,6 +1808,7 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
 
   // ---------------------------------------------------------- F23
   if (name == "get_automation" || name == "add_automation_point" ||
+      name == "preview_automation_erase" ||
       name == "erase_automation" || name == "clear_automation") {
     reason = kF23Reason;
     TrackState* t = nullptr;
@@ -1470,14 +1850,32 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
       result = Json::makeObject();
       result.set("automationId", Json::makeNumber(point.id));
       hasResult = true;
-    } else if (name == "erase_automation" || name == "clear_automation") {
-      if (!needConfirm()) return true;
+    } else if (name == "preview_automation_erase" ||
+               name == "erase_automation" || name == "clear_automation") {
+      const bool preview = name == "preview_automation_erase";
+      if (name == "erase_automation" && param.empty()) { ok=false; error="erase_automation requires param lane; refusing to guess lane"; return true; }
+      if (!preview && !needConfirm()) return true;
+      if (!preview) snapshotTrack(t, name);
       int64_t start = 0, end = totalTicks;
-      if (name == "erase_automation" && !rangeArg(start, end)) {
+      if (name != "clear_automation" && !rangeArg(start, end)) {
         ok = false;
         return true;
       }
       size_t before = t->automation.size();
+      if (preview) {
+        size_t would = 0;
+        for (const AutomationPoint& pt : t->automation)
+          if (pt.tick >= start && pt.tick < end &&
+              (param.empty() || pt.param == param)) ++would;
+        result = Json::makeObject();
+        result.set("track", Json::makeNumber(t->id));
+        result.set("param", Json::makeString(param));
+        result.set("preview", Json::makeBool(true));
+        result.set("pointsWouldErase", Json::makeNumber(static_cast<double>(would)));
+        result.set("pointsRemaining", Json::makeNumber(static_cast<double>(before)));
+        hasResult = true;
+        // fall through to points list below without mutating
+      } else {
       t->automation.erase(
           std::remove_if(t->automation.begin(), t->automation.end(),
                          [&](const AutomationPoint& p) {
@@ -1499,6 +1897,7 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
       result.set("pointsRemaining",
                  Json::makeNumber(static_cast<double>(t->automation.size())));
       hasResult = true;
+      }
     }
     if (!hasResult) {
       result = Json::makeObject();

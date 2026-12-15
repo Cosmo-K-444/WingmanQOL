@@ -65,11 +65,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <link.h>
+#include <sys/mman.h>
+#include <sys/uio.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
+#include <atomic>
 #include <mutex>
+#include <thread>
 #include <set>
 #include <string>
 #include <vector>
@@ -172,11 +177,14 @@ int64_t nowNs() {
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return static_cast<int64_t>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
 }
-// Trigger file state: last sequence consumed, so one companion
-// tap can never fire twice. Checked from poll/read hooks only.
+// Trigger queue state (0.3.25): append-only lines, consumed once
+// in order. Rapid confirmation markers can no longer overwrite
+// each other in a single-slot file before the helper polls.
 void plainLog(const std::string& msg, bool durable = false);
 void logPowerTag(const std::string& tag);
-std::string g_lastTriggerSeq;
+int64_t g_lastTriggerSeq = 0;
+off_t g_triggerOffset = 0;
+bool g_triggerOffsetKnown = false;
 void checkTrigger() {
   try {
     auto& h = helper();
@@ -188,71 +196,101 @@ void checkTrigger() {
     int fd = realOpen(path.c_str(), O_RDONLY);
     if (fd < 0) return;
     struct stat st;
-    bool fresh = false;
-    if (fstat(fd, &st) == 0) {
-      struct timespec now;
-      clock_gettime(CLOCK_REALTIME, &now);
-      int64_t ageMs = (now.tv_sec - st.st_mtime) * 1000;
-      fresh = ageMs >= -1000 && ageMs <= h.config().heartbeatTimeoutMs;
+    if (fstat(fd, &st) != 0) { realClose(fd); return; }
+    if (!g_triggerOffsetKnown || st.st_size < g_triggerOffset) {
+      // First sight or truncation/rotation: scan from start, but
+      // per-line sequence timestamps below reject stale replay.
+      g_triggerOffset = 0;
+      g_triggerOffsetKnown = true;
     }
-    char buf[256];
-    ssize_t n = realRead(fd, buf, sizeof(buf) - 1);
+    if (st.st_size == g_triggerOffset) { realClose(fd); return; }
+    if (lseek(fd, g_triggerOffset, SEEK_SET) < 0) { realClose(fd); return; }
+    std::string text;
+    char buf[4096];
+    ssize_t n;
+    while ((n = realRead(fd, buf, sizeof(buf))) > 0) {
+      text.append(buf, static_cast<size_t>(n));
+      if (text.size() > 65536) break;
+    }
     realClose(fd);
-    if (n <= 0) return;
-    std::string text(buf, static_cast<size_t>(n));
-    // Split into words. Legacy: "b2 <seq>". General:
-    // "surface <seq> button <key> [shift]" /
-    // "surface <seq> cc <key> <value>" /
-    // "surface <seq> encoder <steps>".
-    std::vector<std::string> words;
-    size_t pos = 0;
-    while (pos < text.size()) {
-      size_t sp = text.find_first_of(" \t\r\n", pos);
-      if (sp == std::string::npos) sp = text.size();
-      if (sp > pos) words.push_back(text.substr(pos, sp - pos));
-      pos = sp + 1;
+    size_t consumed = 0;
+    while (true) {
+      size_t nl = text.find('\n', consumed);
+      if (nl == std::string::npos) break;  // partial line: retry later
+      std::string line = text.substr(consumed, nl - consumed);
+      consumed = nl + 1;
+      std::vector<std::string> words;
+      size_t pos = 0;
+      while (pos < line.size()) {
+        size_t sp = line.find_first_of(" \t\r", pos);
+        if (sp == std::string::npos) sp = line.size();
+        if (sp > pos) words.push_back(line.substr(pos, sp - pos));
+        pos = sp + 1;
+      }
+      if (words.size() < 2) continue;
+      int64_t seq = atoll(words[1].c_str());
+      if (seq <= 0 || seq <= g_lastTriggerSeq) continue;
+      g_lastTriggerSeq = seq;  // consume even when stale/refused
+      struct timespec wall;
+      clock_gettime(CLOCK_REALTIME, &wall);
+      int64_t wallMs = wall.tv_sec * 1000 + wall.tv_nsec / 1000000;
+      // Service queue seq is epoch-ms*1000+counter. Legacy/test
+      // small seq values use file mtime freshness instead.
+      int64_t ageMs = seq >= 1000000000000LL
+          ? wallMs - seq / 1000
+          : wallMs - (static_cast<int64_t>(st.st_mtime) * 1000);
+      if (ageMs < -1000 || ageMs > h.config().heartbeatTimeoutMs) continue;
+      int64_t now = nowMs();
+      h.heartbeat(now);  // fresh trigger = companion heartbeat
+      if (words[0] == "b2") {
+        h.queueSyntheticB2(now, nowNs());
+      } else if (words[0] == "surface" && words.size() >= 4 &&
+                 words[2] == "button") {
+        bool shift = words.size() >= 5 && words[4] == "shift";
+        h.queueButton(words[3], shift, now, nowNs());
+      } else if (words[0] == "surface" && words.size() >= 5 &&
+                 words[2] == "cc") {
+        h.queueControl(words[3], atoi(words[4].c_str()), now, nowNs());
+      } else if (words[0] == "surface" && words.size() >= 3 &&
+                 words[2] == "double_stop") {
+        h.queueDoubleStop(now, nowNs());
+      } else if (words[0] == "surface" && words.size() >= 4 &&
+                 words[2] == "encoder") {
+        h.queueEncoder(atoi(words[3].c_str()), now, nowNs());
+      } else if (words[0] == "surface" && words.size() >= 3 &&
+                 words[2] == "shift_down") {
+        auto r = h.queueShiftDown(now, nowNs());
+        plainLog(std::string("shift-down ") +
+                 (r.applied ? "queued" : "refused: " + r.reason));
+      } else if (words[0] == "surface" && words.size() >= 3 &&
+                 words[2] == "shift_up") {
+        auto r = h.queueShiftUp(now, nowNs());
+        plainLog("shift-up " + r.reason);
+      } else if (words[0] == "surface" && words.size() >= 3 &&
+                 words[2] == "shift_heartbeat") {
+        h.queueShiftHeartbeat(now);  // lease renew, no log spam
+      } else if (words[0]=="surface" && words.size()>=3 && words[2]=="pad_bank_down") {
+        auto r=h.queuePadBankDown(now,nowNs()); plainLog(std::string("pad-bank-down ")+(r.applied?"queued":"refused: "+r.reason));
+      } else if (words[0]=="surface" && words.size()>=3 && words[2]=="pad_bank_up") {
+        auto r=h.queuePadBankUp(now,nowNs()); plainLog("pad-bank-up "+r.reason);
+      } else if (words[0]=="surface" && words.size()>=3 && words[2]=="pad_bank_heartbeat") {
+        h.queuePadBankHeartbeat(now);
+      } else if (words[0] == "surface" && words.size() >= 4 &&
+                 words[2] == "capture_marker") {
+        // 0.3.24 PAD BANK measurement: marker only, no injection.
+        // Label is service-fixed (pad_bank); log it so the physical
+        // press that follows is identifiable in the capture log.
+        plainLog("capture-marker " + words[3] +
+                 " (press/release the physical control once now)");
+      } else if (words[0] == "surface" && words.size() >= 5 &&
+                 words[2] == "pad") {
+        auto r = h.queuePad(atoi(words[3].c_str()),
+                            atoi(words[4].c_str()), now, nowNs());
+        plainLog(std::string("pad ") + words[3] + " " +
+                 (r.applied ? "queued" : "refused: " + r.reason));
+      }
     }
-    if (words.size() < 2) return;
-    std::string seq = words[1];
-    if (seq.empty() || seq == g_lastTriggerSeq) return;
-    g_lastTriggerSeq = seq;  // consume even when stale/refused
-    if (!fresh) return;
-    int64_t now = nowMs();
-    h.heartbeat(now);  // fresh trigger = companion heartbeat
-    if (words[0] == "b2") {
-      h.queueSyntheticB2(now, nowNs());
-    } else if (words[0] == "surface" && words.size() >= 4 &&
-               words[2] == "button") {
-      bool shift = words.size() >= 5 && words[4] == "shift";
-      h.queueButton(words[3], shift, now, nowNs());
-    } else if (words[0] == "surface" && words.size() >= 5 &&
-               words[2] == "cc") {
-      h.queueControl(words[3], atoi(words[4].c_str()), now, nowNs());
-    } else if (words[0] == "surface" && words.size() >= 3 &&
-               words[2] == "double_stop") {
-      h.queueDoubleStop(now, nowNs());
-    } else if (words[0] == "surface" && words.size() >= 4 &&
-               words[2] == "encoder") {
-      h.queueEncoder(atoi(words[3].c_str()), now, nowNs());
-    } else if (words[0] == "surface" && words.size() >= 3 &&
-               words[2] == "shift_down") {
-      auto r = h.queueShiftDown(now, nowNs());
-      plainLog(std::string("shift-down ") +
-               (r.applied ? "queued" : "refused: " + r.reason));
-    } else if (words[0] == "surface" && words.size() >= 3 &&
-               words[2] == "shift_up") {
-      auto r = h.queueShiftUp(now, nowNs());
-      plainLog("shift-up " + r.reason);
-    } else if (words[0] == "surface" && words.size() >= 3 &&
-               words[2] == "shift_heartbeat") {
-      h.queueShiftHeartbeat(now);  // lease renew, no log spam
-    } else if (words[0] == "surface" && words.size() >= 5 &&
-               words[2] == "pad") {
-      auto r = h.queuePad(atoi(words[3].c_str()),
-                          atoi(words[4].c_str()), now, nowNs());
-      plainLog(std::string("pad ") + words[3] + " " +
-               (r.applied ? "queued" : "refused: " + r.reason));
-    }
+    g_triggerOffset += static_cast<off_t>(consumed);
   } catch (...) {}
 }
 // Advance helper time and look for a trigger. Returns true when
@@ -270,8 +308,9 @@ bool syntheticReady() {
   try {
     checkTrigger();
     auto& h = helper();
-    bool shiftWas = h.shiftHeld();
+    bool shiftWas = h.shiftHeld(); bool bankWas=h.padBankHeld();
     h.tick(nowMs(), nowNs());
+    if(bankWas && !h.padBankHeld() && h.padBankWatchdogReleased()) plainLog("pad-bank watchdog released PAD BANK (lease/heartbeat expiry; disconnect safety)");
     logPowerTag(h.powerTick(nowMs()));
     if (shiftWas && !h.shiftHeld() && h.shiftWatchdogReleased())
       plainLog("shift watchdog released SHIFT (lease/heartbeat "
@@ -453,11 +492,418 @@ bool askOnceHide(const char* path, int dirfd) {
   }
 }
 
+// ---- Helper popup-read opt-in route (0.3.30) ----
+// Read-only committed-popup following, claimed popups only.
+// DEFAULT OFF in the supervisor until hardware proof passes:
+// the 0.3.28 armed route crashed stock at startup twice
+// (plain-stock fallback, double prompt) and the
+// popup_read=false isolation boot was clean, isolating this
+// patch/capture route as the cause; the exact faulting
+// instruction is unknown. One call-site redirect at a
+// start-up call captures the stock screen-state object
+// pointer; the trampoline restores every argument register
+// and calls the original target with unchanged arguments,
+// so stock behaviour is identical. A helper thread then
+// polls the committed popup identity read-only and
+// publishes claimed names (or unknown) to the state file
+// the service already reads. Every gate fails closed:
+// fingerprint, expected instruction word, pointer and field
+// sanity. 0.3.29 hardening (safe reads, executable patch
+// window, bti c pads) did not fix the crash: the proof
+// boot still faulted twice (rc=135 vs 0.3.28 rc=139).
+// 0.3.30 removes the two trampoline hazards left: (1) no
+// indirect branch into stock -- exit is through a veneer
+// that direct-branches to the original target, so a
+// BTI-enforced stock entry is never an indirect target;
+// (2) no stack shift -- SP and x30 are restored exactly
+// and the trampoline tail-exits, preserving any stack-
+// passed argument offsets. Safe reads and the executable
+// patch window from 0.3.29 are kept.
+// Any failure leaves stock untouched (or the original word
+// restored) and popup state unknown. No stock function is
+// called by the poll thread; nothing is written to stock
+// memory after the one redirect word.
+std::atomic<uintptr_t> g_popupObject{0};
+std::atomic<bool> g_popupRouteLive{false};
+
+void publishPopupState(const char* name) {
+  try {
+    const char* env = getenv("WINGMAN_POPUP_STATE_PATH");
+    std::string path =
+        (env && *env) ? env : "/tmp/wingman-committed-popup";
+    std::string tmp = path + ".tmp";
+    struct timespec wall;
+    clock_gettime(CLOCK_REALTIME, &wall);
+    int64_t epochMs =
+        wall.tv_sec * 1000 + wall.tv_nsec / 1000000;
+    char line[128];
+    int len = std::snprintf(line, sizeof(line),
+                            "%lld %s helper-committed-popup\n",
+                            static_cast<long long>(epochMs), name);
+    auto realOpen = realFn<OpenFn>("open");
+    auto realWrite = realFn<WriteFn>("write");
+    auto realClose = realFn<CloseFn>("close");
+    int fd = realOpen(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return;
+    size_t off = 0;
+    while (off < static_cast<size_t>(len)) {
+      ssize_t n = realWrite(fd, line + off, len - off);
+      if (n <= 0) break;
+      off += static_cast<size_t>(n);
+    }
+    realClose(fd);
+    if (off == static_cast<size_t>(len))
+      rename(tmp.c_str(), path.c_str());
+  } catch (...) {}
+}
+
+// Safe read of this process's own memory (0.3.29):
+// process_vm_readv reports an error for unmapped or
+// unreadable ranges instead of raising SIGSEGV, so a stale
+// captured pointer or a wrong load base degrades to
+// fail-closed unknown, never a stock crash. Returns false
+// on any short or failed read; callers must not fall back
+// to a direct dereference.
+bool popupSafeRead(uintptr_t addr, void* out, size_t len) {
+  if (addr == 0 || !out || len == 0) return false;
+  struct iovec local {out, len};
+  struct iovec remote {reinterpret_cast<void*>(addr), len};
+  ssize_t n = process_vm_readv(getpid(), &local, 1, &remote, 1, 0);
+  return n == static_cast<ssize_t>(len);
+}
+template <typename T>
+bool popupSafeReadValue(uintptr_t addr, T& out) {
+  return popupSafeRead(addr, &out, sizeof(T));
+}
+
+#if defined(__aarch64__)
+// Exit veneer address storage, set before the redirect word
+// is written. The trampoline tail-exits through this pointer
+// to the exit veneer, which direct-branches to stock.
+extern "C" void* wingman_popup_exit_ptr = nullptr;
+extern "C" void wingman_popup_record(void* object) {
+  // Hook path: pointer store only. No allocation, no I/O, no
+  // logging here; the poll thread validates and publishes.
+  uintptr_t p = reinterpret_cast<uintptr_t>(object);
+  if (p != 0 && (p & 0xf) == 0)
+    g_popupObject.store(p, std::memory_order_release);
+}
+extern "C" void wingman_popup_trampoline();
+// 0.3.30: bti c landing pad first (valid indirect-branch
+// target; nop when BTI is not enforced). Record, restore
+// every argument register, restore the frame so SP and x30
+// are exactly as the caller left them, then tail-exit via
+// the exit veneer. No indirect branch into stock and no
+// stack shift at the moment stock resumes.
+__asm__(
+    ".text\n"
+    ".globl wingman_popup_trampoline\n"
+    ".type wingman_popup_trampoline, %function\n"
+    "wingman_popup_trampoline:\n"
+    "  bti c\n"
+    "  stp x29, x30, [sp, #-96]!\n"
+    "  stp x0, x1, [sp, #16]\n"
+    "  stp x2, x3, [sp, #32]\n"
+    "  stp x4, x5, [sp, #48]\n"
+    "  stp x6, x7, [sp, #64]\n"
+    "  str x8, [sp, #80]\n"
+    "  bl wingman_popup_record\n"
+    "  ldr x8, [sp, #80]\n"
+    "  ldp x6, x7, [sp, #64]\n"
+    "  ldp x4, x5, [sp, #48]\n"
+    "  ldp x2, x3, [sp, #32]\n"
+    "  ldp x0, x1, [sp, #16]\n"
+    "  ldp x29, x30, [sp], #96\n"
+    "  adrp x16, :got:wingman_popup_exit_ptr\n"
+    "  ldr x16, [x16, #:got_lo12:wingman_popup_exit_ptr]\n"
+    "  ldr x16, [x16]\n"
+    "  br x16\n"
+    ".size wingman_popup_trampoline, .-wingman_popup_trampoline\n");
+
+uintptr_t mainExecutableBase() {
+  struct Ctx { uintptr_t base; };
+  Ctx ctx{0};
+  dl_iterate_phdr(
+      [](struct dl_phdr_info* info, size_t, void* data) {
+        auto* c = static_cast<Ctx*>(data);
+        // Main executable: empty name (or its path, never a
+        // .so). First such entry is the stock binary.
+        if (!info->dlpi_name || info->dlpi_name[0] == '\0') {
+          c->base = static_cast<uintptr_t>(info->dlpi_addr);
+          return 1;
+        }
+        return 0;
+      },
+      &ctx);
+  return ctx.base;
+}
+
+// Veneer near the site when the trampoline itself is out of
+// BL range: bti c; ldr x16, literal; br x16; nop;
+// .quad trampoline at +16 (helper.hpp kPopupVeneerWords).
+// Returns 0 on any failure (feature disarms, stock untouched).
+uintptr_t makePopupVeneer(uintptr_t site, uintptr_t target) {
+  const long page = sysconf(_SC_PAGESIZE);
+  if (page <= 0) return 0;
+  for (int step = 0; step <= 7; ++step) {
+    for (int sign = 0; sign < 2; ++sign) {
+      if (step == 0 && sign == 1) continue;
+      int64_t hint = static_cast<int64_t>(site) +
+                     (sign ? -1 : 1) * step * (16LL << 20);
+      if (hint < 0) continue;
+      void* mem = mmap(reinterpret_cast<void*>(
+                           static_cast<uintptr_t>(hint) &
+                           ~static_cast<uintptr_t>(page - 1)),
+                       static_cast<size_t>(page),
+                       PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      if (mem == MAP_FAILED) continue;
+      uintptr_t veneer = reinterpret_cast<uintptr_t>(mem);
+      if (wingman::helper::blInstructionWord(site, veneer) == 0) {
+        munmap(mem, static_cast<size_t>(page));
+        continue;
+      }
+      auto* words = reinterpret_cast<uint32_t*>(mem);
+      for (int i = 0; i < 4; ++i)
+        words[i] = wingman::helper::kPopupVeneerWords[i];
+      *reinterpret_cast<uint64_t*>(
+          reinterpret_cast<char*>(mem) +
+          wingman::helper::kPopupVeneerLiteralOffset) = target;
+      __builtin___clear_cache(static_cast<char*>(mem),
+                              static_cast<char*>(mem) + 24);
+      if (mprotect(mem, static_cast<size_t>(page),
+                   PROT_READ | PROT_EXEC) != 0) {
+        munmap(mem, static_cast<size_t>(page));
+        continue;
+      }
+      return veneer;
+    }
+  }
+  return 0;
+}
+
+// Exit veneer near the original target (0.3.30): bti c;
+// b <target>. Allocated within direct-branch range of the
+// target; the branch word is encoded from runtime addresses
+// and verified before the page goes RX. Returns 0 on any
+// failure (feature disarms, stock untouched).
+uintptr_t makePopupExitVeneer(uintptr_t target) {
+  const long page = sysconf(_SC_PAGESIZE);
+  if (page <= 0) return 0;
+  for (int step = 0; step <= 7; ++step) {
+    for (int sign = 0; sign < 2; ++sign) {
+      if (step == 0 && sign == 1) continue;
+      int64_t hint = static_cast<int64_t>(target) +
+                     (sign ? -1 : 1) * step * (16LL << 20);
+      if (hint < 0) continue;
+      void* mem = mmap(reinterpret_cast<void*>(
+                           static_cast<uintptr_t>(hint) &
+                           ~static_cast<uintptr_t>(page - 1)),
+                       static_cast<size_t>(page),
+                       PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      if (mem == MAP_FAILED) continue;
+      uintptr_t veneer = reinterpret_cast<uintptr_t>(mem);
+      uint32_t branch = wingman::helper::bInstructionWord(
+          veneer + 4, target);
+      if (branch == 0) {
+        munmap(mem, static_cast<size_t>(page));
+        continue;
+      }
+      auto* words = reinterpret_cast<uint32_t*>(mem);
+      words[0] = wingman::helper::kPopupExitVeneerBtiWord;
+      words[1] = branch;
+      __builtin___clear_cache(static_cast<char*>(mem),
+                              static_cast<char*>(mem) + 8);
+      if (mprotect(mem, static_cast<size_t>(page),
+                   PROT_READ | PROT_EXEC) != 0) {
+        munmap(mem, static_cast<size_t>(page));
+        continue;
+      }
+      return veneer;
+    }
+  }
+  return 0;
+}
+
+bool installPopupRedirect(uintptr_t base) {
+  using namespace wingman::helper;
+  uintptr_t site = base + kPopupCaptureSiteOffset;
+  uintptr_t wrapper = base + kPopupWrapperOffset;
+  auto* siteWord = reinterpret_cast<uint32_t*>(site);
+  uint32_t seenWord = 0;
+  if (!popupSafeReadValue(site, seenWord) ||
+      seenWord != kPopupCaptureSiteWord) {
+    plainLog("popup-read disarmed: capture site word mismatch "
+             "(stock untouched, state unknown)");
+    return false;
+  }
+  uintptr_t trampoline =
+      reinterpret_cast<uintptr_t>(&wingman_popup_trampoline);
+  uintptr_t dest = trampoline;
+  uint32_t redirect = blInstructionWord(site, dest);
+  if (redirect == 0) {
+    dest = makePopupVeneer(site, trampoline);
+    if (dest == 0) {
+      plainLog("popup-read disarmed: veneer allocation failed "
+               "(stock untouched, state unknown)");
+      return false;
+    }
+    redirect = blInstructionWord(site, dest);
+    if (redirect == 0) return false;
+  }
+  uintptr_t exitVeneer = makePopupExitVeneer(wrapper);
+  if (exitVeneer == 0) {
+    plainLog("popup-read disarmed: exit veneer allocation "
+             "failed (stock untouched, state unknown)");
+    return false;
+  }
+  wingman_popup_exit_ptr = reinterpret_cast<void*>(exitVeneer);
+  const long page = sysconf(_SC_PAGESIZE);
+  if (page <= 0) return false;
+  uintptr_t pageBase = site & ~static_cast<uintptr_t>(page - 1);
+  // 0.3.29: keep the page executable during the patch
+  // window (RWX first, RW fallback) so a concurrent thread
+  // executing this text page cannot fault on a non-exec
+  // window; restore RX immediately after the one-word write.
+  if (mprotect(reinterpret_cast<void*>(pageBase),
+               static_cast<size_t>(page),
+               PROT_READ | PROT_WRITE | PROT_EXEC) != 0 &&
+      mprotect(reinterpret_cast<void*>(pageBase),
+               static_cast<size_t>(page),
+               PROT_READ | PROT_WRITE) != 0) {
+    plainLog("popup-read disarmed: text page not writable "
+             "(stock untouched, state unknown)");
+    return false;
+  }
+  uint32_t original = seenWord;
+  *siteWord = redirect;
+  __builtin___clear_cache(reinterpret_cast<char*>(site),
+                          reinterpret_cast<char*>(site) + 4);
+  uint32_t verifyWord = 0;
+  bool verified = popupSafeReadValue(site, verifyWord) &&
+                  verifyWord == redirect;
+  if (!verified ||
+      mprotect(reinterpret_cast<void*>(pageBase),
+               static_cast<size_t>(page),
+               PROT_READ | PROT_EXEC) != 0) {
+    // Restore the original word before giving up, best effort
+    // while the page is still writable.
+    *siteWord = original;
+    __builtin___clear_cache(reinterpret_cast<char*>(site),
+                            reinterpret_cast<char*>(site) + 4);
+    mprotect(reinterpret_cast<void*>(pageBase),
+             static_cast<size_t>(page), PROT_READ | PROT_EXEC);
+    plainLog("popup-read disarmed: redirect verify or text "
+             "page restore failed, original word restored "
+             "(state unknown)");
+    return false;
+  }
+  return true;
+}
+#endif  // __aarch64__
+
+void popupPollThread() {
+  using namespace wingman::helper;
+  std::string lastPublished;
+  int64_t lastPublishMs = 0;
+  int invalidStreak = 0;
+  bool captureValidated = false;
+  for (;;) {
+    struct timespec pause {0, 150 * 1000 * 1000};
+    nanosleep(&pause, nullptr);
+    uintptr_t object = g_popupObject.load(std::memory_order_acquire);
+    if (object == 0) continue;
+    const char* name = "unknown";
+    bool sane = false;
+    uint32_t popupId = 0;
+    // 0.3.29: safe reads only. A stale, freed, or unmapped
+    // captured pointer fails these reads cleanly and the
+    // capture is rejected below; it can never segfault
+    // stock the way a direct dereference could.
+    uint32_t modeId = 0;
+    uintptr_t regBegin = 0, regEnd = 0;
+    sane = popupSafeReadValue(object + kPopupCommittedOffset,
+                              popupId) &&
+           popupSafeReadValue(object + kModeCommittedOffset,
+                              modeId) &&
+           popupSafeReadValue(object + kPopupRegistryOffset,
+                              regBegin) &&
+           popupSafeReadValue(
+               object + kPopupRegistryOffset + sizeof(uintptr_t),
+               regEnd) &&
+           popupCaptureSane(object, popupId, modeId, regBegin,
+                            regEnd);
+    if (sane) {
+      invalidStreak = 0;
+      if (!captureValidated) {
+        captureValidated = true;
+        plainLog("popup-read capture validated (read-only poll "
+                 "live, claimed popups only)");
+      }
+      name = mapPopupIdentity(popupId);
+    } else {
+      // Out-of-range or inconsistent read: publish unknown,
+      // and stop trusting the pointer after a short streak
+      // (torn read tolerance) until a fresh capture.
+      if (++invalidStreak >= 3) {
+        g_popupObject.store(0, std::memory_order_release);
+        captureValidated = false;
+        invalidStreak = 0;
+        plainLog("popup-read capture rejected: field sanity "
+                 "failed (state unknown, fail-closed)");
+      }
+    }
+    int64_t now = nowMs();
+    if (name != lastPublished || now - lastPublishMs >= 1000) {
+      publishPopupState(name);
+      lastPublished = name;
+      lastPublishMs = now;
+    }
+  }
+}
+
+__attribute__((constructor)) void popupReadInit() {
+  try {
+    static const wingman::helper::Config cfg =
+        wingman::helper::configFromEnv();
+    if (!wingman::helper::popupReadArmed(cfg)) return;
+#if defined(__aarch64__)
+    uintptr_t base = mainExecutableBase();
+    if (base == 0) {
+      plainLog("popup-read disarmed: stock load base not found "
+               "(stock untouched, state unknown)");
+      return;
+    }
+    if (!installPopupRedirect(base)) return;
+    g_popupRouteLive.store(true);
+    try {
+      std::thread(popupPollThread).detach();
+    } catch (...) {
+      plainLog("popup-read disarmed: poll thread failed to "
+               "start (capture inert, state unknown)");
+      return;
+    }
+    plainLog("popup-read opt-in armed: capture redirect "
+             "installed, safe-read poll starting (claimed "
+             "popups only, fail-closed unknown)");
+#else
+    plainLog("popup-read disarmed: non-ARM64 build (state unknown)");
+#endif
+  } catch (...) {}
+}
+
 // ---- Reboot B2 observation (0.3.18) ----
 // Serialises power state machine access (read/write threads).
 std::mutex g_powerMu;
+void writeBankState(char letter){
+  try{auto realOpen=realFn<OpenFn>("open");auto realWrite=realFn<WriteFn>("write");auto realClose=realFn<CloseFn>("close");
+  const char* env=getenv("WINGMAN_PAD_BANK_STATE_PATH"); std::string path=(env&&*env)?env:"/tmp/wingman-pad-bank"; std::string tmp=path+".tmp";
+  int fd=realOpen(tmp.c_str(),O_WRONLY|O_CREAT|O_TRUNC,0644); if(fd<0)return; char buf[2]={letter,'\n'}; realWrite(fd,buf,2); realClose(fd); rename(tmp.c_str(),path.c_str());}catch(...){}
+}
 void logPowerTag(const std::string& tag) {
   if (tag.empty()) return;
+  if(tag.rfind("bank=",0)==0 && tag.size()>=6){writeBankState(tag[5]);plainLog("pad-bank "+tag+" (stock bank-letter LED truth)");return;}
   // Every B2/B3 press is evidence, including normal Tune and
   // plain shutdown presses, so press tags are never capped.
   // Durable: fsync before returning, so the line survives the

@@ -6,3 +6,5 @@ companion/dist/
 settings.conf
 
 companion/dist-mockup/
+__pycache__/
+*.pyc

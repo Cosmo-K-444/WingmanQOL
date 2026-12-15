@@ -80,5 +80,6 @@ PYEOF
     splash-frames/frame-*.png > mod-pins.conf )
 
 if [ -f "$OUT/WingmanQOL/wingman-decoy.xpj" ]; then ( cd "$OUT/WingmanQOL" && sha256sum wingman-decoy.xpj >> mod-pins.conf ); fi
+sh "$ROOT/tools/check-version-labels.sh" "$OUT"
 echo "card layout written to $OUT"
 echo "next: copy to card, Yes boot: supervisor /run, direct stock launch with helper (docs/INSTALL.md)."

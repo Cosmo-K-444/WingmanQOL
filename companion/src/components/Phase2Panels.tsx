@@ -220,8 +220,8 @@ export function TrackViewPanel() {
         </div>
       </div>
       {track.notes.length === 0 && (
-        <p className="muted">No notes on this track yet — add some in Step Edit below.
-          <button type="button" className="linkish" onClick={() => note('Use the Step Edit pencil to add notes.')}>How?</button>
+        <p className="muted">No notes on this track yet — add some in Sequence below.
+          <button type="button" className="linkish" onClick={() => note('Use the Sequence pencil to add notes.')}>How?</button>
         </p>
       )}
     </section>
@@ -229,7 +229,7 @@ export function TrackViewPanel() {
 }
 
 /* ------------------------------------------------------------------ */
-/* F03 Step Edit pad view: pads × steps, folding, pencil, zoom         */
+/* F03 Sequence pad view: pads × steps, folding, pencil, zoom         */
 /* ------------------------------------------------------------------ */
 
 export function StepEditPanel() {
@@ -265,9 +265,9 @@ export function StepEditPanel() {
   const noteAt = new Map(track.notes.map((n) => [`${n.pad}:${n.step}`, n]));
 
   return (
-    <section className="panel" aria-label="Step Edit">
+    <section className="panel" aria-label="Sequence">
       <div className="panel-head">
-        <h2>Step Edit</h2>
+        <h2>Sequence</h2>
         <span className="muted">F03 · 16 pads × steps · track {track.id} {track.name}</span>
       </div>
 
