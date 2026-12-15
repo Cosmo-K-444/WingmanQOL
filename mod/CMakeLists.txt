@@ -22,6 +22,7 @@ add_library(wingman_core STATIC
   src/dsp.cpp
   src/server.cpp
   src/midi.cpp
+  src/remote_screen.cpp
   src/helper.cpp)
 set_target_properties(wingman_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(wingman_core PUBLIC include)
@@ -30,6 +31,11 @@ target_compile_definitions(wingman_core PUBLIC
   WINGMAN_EXPECTED_STOCK_BUILD_ID="${WINGMAN_EXPECTED_STOCK_BUILD_ID}"
   WINGMAN_EXPECTED_STOCK_BINARY_HASH="${WINGMAN_EXPECTED_STOCK_BINARY_HASH}")
 find_package(Threads REQUIRED)
+# dlopen'd at runtime, never linked: libasound (MIDI), libzstd
+# (mirror tiles), libssl/libcrypto (HTTPS companion, 0.3.14). The
+# aarch64 cross toolchain has no sysroot copies of these, and the
+# unit's versions are only known on hardware; each user fails
+# closed with an honest status when its library is absent.
 target_link_libraries(wingman_core PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
 
 # Mod library loaded into the stock app by the supervisor.

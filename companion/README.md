@@ -90,8 +90,22 @@ npm run preview   # usually http://localhost:4173/
   - **Routing** — routing control panel; engine stays in a
     native helper on the computer, guided install + pairing,
     both-ways routing refused (feedback).
-  - **Mirror** — screenshot frame (placeholder until pinned)
-    plus remote tap buttons.
+  - **Mirror** — live screen mirror with automatic login: the
+    unit service reads the Remote Screen credential from the
+    stock settings file in memory only (never stored, logged, or
+    sent to the browser), logs in to Akai Remote Screen on the
+    unit itself, and relays compact binary tile updates to the
+    canvas. No password is typed. View-only; the upstream
+    connection opens only while a mirror page is polling and
+    closes when polling stops. Labelled placeholder until the
+    first real frame; live pixels hardware verify pending.
+    Protocol facts follow the MIT-licensed SampleScope protocol
+    documentation (bmarcinb/SampleScope); independent
+    implementation. Deviation from the Reference-mod method: Reference-mod
+    captures the framebuffer and needs no Akai password, while
+    this route depends on Akai Dev Enhancements, Remote Screen
+    being on, firmware 1.4.0.8, and the stock settings key.
+    Plus remote tap buttons.
   - **Settings** — unit connection, page-sync status, and MCP:
     explanation, live connection-status check (local MCP HTTP
     probe + unit `/api/mcp/status`; stdio clients are honestly
@@ -129,7 +143,13 @@ the transport bar can be changed for other setups.) The app then:
   sample cannot be fetched or decoded, it still sends the command
   and shows clearly-labelled model slices.
 - `GET /api/files?path=`, `POST /api/upload?path=` — file transfer.
-- `GET /api/screenshot` — screen mirror frame.
+- `GET /api/mirror/status` — auto-login mirror status (never
+  opens the upstream connection by itself).
+- `GET /api/mirror/frame?viewer=<id>&since=<generation>` —
+  compact binary relay batch (full frame or changed tiles,
+  BGRA); polling is the viewer lease.
+- `GET /api/screenshot` — labelled placeholder SVG only; the
+  live mirror is the binary tile relay above.
 
 If the connection fails, the app stays in mock mode and says why.
 Mock data is never presented as unit state: on first connect the
@@ -158,8 +178,9 @@ npm run test:mcp
   tuner/key readings are companion-side; unassigning a slice and
   nudging an unassigned slice are local-model only and the banner
   says so.
-- Screen mirror is a refreshable frame, not a video stream, until the
-  unit-side frame rate is proven on hardware.
+- Screen mirror relays changed tiles as compact binary batches
+  (no per-frame PNG re-encode); picture rate, unit CPU, viewer
+  coexistence, and audio stability still need hardware proof.
 - The Audinaut helper installer link is a placeholder until the first
   signed helper build; the helper health endpoint and pairing flow are
   UI-side contracts for that build.

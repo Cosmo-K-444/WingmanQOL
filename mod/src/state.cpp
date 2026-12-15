@@ -12,11 +12,19 @@
 // precise per-feature unpinned reason. No stock addresses anywhere.
 #include "wingman/wingman.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <chrono>
 #include <thread>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <poll.h>
 
 namespace wingman {
 namespace {
@@ -55,6 +63,20 @@ const char* kPalette[16] = {"#e74c3c", "#e67e22", "#f1c40f", "#2ecc71",
                             "#fd79a8", "#fdcb6e", "#00b894", "#00cec9",
                             "#0984e3", "#6c5ce7", "#d63031", "#636e72"};
 
+bool writeHelperTrigger(const std::string& trigger) {
+  const char* env = std::getenv("WINGMAN_HELPER_TRIGGER_PATH");
+  std::string path = (env && *env) ? env : "/tmp/wingman-helper-trigger";
+  static std::atomic<int64_t> counter{0};
+  int64_t seq = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count() * 1000 +
+      (counter.fetch_add(1) % 1000);
+  std::string tmp = path + ".tmp";
+  FILE* f = std::fopen(tmp.c_str(), "w");
+  if (!f) return false;
+  std::fprintf(f, "surface %lld %s\n", static_cast<long long>(seq),
+               trigger.c_str());
+  return std::fclose(f) == 0 && std::rename(tmp.c_str(), path.c_str()) == 0;
+}
 double clamp01(double v) { return std::max(0.0, std::min(1.0, v)); }
 bool finiteNumber(const Json& cmd, const char* key, double& out) {
   const Json* v = cmd.find(key);
@@ -858,56 +880,149 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
         // True double-press Stop needs helper surface injection,
         // pending STOP ID + timing measurement.
         applied = false;
-        reason = "MIDI Stop sent; long-sample silence not pinned "
-                 "(stock ignores MIDI all-notes-off; helper "
-                 "double-stop pending measurement)";
+        bool trig = writeHelperTrigger("double_stop");
+        reason = std::string("MIDI Stop sent; synthetic double STOP ") +
+                 (trig ? "trigger sent to helper (230 ms measured "
+                         "interval; long-sample silence hardware "
+                         "verify pending)"
+                       : "trigger file could not be written");
       } else {
         reason = std::string(kTransportReason) + " (" + merr + ")";
       }
     }
-    else if (name == "remote_tap") {
-      // B2 measured 13 Dec 2026 (channel 1 note 13, 32-byte
-      // record): write the single-press trigger file the helper
-      // inside stock watches. The helper itself enforces every
-      // gate (settings armed, fingerprint, fresh trigger as
-      // heartbeat, watchdog release), so writing the trigger
-      // here can never press anything on its own. Honestly
-      // applied:false until Kramer confirms Tune on hardware.
-      // Every other key stays unpinned, IDs unmeasured.
+    else if (name == "remote_tap" || name == "remote_control") {
+      // General surface pretend control (0.10.0). Every identity
+      // was measured 13 Dec 2026, one cued physical movement at a
+      // time: buttons B1 12, B2 13, B3 14, SHIFT 49, PAD FX 1,
+      // KNOB FX 0, SAMPLE 6, SEQ 7, MUTE 43, STOP 81, PLAY 82,
+      // encoder push 111; absolute K1/K2/K3/fader controllers
+      // 16/17/18/20; relative encoder controller 100. Only the
+      // B2 pretend press is hardware-proven (Tune page), so every
+      // command here honestly reports applied:false with verify
+      // pending until Kramer confirms each control on hardware.
+      // The helper enforces every gate, so writing the trigger
+      // here can never press anything on its own.
       std::string key = cmd.getString("key");
+      bool shift = cmd.getBool("shift", false);
+      if (key.rfind("shift+", 0) == 0) { shift = true; key = key.substr(6); }
+      // Aliases from earlier companion builds.
+      if (key == "padfx") key = "pad_fx";
+      if (key == "knobfx") key = "knob_fx";
+      if (key == "enc_push" || key == "enter") key = "encoder_push";
+      static const char* kButtons[] = {"b1", "b2", "b3", "shift",
+          "pad_fx", "knob_fx", "sample", "seq", "mute", "stop",
+          "play", "encoder_push"};
+      static const char* kControls[] = {"k1", "k2", "k3", "fader"};
+      auto inList = [](const char* const* list, size_t n,
+                       const std::string& k) {
+        for (size_t i = 0; i < n; ++i) if (k == list[i]) return true;
+        return false;
+      };
       modelUpdated = false; applied = false;
       result = Json::makeObject(); hasResult = true;
       result.set("key", Json::makeString(key));
-      if (key == "b2") {
-        const char* env = std::getenv("WINGMAN_HELPER_TRIGGER_PATH");
-        std::string path = (env && *env) ? env
-                                         : "/tmp/wingman-helper-trigger";
-        int64_t seq = std::chrono::duration_cast<
-                          std::chrono::milliseconds>(
-                          std::chrono::system_clock::now()
-                              .time_since_epoch())
-                          .count();
-        std::string tmp = path + ".tmp";
-        bool wrote = false;
-        if (FILE* f = std::fopen(tmp.c_str(), "w")) {
-          std::fprintf(f, "b2 %lld\n", static_cast<long long>(seq));
-          wrote = std::fclose(f) == 0 &&
-                  std::rename(tmp.c_str(), path.c_str()) == 0;
+      std::string trigger;
+      static const char* kShiftSafe[] = {"b1", "b2", "b3", "pad_fx",
+          "knob_fx", "sample", "seq", "mute", "stop", "encoder_push"};
+      if (name == "remote_tap" && shift &&
+          !inList(kShiftSafe, sizeof(kShiftSafe) / sizeof(*kShiftSafe), key)) {
+        trigger.clear();  // refused below, never guessed
+      } else if (name == "remote_tap" &&
+          inList(kButtons, sizeof(kButtons) / sizeof(*kButtons), key)) {
+        trigger = "button " + key + (shift ? " shift" : "");
+      } else if (key == "encoder") {
+        double steps = 0;
+        if (finiteNumber(cmd, "steps", steps) && steps != 0 &&
+            steps >= -32 && steps <= 32)
+          trigger = "encoder " +
+                    std::to_string(static_cast<int>(steps));
+      } else if (inList(kControls, sizeof(kControls) / sizeof(*kControls),
+                        key)) {
+        double value = -1;
+        if (finiteNumber(cmd, "value", value)) {
+          // Companion sends 0..1; raw 0..127 also accepted when
+          // the caller says raw, so tests stay exact.
+          int v = cmd.getBool("raw", false)
+                      ? static_cast<int>(std::llround(value))
+                      : static_cast<int>(std::llround(clamp01(value) * 127));
+          if (v >= 0 && v <= 127)
+            trigger = "cc " + key + " " + std::to_string(v);
         }
+      }
+      if (trigger.empty()) {
+        reason = name + " " + key +
+                 " not applied: unknown surface control or bad "
+                 "value; identity unmeasured, refusing to guess";
+        result.set("helper", Json::makeString("refused, nothing sent"));
+      } else {
+        bool wrote = writeHelperTrigger(trigger);
         reason = wrote
-            ? "synthetic B2 trigger sent to helper (single pretend "
-              "press, channel 1 note 13; hardware verify pending, "
-              "confirm Tune on device screen)"
-            : "synthetic B2 trigger file could not be written";
+            ? "synthetic surface trigger sent to helper (" + trigger +
+              "; hardware verify pending, confirm on device screen)"
+            : "synthetic surface trigger file could not be written";
         result.set("helper", Json::makeString(
                                  wrote ? "trigger sent, verify pending"
                                        : "trigger write failed"));
-      } else {
-        reason = "remote_tap " + key +
-                 " not applied: helper dispatch unpinned "
-                 "(control ID unmeasured)";
-        result.set("helper", Json::makeString("capture only, flag off"));
+        result.set("trigger", Json::makeString(trigger));
       }
+    }
+    else if (name == "shift_hold") {
+      // True held SHIFT (0.3.19): down/up/heartbeat lease.
+      // 0.3.20: every action is service-logged and the result
+      // carries confirmed=true only when the trigger write
+      // succeeded, so the companion status reflects the
+      // command result instead of local lock state alone.
+      // Companion renews about every 1 s while lock/hold is
+      // active; helper lease is 2.5 s and watchdog releases
+      // on expiry, so a closed tab cannot leave SHIFT stuck.
+      std::string action = cmd.getString("action");
+      modelUpdated = false; applied = false;
+      result = Json::makeObject(); hasResult = true;
+      result.set("action", Json::makeString(action));
+      std::string trigger;
+      if (action == "down") trigger = "shift_down";
+      else if (action == "up") trigger = "shift_up";
+      else if (action == "heartbeat") trigger = "shift_heartbeat";
+      if (trigger.empty()) {
+        reason = "shift_hold action must be down, up or heartbeat";
+        result.set("helper", Json::makeString("refused, nothing sent"));
+        result.set("confirmed", Json::makeBool(false));
+        if (logger)
+          logger->info("shift_hold action=" + action +
+                       " confirmed=false refused=bad-action");
+      } else {
+        bool wrote = writeHelperTrigger(trigger);
+        reason = wrote
+            ? "SHIFT " + action +
+                  " trigger sent to helper (lease watchdog armed; "
+                  "hardware verify pending)"
+            : "SHIFT trigger file could not be written";
+        result.set("helper", Json::makeString(
+                                 wrote ? "trigger sent, verify pending"
+                                       : "trigger write failed"));
+        result.set("trigger", Json::makeString(trigger));
+        result.set("confirmed", Json::makeBool(wrote));
+        if (logger)
+          logger->info("shift_hold action=" + action +
+                       " trigger=" + trigger + " confirmed=" +
+                       (wrote ? "true" : "false"));
+      }
+    }
+    else if (name == "mirror_connect" || name == "mirror_status") {
+      // Auto-login mirror: no password is accepted from the
+      // companion any more. The service reads the stock settings
+      // credential in memory only when a mirror viewer polls
+      // /api/mirror/frame; status lives at /api/mirror/status.
+      // Any legacy password field is ignored, never read or echoed.
+      modelUpdated = false; applied = false;
+      result = Json::makeObject(); hasResult = true;
+      result.set("mirror", Json::makeString(
+          "auto-login: open the Mirror page; status at "
+          "/api/mirror/status"));
+      result.set("autoLogin", Json::makeBool(true));
+      reason = "Remote Screen auto-login: password read from stock "
+               "settings in memory only, never stored or logged; "
+               "live pixels hardware verify pending";
     }
     else if (name == "set_midi_settings") {
       // User-confirmed stock MIDI settings checklist (item: settings
@@ -933,38 +1048,43 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
     }
     else if (name == "trigger_pad") {
       if (!finiteNumber(cmd, "pad", num) || num < 1 || num > 16) { ok = false; error = "pad must be 1-16"; }
-      else {
+      else if (cmd.getBool("shift", false)) {
+        modelUpdated = false; applied = false;
+        reason = "SHIFT+PAD not measured; nothing sent, refusing to guess";
+        result = Json::makeObject(); hasResult = true;
+        result.set("helper", Json::makeString("refused, nothing sent"));
+      } else {
         selectedPad_ = static_cast<int>(num);
         lastPlaybackTrigger_ = "pad";
         modelUpdated = true;
-        {
-          double vel = 0.79;  // ~100/127
-          if (finiteNumber(cmd, "velocity", vel)) vel = clamp01(vel);
-          int velocity = std::max(1, std::min(127,
-              static_cast<int>(std::llround(vel * 127))));
-          int note = 35 + selectedPad_;  // PAD n = 35+n, ch1 (pinned)
-          std::string merr;
-          MidiEvent on; on.kind = MidiEvent::Kind::NoteOn;
-          on.channel = 0; on.data1 = note; on.data2 = velocity;
-          if (sendMidiUnlocked(on, merr)) {
-            applied = true; reason = kMidiAppliedReason;
-            auto backend = midi_;
-            std::thread([backend, note]() {
-              std::this_thread::sleep_for(std::chrono::milliseconds(250));
-              std::string e;
-              MidiEvent off; off.kind = MidiEvent::Kind::NoteOff;
-              off.channel = 0; off.data1 = note;
-              if (backend) backend->send(off, &e);
-            }).detach();
-          } else {
-            reason = "pad MIDI note not sent (" + merr +
-                     "); model only, not applied to unit";
-          }
-        }
+        // Synthetic surface pad (0.3.19): measured channel 10
+        // physical pad press via helper, replacing the old
+        // channel 1 MIDI note (35+pad) which played the
+        // sample but never switched stock selection. Never
+        // send both: that would double-trigger.
+        double vel = 0.79;  // ~100/127
+        if (finiteNumber(cmd, "velocity", vel)) vel = clamp01(vel);
+        int velocity = std::max(1, std::min(127,
+            static_cast<int>(std::llround(vel * 127))));
+        std::string trigger = "pad " + std::to_string(selectedPad_) +
+                              " " + std::to_string(velocity);
+        bool wrote = writeHelperTrigger(trigger);
+        applied = false;  // honest until hardware-proven
+        reason = wrote
+            ? "synthetic surface pad trigger sent to helper (" +
+                  trigger +
+                  "; plays once and switches selection, hardware "
+                  "verify pending)"
+            : "synthetic surface pad trigger file could not be written";
+        result = Json::makeObject(); hasResult = true;
+        result.set("helper", Json::makeString(
+                                 wrote ? "trigger sent, verify pending"
+                                       : "trigger write failed"));
+        result.set("trigger", Json::makeString(trigger));
+        result.set("pad", Json::makeNumber(selectedPad_));
         // F19: pad playback also triggers the global click (one bar
         // of schedule from the trigger, after any count-in).
         if (metronomeOn_ && metronomeGlobal_ && metronomeOnPads_) {
-          result = Json::makeObject();
           result.set("metronomeTrigger", Json::makeString("pad"));
           Json schedule = Json::makeArray();
           for (const ClickEvent& c :

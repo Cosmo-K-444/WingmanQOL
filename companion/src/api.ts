@@ -73,3 +73,33 @@ export async function downloadFileBytes(base: string, path: string): Promise<Arr
   if (!r.ok) throw new Error(`Download ${rel} failed (${r.status})`);
   return r.arrayBuffer();
 }
+
+export interface MirrorBatch {
+  generation: number;
+  state: string;
+  lastEndReason: string;
+  reconnectDelayMs: number;
+  nextAttemptInMs: number;
+  bytes: ArrayBuffer;
+}
+
+/** Poll one compact binary mirror batch. Polling is the viewer
+ *  lease: the unit opens its upstream Remote Screen connection
+ *  only while a mirror page keeps polling. No password is ever
+ *  sent; the unit logs in automatically from its own settings. */
+export async function fetchMirrorFrame(
+  base: string, viewer: string, since: number, signal?: AbortSignal,
+): Promise<MirrorBatch> {
+  const r = await fetch(
+    `${trim(base)}/api/mirror/frame?viewer=${encodeURIComponent(viewer)}&since=${since}`,
+    { signal });
+  if (!r.ok) throw new Error(`Mirror frame failed (${r.status})`);
+  return {
+    generation: Number(r.headers.get('x-wingman-mirror-generation') ?? 0),
+    state: r.headers.get('x-wingman-mirror-state') ?? 'unknown',
+    lastEndReason: r.headers.get('x-wingman-mirror-last-end-reason') ?? '',
+    reconnectDelayMs: Number(r.headers.get('x-wingman-mirror-reconnect-delay-ms') ?? 0),
+    nextAttemptInMs: Number(r.headers.get('x-wingman-mirror-next-attempt-in-ms') ?? 0),
+    bytes: await r.arrayBuffer(),
+  };
+}

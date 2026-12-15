@@ -145,6 +145,165 @@ sys.stdout.write(os.read(fd, 3).hex())
 " "$TMP/surface")
 check "stale trigger ignored, physical bytes pass" "902a7f" "$out"
 
+# General surface trigger: SEQ button via surface protocol.
+printf 'surface 777 button seq\n' > "$TMP/trigger-surface"
+out=$(WINGMAN_HELPER_SURFACE_PATH="$TMP/surface" \
+  WINGMAN_HELPER_CAPTURE=0 \
+  WINGMAN_HELPER_ENABLE=1 WINGMAN_HELPER_SYNTH_SURFACE=1 \
+  WINGMAN_HELPER_TRIGGER_PATH="$TMP/trigger-surface" \
+  WINGMAN_FIRMWARE=1.4.0.8 \
+  WINGMAN_STOCK_BINARY_HASH=2b1ce171e951c90bf08cf375d7db9065f1782745b07a436bb2d22fdaabba0af0 \
+  LD_PRELOAD="$HELPER" python3 -c "
+import os, select, sys
+fd = os.open(sys.argv[1], os.O_RDWR)
+r,_,_ = select.select([fd], [], [], 2)
+sys.stdout.write(os.read(fd, 64).hex())
+" "$TMP/surface")
+r=$(python3 -c "import sys; b=bytes.fromhex(sys.argv[1]); print('yes' if len(b)==32 and b[16:19]==bytes([0x90,7,127]) else 'no')" "$out")
+check "surface trigger SEQ press note 7" yes "$r"
+
+# Ask-once (0.3.18): only the relaunched stock process (this
+# preloaded probe) is told the exact card-root autorun.sh does
+# not exist. Same-named files elsewhere stay visible, the file
+# itself is untouched, and disarmed/wrong-fingerprint probes
+# see it normally (second prompt returns, duplicate guard).
+mkdir -p "$TMP/card/autorun/WingmanQOL"
+printf 'card-entry\n' > "$TMP/card/autorun.sh"
+printf 'mod-copy\n' > "$TMP/card/autorun/WingmanQOL/autorun.sh"
+printf 'other\n' > "$TMP/card/other.txt"
+run_askonce_probe() {  # $1 = ask-once 1/0, $2 = firmware
+  WINGMAN_HELPER_SURFACE_PATH="$TMP/surface" \
+  WINGMAN_HELPER_CAPTURE=1 WINGMAN_HELPER_CAPTURE_LOG="$TMP/askonce.log" \
+  WINGMAN_HELPER_ENABLE=0 WINGMAN_HELPER_SYNTH_B2=0 \
+  WINGMAN_HELPER_ASK_ONCE="$1" WINGMAN_HELPER_REBOOT_B2=0 \
+  WINGMAN_CARD_ROOT="$TMP/card" \
+  WINGMAN_FIRMWARE="$2" \
+  WINGMAN_STOCK_BINARY_HASH=2b1ce171e951c90bf08cf375d7db9065f1782745b07a436bb2d22fdaabba0af0 \
+  LD_PRELOAD="$HELPER" python3 -c "
+import errno, os, sys
+card = sys.argv[1]
+def probe(fn):
+    try:
+        fn()
+        return 'visible'
+    except OSError as e:
+        return 'enoent' if e.errno == errno.ENOENT else 'errno%d' % e.errno
+out = []
+out.append(probe(lambda: os.stat(card + '/autorun.sh')))
+out.append('access-no' if not os.access(card + '/autorun.sh', os.F_OK) else 'access-yes')
+out.append(probe(lambda: os.open(card + '/autorun.sh', os.O_RDONLY)))
+out.append(probe(lambda: open(card + '/autorun.sh')))
+out.append(probe(lambda: os.stat(card + '/autorun/WingmanQOL/autorun.sh')))
+out.append(probe(lambda: os.stat(card + '/other.txt')))
+os.chdir(card)
+out.append(probe(lambda: os.stat('autorun.sh')))
+os.chdir(card + '/autorun/WingmanQOL')
+out.append(probe(lambda: os.stat('autorun.sh')))
+sys.stdout.write(' '.join(out))
+" "$TMP/card"
+}
+out=$(run_askonce_probe 1 1.4.0.8)
+check "ask-once hides only card-root autorun.sh (stat/access/open/fopen/relative)" \
+  "enoent access-no enoent enoent visible visible enoent visible" "$out"
+check "ask-once leaves autorun.sh file untouched" \
+  "card-entry" "$(cat "$TMP/card/autorun.sh")"
+case "$(cat "$TMP/askonce.log" 2>/dev/null)" in
+  *"ask-once: hid card-root autorun.sh"*) r=yes ;; *) r=no ;;
+esac
+check "ask-once hide is logged" yes "$r"
+out=$(run_askonce_probe 0 1.4.0.8)
+check "ask-once off: autorun.sh visible again" \
+  "visible access-yes visible visible visible visible visible visible" "$out"
+out=$(run_askonce_probe 1 1.3.0.12)
+check "ask-once wrong fingerprint: autorun.sh visible" \
+  "visible access-yes visible visible visible visible visible visible" "$out"
+
+# Reboot B2 (0.3.19 CC fix, 0.3.20 evidence): measured CC LED burst (tx) + B2 +
+# B3 press (rx) arms conversion of the final poweroff call.
+# Fake poweroff/reboot scripts record which one really ran.
+mkdir -p "$TMP/fakebin"
+for name in poweroff reboot; do
+  cat > "$TMP/fakebin/$name" <<EOF
+#!/bin/sh
+printf '$name %s\n' "\$*" >> "\$WINGMAN_TEST_MARKER"
+EOF
+  chmod +x "$TMP/fakebin/$name"
+done
+run_reboot_probe() {  # $1 = rx notes csv, $2 = burst 1/0, $3 = mode system|exec, $4 = reboot_b2 1/0
+  : > "$TMP/marker"
+  WINGMAN_TEST_MARKER="$TMP/marker" \
+  PATH="$TMP/fakebin:$PATH" \
+  WINGMAN_HELPER_SURFACE_PATH="$TMP/surface-reboot" \
+  WINGMAN_HELPER_CAPTURE=1 WINGMAN_HELPER_CAPTURE_LOG="$TMP/reboot.log" \
+  WINGMAN_HELPER_ENABLE=0 WINGMAN_HELPER_SYNTH_B2=0 \
+  WINGMAN_HELPER_ASK_ONCE=0 WINGMAN_HELPER_REBOOT_B2="$4" \
+  WINGMAN_CARD_ROOT="$TMP/card" \
+  WINGMAN_FIRMWARE=1.4.0.8 \
+  WINGMAN_STOCK_BINARY_HASH=2b1ce171e951c90bf08cf375d7db9065f1782745b07a436bb2d22fdaabba0af0 \
+  LD_PRELOAD="$HELPER" python3 -c "
+import os, sys
+notes = [int(n) for n in sys.argv[1].split(',') if n]
+burst = sys.argv[2] == '1'
+mode = sys.argv[3]
+def rec(status, note, vel):
+    b = bytearray(32)
+    b[1] = 3
+    b[16], b[17], b[18] = status, note, vel
+    return bytes(b)
+rx = b''.join(rec(0x90, n, 127) + rec(0x80, n, 0) for n in notes)
+open(sys.argv[4] + '.tmp', 'wb').write(rx)
+os.rename(sys.argv[4] + '.tmp', sys.argv[4])  # setup write must not feed tx
+fd = os.open(sys.argv[4], os.O_RDWR)
+if burst:
+    os.lseek(fd, len(rx), os.SEEK_SET)
+    # Exact measured prompt burst bytes (2f hardware log):
+    # b0 06 00 b0 07 00 b0 06 01 b0 07 01, heartbeat b0 35,
+    # then 18 distinct controllers off (incl. heartbeat 0x35).
+    tx = bytes([0xb0,0x06,0x00, 0xb0,0x07,0x00,
+                0xb0,0x06,0x01, 0xb0,0x07,0x01,
+                0xb0,0x35,0x01])
+    for c in [0x37,0x36,0x09,0x52,0x51,0x50,0x49,0x23,0x0b,
+              0x4a,0x28,0x06,0x07,0x01,0x00,0x35,0x24,0x2b]:
+        tx += bytes([0xb0, c, 0x00])
+    os.write(fd, tx)
+os.lseek(fd, 0, os.SEEK_SET)
+data = os.read(fd, len(rx))
+assert data == rx, 'rx bytes altered'
+os.close(fd)
+if mode == 'exec':
+    os.execv(sys.argv[5] + '/poweroff', ['poweroff'])
+else:
+    os.system('poweroff -w')
+" "$1" "$2" "$3" "$TMP/surface-reboot" "$TMP/fakebin"
+  cat "$TMP/marker"
+}
+: > "$TMP/reboot.log"
+check "reboot-b2 disabled in code: burst+B2+B3 stays poweroff even env=1" \
+  "poweroff -w" "$(run_reboot_probe 13,14 1 system 1)"
+case "$(cat "$TMP/reboot.log" 2>/dev/null)" in
+  *"reboot-b2 candidate-open"*|*"b2-recorded"*|*"armed("*|*"converting final"*) r=no ;;
+  *) r=yes ;;
+esac
+check "reboot-b2 disabled: no candidate/record/arm/conversion logging" yes "$r"
+# No-burst B2/B3 presses still log candidate state (evidence).
+: > "$TMP/reboot.log"
+run_reboot_probe 13,14 0 system 1 >/dev/null
+case "$(cat "$TMP/reboot.log" 2>/dev/null)" in
+  *"reboot-b2"*) r=no ;;
+  *) r=yes ;;
+esac
+check "reboot-b2 disabled: B2/B3 presses produce no reboot logging" yes "$r"
+check "reboot-b2 burst+B2+B1+B3 stays poweroff (B1 clears)" \
+  "poweroff -w" "$(run_reboot_probe 13,12,14 1 system 1)"
+check "reboot-b2 no burst: normal B2+B3 stays poweroff" \
+  "poweroff -w" "$(run_reboot_probe 13,14 0 system 1)"
+check "reboot-b2 burst+B3 only stays poweroff" \
+  "poweroff -w" "$(run_reboot_probe 14 1 system 1)"
+check "reboot-b2 disabled: exec poweroff stays poweroff" \
+  "poweroff " "$(run_reboot_probe 13,14 1 exec 1)"
+check "reboot-b2 off: burst+B2+B3 stays poweroff" \
+  "poweroff -w" "$(run_reboot_probe 13,14 1 system 0)"
+
 if [ "$failures" -gt 0 ]; then
   echo "$failures helper capture test failures"
   exit 1

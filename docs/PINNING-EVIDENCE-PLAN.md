@@ -91,8 +91,11 @@ the unit is a separate go-ahead. This build is VM-only.
 3. Double-stop surface synthesis, long sample silence confirmed.
 4. Device sequence flash "Sequence: [name]" via display takeover,
    audio dropout check, screen release cleanliness.
-5. Remote Screen mirror pixels (protocol documented in MIT
-   SampleScope; password transient, never stored).
+5. Remote Screen mirror pixels via automatic login (protocol
+   documented in MIT SampleScope; credential read from stock
+   settings in memory only, never stored or logged; read-only
+   probe login already succeeded on hardware, tile relay into
+   the companion still to prove after install).
 6. Page dispatch, SHIFT combos, knob page-focus control, mute.
 7. Metronome in-process click, monitor-only, count-in.
 8. Save/load gesture sequences screen-verified, never blind.
@@ -260,6 +263,93 @@ because K1 ended two steps high, K2 ended nine steps below its
 maximum starting value, and K3 ended eight steps low, and that
 the Disk Too Slow warning interrupted playback and needed a B2
 tap on OK plus a double STOP press to recover. The wedge
-count also remains two measured boots with Reference-mod boot order
-and MAC pinning off, and MAC pinning A/B testing remains the
-next wedge step.
+count later reached three measured boots with Reference-mod boot
+order and MAC pinning off, and Kramer then directed the next
+build to move back to MAC pinning on.
+
+## General surface control 0.10.0 (13 Dec 2026, VM only)
+
+The helper now queues one pretend action at a time for every
+measured identity above, behind the same gates as the proven
+B2 press: firmware fingerprint, explicit settings arming,
+fresh trigger as heartbeat, watchdog release, one action
+only, unknown identities refused rather than guessed.
+Buttons press and release after a 120 ms hold, SHIFT
+combinations queue SHIFT first and release it last, absolute
+knobs and fader send the target value, and the encoder sends
+one relative message per click. The service accepts
+remote_tap for buttons and remote_control for absolute values
+and encoder steps, and it honestly reports applied:false with
+verify pending for every control, because only B2 is
+hardware-proven so far. The companion sends real values from
+the K1, K2, K3, and fader knobs, relative encoder clicks, and
+every measured button from the Mirror page.
+
+Deviation list for this build, flagged per standing rule.
+One firmware only and the companion service remain confirmed
+by Kramer. The Reference-mod boot route is unchanged. Decoy
+protection is now inactive by default, because the authored
+decoy was rejected by stock on hardware, and it only runs
+when explicitly enabled after a valid decoy is proven in a
+throwaway test. Legacy B2 arming settings also arm the
+general path, because B2 is one of the measured controls and
+the card already carries those settings. SHIFT combinations,
+double STOP, and every non-B2 control still need their own
+hardware proof before any of them is claimed as working.
+
+## MAC pinning 0.11.0 (14 Dec 2026, VM only, not installed)
+
+Kramer directed the next build to move back to MAC pinning on.
+The evidence behind that direction is three measured boots in
+a row wedged with Reference-mod boot order in place and MAC pinning
+off, with the USB replug clearing the link each time. This
+build therefore ships `usb.fixed_mac=true` in the packaged
+settings, treats an absent `usb.fixed_mac` key as pinning on,
+treats `usb.fixed_mac=false` as the only off switch, and
+refuses any other value without touching the stock scheme.
+Installs that preserve an existing card settings file must
+write `usb.fixed_mac=true` cleanly, because a preserved false
+line would otherwise keep pinning off by design.
+
+The pinning route is unchanged from the Reference-mod method. The
+supervisor stops stock, refuses gadget work while the stock
+app runs, bind-mounts a modified scheme copy that patches only
+the unit identity, restarts the gadget once early before the
+companion and stock launch, verifies the fixed identity, and
+returns to the stock scheme on any failure. The original Akai
+scheme file is not permanently modified. Every boot now also
+logs one wedge measurement evidence line naming the pinning
+mode, the result, the fixed identity, and the gadget
+identities, so repeated reboots can be counted honestly. The
+wedge is not called solved until ten consecutive reboots pass
+with a Yes answer each time, no replug, and ping, companion,
+audio, and MIDI clean every time.
+
+The proven 0.10.0 surface control is carried forward
+unchanged. Page buttons, SHIFT, PAD FX, KNOB FX, SAMPLE, SEQ,
+MUTE, STOP, PLAY, encoder push, encoder turn, K1, K2, K3, and
+fader pretend actions were hardware-proven in batches on
+14 Dec 2026. SHIFT combinations and synthetic double STOP
+remain unproven. Decoy protection remains inactive by
+default, because the authored decoy was rejected by stock on
+hardware and a valid decoy still needs a throwaway proof plus
+helper reopen before protection can move the real temp
+project again.
+
+Deviation list for this build, flagged per standing rule.
+Only firmware 1.4.0.8 is supported, and Kramer already
+confirmed that this is acceptable. The bare stock binary
+direct launch with address randomisation off follows the
+Reference-mod method. The fallback own-launch plain stock route
+follows the Reference-mod method as directed. The splash remains
+aligned, while decoy protection inactive by default is a
+deliberate deviation until a valid decoy is proven. The
+companion service started by the supervisor was already
+confirmed by Kramer. Legacy B2 arming also arming the general
+surface path remains a convenience deviation. Fixed MAC
+identity uses the Reference-mod scheme method for a different
+purpose, because Reference-mod does not document pinning the unit
+identity, and Kramer confirmed the pinning direction. Scheme
+discovery remains uncaptured on the unit, so a missing scheme
+leaves pinning inactive with stock untouched and the evidence
+line saying so plainly.

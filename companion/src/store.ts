@@ -12,6 +12,11 @@ import { previewMetronomeSchedule, previewPad } from './audio';
 
 export type Mode = 'mock' | 'connected';
 
+/** This companion build. Shown right of "Companion" in the
+ * header and compared with the unit mod version: a mismatch
+ * means this tab is stale and must be hard-reloaded. */
+export const COMPANION_VERSION = '0.3.21';
+
 /** Last command verdict, shown in the applied/model-only banner. */
 export interface LastResult extends CommandResult { at: number; mock: boolean; }
 
@@ -20,9 +25,11 @@ interface Store {
   selectedTrack: number; selectedPad: number; playheadBeat: number; activePad: number | null;
   files: FileNode[];
   helperStatus: string; log: string[]; lastResult: LastResult | null;
-  shiftHeld: boolean; sequenceFlash: string | null;
+  shiftHeld: boolean; shiftStatus: string; sequenceFlash: string | null;
   lastSeenAt: number | null; manualMock: boolean;
-  setShift: (v: boolean) => void; remoteTap: (key: string) => void;
+  setShift: (v: boolean) => void; shiftHold: (action: 'down' | 'up' | 'heartbeat') => void; remoteTap: (key: string) => void;
+  remoteControl: (key: string, value: number) => void;
+  remoteEncoder: (steps: number) => void;
   setUnitUrl: (v: string) => void;
   applyState: (raw: unknown) => void; note: (m: string) => void;
   dismissResult: () => void;
@@ -101,13 +108,49 @@ export const useStore = create<Store>((set, get) => ({
   files: mockFiles,
   helperStatus: 'Not checked yet',
   log: ['Connecting to the unit automatically; mock mode if unreachable.'],
-  lastResult: null, shiftHeld: false, sequenceFlash: null,
+  lastResult: null, shiftHeld: false,
+  shiftStatus: 'SHIFT status not confirmed yet', sequenceFlash: null,
   lastSeenAt: null, manualMock: false,
   setShift: (shiftHeld) => set({ shiftHeld }),
+  // True held SHIFT (0.3.19): down/up/heartbeat lease to the
+  // helper. While held, taps go as themselves; stock applies
+  // its own SHIFT meaning. No short wrap is sent any more.
+  // 0.3.21: shiftStatus reflects the confirmed service result
+  // (trigger write confirmed), never local lock state alone.
+  shiftHold: (action) => {
+    if (action !== 'heartbeat')
+      set({ shiftStatus: `SHIFT ${action} sent, waiting for service confirmation…` });
+    void get().command({ type: 'shift_hold', action }, (s) => s)
+      .then((result) => {
+        if (action === 'heartbeat') {
+          if (!result || !result.ok)
+            set({ shiftStatus: 'SHIFT heartbeat not confirmed; watchdog will release SHIFT if renewals keep failing' });
+          return;
+        }
+        const detail = result?.result as { confirmed?: boolean } | undefined;
+        if (result?.ok && detail?.confirmed) {
+          const msg = action === 'down'
+            ? 'SHIFT down confirmed by service; stock labels should show SHIFT-held meanings'
+            : 'SHIFT up confirmed by service; stock labels should return to normal';
+          set({ shiftStatus: msg }); get().note(msg);
+        } else {
+          const why = result?.error ?? result?.reason ?? 'no response from unit';
+          const msg = `SHIFT ${action} NOT confirmed: ${why}`;
+          set({ shiftStatus: msg }); get().note(msg);
+        }
+      });
+  },
   remoteTap: (key) => {
-    const combo = get().shiftHeld ? `shift+${key}` : key;
-    void get().command({ type: 'remote_tap', key: combo, shift: get().shiftHeld }, (s) => s);
-    get().note(`Remote tap: ${combo} (applied:false until page dispatch is pinned)`);
+    void get().command({ type: 'remote_tap', key, shift: false }, (s) => s);
+    get().note(`Remote tap: ${key}${get().shiftHeld ? ' with SHIFT truly held' : ''} (trigger sent, hardware verify pending)`);
+  },
+  remoteControl: (key, value) => {
+    void get().command({ type: 'remote_control', key, value }, (s) => s);
+    get().note(`Remote ${key}: ${Math.round(value * 127)} (trigger sent, hardware verify pending)`);
+  },
+  remoteEncoder: (steps) => {
+    void get().command({ type: 'remote_control', key: 'encoder', steps }, (s) => s);
+    get().note(`Remote encoder: ${steps > 0 ? '+' : ''}${steps} clicks (trigger sent, hardware verify pending)`);
   },
   setUnitUrl: (v) => set({ unitUrl: v }),
   // Merge a pushed snapshot over the local model: fields the service does
@@ -240,7 +283,7 @@ export const useStore = create<Store>((set, get) => ({
     });
   },
   triggerPad: (id) => {
-    if (get().shiftHeld) { get().selectPad(id); get().note(`SHIFT+PAD ${id}: select only (device combo audit pending pinning)`); return; }
+    if (get().shiftHeld) { get().note(`SHIFT+PAD ${id} is not a measured combination, so nothing was sent.`); return; }
     const pad = get().state.pads.find((p) => p.id === id);
     set({ selectedPad: id, activePad: id });
     window.setTimeout(() => { if (get().activePad === id) set({ activePad: null }); }, 180);

@@ -16,6 +16,184 @@ Read this fully before the first card test.
   `tools/mcp-pc/README.md` and the redesign/Phase 3 section
   near the end of this file.
 
+## 0.3.20 — Reboot evidence, square pads, stale-tab warning
+
+- Reboot B2 evidence: every reboot transition and conversion
+  line is written and fsynced to the card immediately, so
+  poweroff cannot lose the prompt-window log. B2 and B3 press
+  lines carry candidate state, and a many-LED-off burst that
+  misses the prompt signature is logged as near-miss with its
+  off/on counts. Prompt behaviour is unchanged: B2 then B3
+  Yes should reboot, B2 then B1 No cancels, B3 Yes alone
+  shuts down, normal B2 Tune is untouched.
+- Mirror pads are square, matching the actual pads. The whole
+  front panel is taller in design size and still scales as
+  one unit; labels and selected-pad highlight are preserved.
+- The companion header shows the build version to the right
+  of "Companion". If the tab version differs from the unit
+  mod version, a stale-companion warning tells you to
+  hard-reload (Ctrl+F5) before testing.
+- SHIFT status in the Mirror reflects the confirmed service
+  result for SHIFT down/up, and the service logs every
+  shift_hold action. Lease and watchdog release are unchanged.
+- Ask-once, synthetic pads, MAC pinning, and inactive decoy
+  protection are unchanged. `autorun.sh` is never renamed,
+  hidden, or moved.
+
+## 0.3.19 — Reboot B2 CC fix, true held SHIFT, surface pads
+
+- Reboot B2 fix: the helper now reads the real LED traffic
+  (Control Change messages), ignores the repeating heartbeat,
+  logs candidate counts, and removes the wtmp-only `-w` flag
+  when converting the final poweroff to reboot. Prompt order
+  is unchanged: B2 then B3 Yes reboots, B2 then B1 No cancels,
+  B3 Yes alone shuts down, normal B2 Tune is untouched.
+- True held SHIFT: companion SHIFT lock or hold sends a real
+  SHIFT press to the unit and keeps it held under a short
+  lease renewed while the companion stays open. Unlock,
+  release, page hide, or disconnect releases SHIFT; if the
+  tab dies, the helper watchdog releases it. While held, safe
+  buttons, K1-K3, fader, and encoder act as themselves, so
+  stock shows its own SHIFT labels (for example Loop Lock,
+  Normalize, Flatten on A04). SHIFT+PAD is still refused.
+- Companion pads: pad press now sends the measured physical
+  pad press (channel 10) instead of an external MIDI note,
+  so the sample should play once and the MPC screen should
+  switch to that pad. The bank letter remains a local visual
+  state only; PAD BANK is not measured and no device bank
+  change is claimed.
+- Ask-once, MAC pinning, and inactive decoy protection are
+  unchanged. `autorun.sh` is never renamed, hidden, or moved.
+
+## 0.3.18 — ask-once, pad bank indicator, Reboot B2
+
+- Ask-once: answer Yes to the first Developer Mode prompt. The
+  stock app relaunched by WingmanQOL should no longer ask the
+  autorun question a second time. `autorun.sh` itself is never
+  renamed, hidden, moved or touched; only the relaunched stock
+  process is told it does not exist, so after a crash or
+  improper shutdown the next boot still asks as usual. If a
+  second prompt still appears, answer No; the duplicate guard
+  refuses a second launch. Off switch: `helper.ask_once=false`
+  in settings.conf, then reboot.
+- Pad bank indicator: Mirror EFGH/ABCD letters are compact in
+  one shared grid, active letter lit white, inactive letters
+  dim, and the small green pill aligns under the active bank
+  column. Letters change with the local bank state; PAD BANK
+  remains visual-only and no device bank change is claimed.
+- Reboot B2: in the stock shutdown prompt, B1 is No and B3 is
+  Yes. Press B2 first, then B3 Yes, to reboot instead of
+  shutting down. B2 then B1 No cancels and returns to the
+  project. B3 Yes alone shuts down as stock. B2 outside the
+  prompt keeps its normal Tune job and is never altered,
+  delayed or swallowed. Stock save and shutdown work runs
+  unchanged up to the final power-off step, which is the only
+  step converted to reboot. Off switch:
+  `helper.reboot_b2=false` in settings.conf, then reboot.
+- Both helper switches default on when absent or true, because
+  installs preserve existing settings.conf. Any other value is
+  treated as off. Both also require the exact firmware
+  fingerprint; any doubt leaves stock behaviour untouched.
+
+## 0.3.17 — mirror layout, browser audio, icons, splash probe
+
+- Mirror front panel: MAIN VOLUME removed, screen enlarged to
+  480x360 design pixels, screen centre aligned to the K2 centre,
+  B1-B3 span the full screen width above the screen text-menu
+  columns. Whole-panel scaling and the disconnected blank-screen
+  overlay are unchanged. Inspector encoder centre aligns with
+  K1/K2/K3; inspector fader is a vertical slider inside the same
+  row height.
+- Browser audio: auto-defaults to the MPC Sample input by label
+  (remembered choice first), never silently uses a Scarlett
+  microphone, shows the exact selected input and exact browser
+  error name/message per constraint-ladder attempt, and claims
+  Browser output only after a verified MPC track is playing.
+- Sidebar logo, favicon, touch icon and all app icons use the
+  two-wings no-text mark, cache-busted; the WingmanQOL wordmark
+  below the sidebar logo is separate text only.
+- Splash: full bounded stdout/stderr logged per call (not first
+  line only), with a bounded delay/--nowait/--drop probe ladder
+  on frame failure inside the same budget and static fallback.
+  Stock launch never depends on splash success. Animation is
+  still a hardware check until frames_sent reaches 26/26.
+- Double prompt: duplicate guard kept; no repo evidence proves
+  safe second-prompt suppression, so autorun.sh is not renamed
+  or hidden. Answer Yes first, No second.
+- Stray root WingmanQOL: install-time cleanup only, never at
+  boot and never auto-deleted. After companion HTTP+HTTPS
+  verification, run tools/stray-root-cleanup.sh <card-root>
+  (dry-run) then with --apply; it refuses unless the autorun
+  layout is complete and the stray holds only logs//tls/, and
+  preserves stray logs/tls whole under
+  autorun/WingmanQOL/backups/ so cert/key pairs never mix.
+- Power-button B2 Reboot remains blocked/logged: no safe prompt
+  detection or reboot route is established in the repo, so it
+  is not faked. B1 Yes shutdown / B3 No stay stock.
+
+## 0.3.16 — card layouts, stray folder, boot prompts, splash
+
+- Two layouts are supported, both with `autorun.sh` at the
+  card root:
+  1. Root layout: `autorun.sh` + `WingmanQOL/` at the root.
+  2. Autorun layout: `autorun.sh` at the root +
+     `autorun/WingmanQOL/` (Kramer's current card).
+- Layout detection:
+  1. A complete layout wins. Complete means it has
+     `companion/index.html`, `settings.conf`, `mod-pins.conf`,
+     `wingman-service` and `scripts/supervisor.sh` +
+     `scripts/supervisor-lib.sh`.
+  2. A stray root `WingmanQOL/` containing only `logs/` and
+     `tls/` (created by the 0.3.15 service, which was launched
+     with only the card root and 404'd the companion) does not
+     shadow a complete `autorun/WingmanQOL/`.
+  3. If both layouts are complete, the root layout wins.
+     That is the deterministic documented choice; remove or
+     rename the copy you do not want before booting.
+  4. The supervisor passes the actual mod folder explicitly
+     (`WINGMAN_MOD_DIR`) to the service and to stock/helper.
+     Companion, settings, TLS, logs, MCP-PC downloads,
+     snapshots and writes resolve under that folder only.
+     `.wmqol` sidecars under the card root stay allowed.
+- Stray-folder migration (manual, at install time only):
+  1. Nothing auto-moves or auto-deletes user files. The
+     supervisor only logs that a stray folder was detected.
+  2. With the card in the computer, look inside the stray
+     root `WingmanQOL/` first. Expect only `logs/` and `tls/`.
+  3. Copy (do not move yet) any `tls/` certificate/key and
+     any log you want to keep into
+     `autorun/WingmanQOL/tls/` and `autorun/WingmanQOL/logs/`,
+     without overwriting a certificate, key or
+     `settings.conf` that is already there. If both places
+     have a certificate/key pair, keep the pair from the
+     complete layout and set the stray pair aside; never mix
+     a certificate from one pair with a key from the other.
+  4. Verify: boot once, answer Yes to the first prompt,
+     confirm the companion loads over HTTP and HTTPS and the
+     log names `mod_dir=.../autorun/WingmanQOL`.
+  5. Only after that verification, remove the stray root
+     `WingmanQOL/` folder yourself. If it contains anything
+     other than `logs/`/`tls/`, stop and keep it until its
+     contents are identified.
+- Boot prompts:
+  1. Answer **Yes** to the first prompt.
+  2. If a second prompt appears, answer **No**. Stock is
+     already running from the first Yes, and the duplicate
+     guard refuses a second supervisor/stock launch.
+  3. No repo evidence proves a safe way to suppress the
+     second prompt or rename/hide `autorun.sh`, so neither
+     is done. The prompt is stock behaviour.
+- Splash (animated logo):
+  1. Frames are sent with `az0x-splashctl show-image --keep
+     --wait`; the final frame, or the static fallback image,
+     uses `--drop --wait` to release splash ownership.
+  2. Each call's stdout/stderr first line and exit code are
+     logged (`splash 0.3.16 ctl ...`), with one bounded retry
+     per frame, pacing between frames, a bounded total
+     budget, and the static fallback on failure.
+  3. Frame visibility on hardware is still a check, not a
+     claim, until the next Yes boot proves it.
+
 ## Plain warnings first
 
 - This build is a skeleton.

@@ -101,15 +101,76 @@ wm_verify_mod_pins() {
   return 0
 }
 
-# wm_write_allowed <card-root> <absolute-path>
-# Writes are allowed only inside <card-root>/WingmanQOL/ or to a
-# .wmqol sidecar under the card root. Traversal is refused.
+# --- 0.3.16 card layout detection ---
+# Two layouts are supported, both with autorun.sh at the card root:
+#   root layout:    <card>/WingmanQOL/
+#   autorun layout: <card>/autorun/WingmanQOL/  (Kramer's new card)
+# Hardware evidence (0.3.15): the service was launched with only the
+# card root, looked for <root>/WingmanQOL/companion, companion 404'd
+# on HTTP+HTTPS, and it created a stray root WingmanQOL/logs+tls.
+# That stray folder must never shadow the complete autorun layout.
+# Rule: a complete layout wins. If both are complete the choice is
+# deterministic: the root layout wins (documented in docs/INSTALL.md;
+# remove/rename one copy to change it). If neither is complete, the
+# layout with more completeness markers wins, ties go to root.
+wm_layout_complete() {
+  [ -f "$1/companion/index.html" ] && [ -f "$1/settings.conf" ] && \
+  [ -f "$1/mod-pins.conf" ] && [ -f "$1/wingman-service" ] && \
+  [ -f "$1/scripts/supervisor.sh" ] && [ -f "$1/scripts/supervisor-lib.sh" ]
+}
+wm_layout_score() {
+  _score=0
+  for _marker in companion/index.html settings.conf mod-pins.conf \
+      wingman-service scripts/supervisor.sh scripts/supervisor-lib.sh; do
+    [ -f "$1/$_marker" ] && _score=$(( _score + 1 ))
+  done
+  echo "$_score"
+}
+# wm_resolve_mod_dir <card-root>: echoes the chosen mod dir, or
+# nothing when neither layout exists.
+wm_resolve_mod_dir() {
+  _root_mod="$1/WingmanQOL"
+  _auto_mod="$1/autorun/WingmanQOL"
+  if wm_layout_complete "$_auto_mod" && ! wm_layout_complete "$_root_mod"; then
+    echo "$_auto_mod"; return 0
+  fi
+  if wm_layout_complete "$_root_mod"; then
+    echo "$_root_mod"; return 0
+  fi
+  if [ -d "$_root_mod" ] && [ -d "$_auto_mod" ]; then
+    if [ "$(wm_layout_score "$_auto_mod")" -gt "$(wm_layout_score "$_root_mod")" ]; then
+      echo "$_auto_mod"
+    else
+      echo "$_root_mod"
+    fi
+    return 0
+  fi
+  [ -d "$_auto_mod" ] && { echo "$_auto_mod"; return 0; }
+  [ -d "$_root_mod" ] && { echo "$_root_mod"; return 0; }
+  return 1
+}
+# wm_stray_root_mod <card-root> <chosen-mod-dir>: true when a stray
+# incomplete root WingmanQOL sits beside a chosen autorun layout.
+# Callers log it; nothing auto-deletes or auto-moves user files.
+wm_stray_root_mod() {
+  [ "$2" = "$1/autorun/WingmanQOL" ] && [ -d "$1/WingmanQOL" ] && \
+    ! wm_layout_complete "$1/WingmanQOL"
+}
+
+# wm_write_allowed <card-root> <absolute-path> [mod-dir]
+# Writes are allowed only inside the actual mod directory or to a
+# .wmqol sidecar under the card root. Traversal is refused. With an
+# explicit mod dir (0.3.16) a stray root WingmanQOL is NOT writable
+# when the mod lives in autorun/WingmanQOL; without one the legacy
+# root layout is assumed.
 wm_write_allowed() {
   _root=$1
   _path=$2
+  _mod=${3:-$_root/WingmanQOL}
+  case "$_mod" in */) _mod=${_mod%/} ;; esac
   case "$_path" in
     *".."*) return 1 ;;
-    "$_root"/WingmanQOL/*) return 0 ;;
+    "$_mod"/*) return 0 ;;
     "$_root"/*.wmqol) return 0 ;;
     *) return 1 ;;
   esac
@@ -120,6 +181,67 @@ wm_log() {
   _dir=$1; shift
   mkdir -p "$_dir/logs" 2>/dev/null
   printf '%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S' 2>/dev/null)" "$*" >> "$_dir/logs/supervisor.log"
+}
+
+
+# --- 0.3.15 duplicate-supervisor / shutdown guard ---
+# Hardware fault: a second autorun started from inside the
+# original stock process; systemd-run failed because the unit
+# name was taken and autorun fell through to exec a second
+# supervisor, which launched duplicate stock in a crash loop.
+# Atomic mkdir lock in /run (cleared each boot) held for the
+# supervisor lifetime; a second launch exits without touching
+# stock, splash, gadget, or companion.
+wm_supervisor_lock_dir() { echo "${WINGMAN_SUPERVISOR_LOCK:-${WINGMAN_RUN_DIR:-/run/wingman-qol}/supervisor.lock}"; }
+wm_pid_alive() { [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null; }
+wm_pid_is_supervisor() {
+  wm_pid_alive "$1" || return 1
+  if [ -r "/proc/$1/cmdline" ]; then
+    tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null | grep -q 'supervisor\.sh' || return 1
+  fi
+  return 0
+}
+wm_acquire_supervisor_lock() {
+  _lock=$(wm_supervisor_lock_dir); mkdir -p "$(dirname "$_lock")" 2>/dev/null || return 1
+  if mkdir "$_lock" 2>/dev/null; then echo $$ > "$_lock/pid"; WM_SUPERVISOR_LOCK_HELD=1; return 0; fi
+  # Contender may arrive between mkdir and pid write: wait briefly, never steal.
+  _tries=0; _pid=""
+  while [ "$_tries" -lt 20 ]; do
+    _pid=$(cat "$_lock/pid" 2>/dev/null || echo "")
+    [ -n "$_pid" ] && break
+    sleep 0.1 2>/dev/null || sleep 1; _tries=$(( _tries + 1 ))
+  done
+  if [ "$_pid" = "$$" ]; then WM_SUPERVISOR_LOCK_HELD=1; return 0; fi
+  if wm_pid_is_supervisor "$_pid"; then return 2; fi
+  [ -z "$_pid" ] && return 2
+  # Stale/reused pid: atomic rename reclaim, only one reclaimer wins.
+  _stale="$_lock.stale.$$"
+  mv "$_lock" "$_stale" 2>/dev/null || return 2
+  rm -rf "$_stale" 2>/dev/null
+  if mkdir "$_lock" 2>/dev/null; then echo $$ > "$_lock/pid"; WM_SUPERVISOR_LOCK_HELD=1; return 0; fi
+  return 2
+}
+wm_release_supervisor_lock() {
+  [ "${WM_SUPERVISOR_LOCK_HELD:-0}" = "1" ] || return 0
+  _lock=$(wm_supervisor_lock_dir); _pid=$(cat "$_lock/pid" 2>/dev/null || echo "")
+  [ "$_pid" = "$$" ] && rm -rf "$_lock" 2>/dev/null
+  WM_SUPERVISOR_LOCK_HELD=0
+}
+wm_supervisor_already_running() {
+  _lock=$(wm_supervisor_lock_dir); _pid=$(cat "$_lock/pid" 2>/dev/null || echo "")
+  [ -n "$_pid" ] && [ "$_pid" != "$$" ] && wm_pid_is_supervisor "$_pid"
+}
+# True when shutdown/reboot is in progress or supervisor got
+# TERM/INT: stock exit then must NOT relaunch or splash.
+wm_system_shutting_down() {
+  [ "${WM_SHUTDOWN_REQUESTED:-0}" = "1" ] && return 0
+  [ "${WINGMAN_SHUTTING_DOWN:-0}" = "1" ] && return 0
+  [ -e "${WINGMAN_SHUTDOWN_SCHEDULED:-/run/systemd/shutdown/scheduled}" ] && return 0
+  if command -v systemctl >/dev/null 2>&1; then
+    _state=$(systemctl is-system-running 2>/dev/null || echo "")
+    [ "$_state" = "stopping" ] && return 0
+  fi
+  return 1
 }
 
 # wm_capture_identity <mod-dir> [root-prefix]
@@ -415,25 +537,204 @@ wm_stop_stock_wait() {
 
 # wm_show_splash <mod-dir>
 # Reference-mod method on firmware 1.4: PNG through the stock splash
-# control socket, bounded wait so boot never hangs on splash.
-wm_show_splash() {
-  _dir=$1
-  _png=${WINGMAN_SPLASH_PNG:-$_dir/wingman-splash.png}
-  _socket=${WINGMAN_SPLASH_SOCKET:-/run/az0x-splash-control}
-  _ctl=${WINGMAN_SPLASH_CTL:-/usr/bin/az0x-splashctl}
-  if [ -f "$_png" ] && [ -x "$_ctl" ] && \
-     { [ -S "$_socket" ] || [ "${WINGMAN_SPLASH_FORCE:-0}" = "1" ]; }; then
-    "$_ctl" show-image --drop --wait "$_png" </dev/null >/dev/null 2>&1 &
-    _sp=$!
-    ( sleep "${WINGMAN_SPLASH_TIMEOUT_SECONDS:-5}"; kill "$_sp" 2>/dev/null ) &
-    _sg=$!
-    wait "$_sp" 2>/dev/null; _rc=$?
-    kill "$_sg" 2>/dev/null; wait "$_sg" 2>/dev/null
-    wm_log "$_dir" "splash shown via stock splash control rc=$_rc png=$_png"
-    return 0
+# control socket, at the same point as the pre-0.13.0 static
+# splash (stock stopped, before direct stock launch).
+# 0.3.14/0.3.15 diagnosis of the 0.13.0 hardware result (Yes answered,
+# no boot logo, straight to stock A01): the animated sequence
+# ran detached, so wm_show_splash returned at once and the
+# supervisor launched stock immediately; stock taking the
+# display races/overwrites any frames still being sent. The
+# first-boot marker was also created before the first frame,
+# a control failure broke the sequence with no static fallback
+# despite the old comment, and the only log lines could not
+# distinguish socket-absent, control failure, or frames sent.
+# No repo evidence shows the static splash was ever seen on
+# hardware either; it was method-aligned only. Root cause is
+# therefore not proven in the VM.
+# 0.3.14 fix, safest bounded form: sequence synchronously at
+# the static-splash point under one total budget (default 5s,
+# per-frame control timeout 1s), hold the final frame briefly
+# inside that budget, fall back to the static PNG on any
+# failure, consume the first-boot marker only after an attempt
+# with the socket present, briefly wait for the socket to
+# appear, and log one explicit result line per attempt. Stock
+# launch is delayed by at most the budget plus the socket
+# wait, and only while the splash route answers; failure never
+# blocks stock (callers use || true). Frame replacement and
+# visibility on hardware remain a check, not a claim.
+# wm_splash_ctl_once <ctl> <png> <timeout> <keep|drop> <mod-dir> <label> [wait|nowait]
+# One bounded az0x-splashctl call. Hardware evidence (0.3.15):
+# frame00 showed, frame01 + retry + static fallback all rc=1, 1/26
+# frames, stderr discarded, every call was --drop --wait.
+# az0x-splashctl help (hardware) offers --keep (default) / --drop
+# and --nowait / --wait. 0.3.16 design: animated frames use --keep
+# --wait so splash ownership is held across the sequence; the final
+# frame (or the static fallback) uses --drop --wait to release
+# ownership at the end. No other release command is known from repo
+# evidence, so --drop on the last shown image is the bounded
+# release. 0.3.17: stdout+stderr are captured per call and the
+# FULL sanitized output (bounded to 2000 chars, newlines folded)
+# is logged with rc/frame/mode/wait; the 0.3.16 first-line-only
+# log kept only a useless banner. On a frame failure a bounded
+# pacing/ownership probe ladder runs inside the same budget:
+# longer delay + same mode + --wait, then --keep --nowait, then
+# --drop --wait. Stock launch never depends on splash success.
+wm_splash_ctl_once() {
+  _ctl=$1; _png=$2; _timeout=${3:-1}; _mode=${4:-drop}
+  _logdir=${5:-}; _label=${6:-splash}; _waitmode=${7:-wait}
+  case "$_mode" in keep) _flag=--keep ;; *) _flag=--drop ;; esac
+  case "$_waitmode" in nowait) _wflag=--nowait ;; *) _wflag=--wait ;; esac
+  _out="${TMPDIR:-/tmp}/wingman-splash-ctl.$$.out"
+  : > "$_out" 2>/dev/null || _out=/dev/null
+  "$_ctl" show-image "$_flag" "$_wflag" "$_png" </dev/null >"$_out" 2>&1 &
+  _sp=$!
+  ( sleep "$_timeout"; kill "$_sp" 2>/dev/null ) &
+  _sg=$!
+  wait "$_sp" 2>/dev/null; _rc=$?
+  kill "$_sg" 2>/dev/null; wait "$_sg" 2>/dev/null
+  _full=""
+  if [ "$_out" != "/dev/null" ]; then
+    _full=$(tr -cd '\11\12\40-\176' < "$_out" 2>/dev/null \
+      | tr '\t' ' ' | awk 'NR>1{printf " | "} {printf "%s", $0}' \
+      | cut -c1-2000)
+    rm -f "$_out" 2>/dev/null
   fi
-  wm_log "$_dir" "splash not shown (png/socket/ctl unavailable) png=$_png socket=$_socket ctl=$_ctl"
-  return 1
+  [ -n "$_full" ] || _full="(none)"
+  if [ -n "$_logdir" ]; then
+    wm_log "$_logdir" "splash 0.3.21 ctl label=$_label mode=$_flag wait=$_wflag frame=$(basename "$_png") rc=$_rc output=[$_full]"
+  fi
+  return "$_rc"
+}
+# wm_splash_static <mod-dir> <ctl> <png> <label>: one bounded
+# static show with --drop (releases splash ownership) and an
+# explicit result log line. Returns the control exit code
+# (1 when the PNG is missing).
+wm_splash_static() {
+  if [ ! -f "$3" ]; then
+    wm_log "$1" "splash 0.3.21 result=not-shown reason=png-missing label=$4 png=$3"
+    return 1
+  fi
+  wm_splash_ctl_once "$2" "$3" "${WINGMAN_SPLASH_TIMEOUT_SECONDS:-2}" \
+    drop "$1" "$4"
+  _ss_rc=$?
+  wm_log "$1" "splash 0.3.21 result=static label=$4 rc=$_ss_rc png=$3"
+  return "$_ss_rc"
+}
+wm_show_splash() {
+  _sp_dir=$1
+  _sp_png=${WINGMAN_SPLASH_PNG:-$_sp_dir/wingman-splash.png}
+  _sp_frames=${WINGMAN_SPLASH_FRAMES:-$_sp_dir/splash-frames}
+  _sp_socket=${WINGMAN_SPLASH_SOCKET:-/run/az0x-splash-control}
+  _sp_ctl=${WINGMAN_SPLASH_CTL:-/usr/bin/az0x-splashctl}
+  _sp_marker=${WINGMAN_SPLASH_MARKER:-/run/wingman-splash-animated.done}
+  _sp_start=$(date +%s)
+  _sp_sock=absent
+  [ -S "$_sp_socket" ] && _sp_sock=present
+  [ "${WINGMAN_SPLASH_FORCE:-0}" = "1" ] && _sp_sock=forced
+  _sp_mark=absent
+  [ -e "$_sp_marker" ] && _sp_mark=present
+  wm_log "$_sp_dir" "splash 0.3.21 attempt socket=$_sp_sock path=$_sp_socket ctl=$_sp_ctl png=$_sp_png frames=$_sp_frames marker=$_sp_mark"
+  if [ ! -x "$_sp_ctl" ]; then
+    wm_log "$_sp_dir" "splash 0.3.21 result=not-shown reason=ctl-not-executable ctl=$_sp_ctl"
+    return 1
+  fi
+  if [ "$_sp_sock" = "absent" ]; then
+    _sp_wait=${WINGMAN_SPLASH_SOCKET_WAIT_SECONDS:-1}
+    case "$_sp_wait" in ''|*[!0-9]*) _sp_wait=1 ;; esac
+    _sp_deadline=$(( _sp_start + _sp_wait ))
+    while [ ! -S "$_sp_socket" ] && [ "$(date +%s)" -lt "$_sp_deadline" ]; do
+      sleep 0.1 2>/dev/null || sleep 1
+    done
+    if [ -S "$_sp_socket" ]; then
+      _sp_sock=present-after-wait
+    else
+      # Marker deliberately not consumed: a later call this
+      # boot (stock restart) may find the socket present.
+      wm_log "$_sp_dir" "splash 0.3.21 result=not-shown reason=socket-absent waited=$(( $(date +%s) - _sp_start ))s path=$_sp_socket"
+      return 1
+    fi
+  fi
+  if [ "${WINGMAN_SPLASH_ANIMATE:-1}" = "1" ] && [ ! -e "$_sp_marker" ] && \
+     [ -f "$_sp_frames/frame-00.png" ] && [ -f "$_sp_frames/frame-25.png" ]; then
+    _sp_budget=${WINGMAN_SPLASH_BUDGET_SECONDS:-8}
+    case "$_sp_budget" in ''|*[!0-9]*|0) _sp_budget=5 ;; esac
+    _sp_deadline=$(( $(date +%s) + _sp_budget ))
+    _sp_total=0
+    for _sp_frame in "$_sp_frames"/frame-*.png; do
+      [ -f "$_sp_frame" ] && _sp_total=$(( _sp_total + 1 ))
+    done
+    _sp_sent=0; _sp_first_rc=none; _sp_last_rc=0; _sp_index=0
+    for _sp_frame in "$_sp_frames"/frame-*.png; do
+      [ -f "$_sp_frame" ] || continue
+      _sp_index=$(( _sp_index + 1 ))
+      [ "$(date +%s)" -lt "$_sp_deadline" ] || break
+      # --keep for every frame except the last, which releases
+      # ownership with --drop. Retry keeps the same mode.
+      if [ "$_sp_index" -ge "$_sp_total" ]; then _sp_mode=drop; else _sp_mode=keep; fi
+      wm_splash_ctl_once "$_sp_ctl" "$_sp_frame" 2 "$_sp_mode" \
+        "$_sp_dir" "frame-$_sp_index/$_sp_total"
+      _sp_last_rc=$?
+      if [ "$_sp_last_rc" -ne 0 ]; then
+        # Bounded pacing/ownership probe ladder (0.3.17), all
+        # inside the total budget, full output logged per call:
+        # a. longer delay, same mode, --wait
+        # b. --keep --nowait
+        # c. --drop --wait (releases ownership; later frames
+        #    re-acquire with --keep if this succeeds)
+        wm_log "$_sp_dir" "splash 0.3.21 frame-probe frame=$_sp_frame rc=$_sp_last_rc sent=$_sp_sent/$_sp_total ladder=delay-wait,keep-nowait,drop-wait"
+        sleep 0.5 2>/dev/null || sleep 1
+        if [ "$(date +%s)" -lt "$_sp_deadline" ]; then
+          wm_splash_ctl_once "$_sp_ctl" "$_sp_frame" 2 "$_sp_mode" \
+            "$_sp_dir" "frame-$_sp_index/$_sp_total-probe-delay" wait
+          _sp_last_rc=$?
+        fi
+        if [ "$_sp_last_rc" -ne 0 ] && [ "$(date +%s)" -lt "$_sp_deadline" ]; then
+          sleep 0.25 2>/dev/null || true
+          wm_splash_ctl_once "$_sp_ctl" "$_sp_frame" 2 keep \
+            "$_sp_dir" "frame-$_sp_index/$_sp_total-probe-nowait" nowait
+          _sp_last_rc=$?
+        fi
+        if [ "$_sp_last_rc" -ne 0 ] && [ "$(date +%s)" -lt "$_sp_deadline" ]; then
+          sleep 0.25 2>/dev/null || true
+          wm_splash_ctl_once "$_sp_ctl" "$_sp_frame" 2 drop \
+            "$_sp_dir" "frame-$_sp_index/$_sp_total-probe-drop" wait
+          _sp_last_rc=$?
+        fi
+      fi
+      [ "$_sp_sent" -eq 0 ] && [ "$_sp_index" -eq 1 ] && _sp_first_rc=$_sp_last_rc
+      [ "$_sp_last_rc" -eq 0 ] || break
+      _sp_sent=$(( _sp_sent + 1 ))
+      # Pacing between frames only, inside the total budget.
+      if [ "$_sp_index" -lt "$_sp_total" ]; then
+        sleep "${WINGMAN_SPLASH_FRAME_DELAY:-0.09}" 2>/dev/null || true
+      fi
+    done
+    # Attempt with socket present is consumed, success or not,
+    # so stock restarts this boot use the quick static path.
+    : > "$_sp_marker" 2>/dev/null || true
+    if [ "$_sp_sent" -gt 0 ]; then
+      if [ "$_sp_sent" -lt "$_sp_total" ]; then
+        # Incomplete sequence still holds ownership (--keep):
+        # static fallback with --drop releases it.
+        wm_splash_static "$_sp_dir" "$_sp_ctl" "$_sp_png" animated-incomplete-fallback || true
+      else
+        _sp_hold=${WINGMAN_SPLASH_HOLD_SECONDS:-1}
+        _sp_remain=$(( _sp_deadline - $(date +%s) ))
+        if [ "$_sp_remain" -gt 0 ]; then
+          case "$_sp_hold" in ''|*[!0-9]*) _sp_hold=1 ;; esac
+          [ "$_sp_hold" -gt "$_sp_remain" ] && _sp_hold=$_sp_remain
+          [ "$_sp_hold" -gt 0 ] && { sleep "$_sp_hold" 2>/dev/null || true; }
+        fi
+      fi
+      wm_log "$_sp_dir" "splash 0.3.21 result=animated frames_sent=$_sp_sent/$_sp_total first_rc=$_sp_first_rc last_rc=$_sp_last_rc socket=$_sp_sock elapsed=$(( $(date +%s) - _sp_start ))s budget=${_sp_budget}s"
+      return 0
+    fi
+    wm_log "$_sp_dir" "splash 0.3.21 result=animated-failed frames_sent=0/$_sp_total first_rc=$_sp_first_rc last_rc=$_sp_last_rc socket=$_sp_sock elapsed=$(( $(date +%s) - _sp_start ))s"
+    wm_splash_static "$_sp_dir" "$_sp_ctl" "$_sp_png" animated-failed-fallback
+    return $?
+  fi
+  wm_splash_static "$_sp_dir" "$_sp_ctl" "$_sp_png" static
+  return $?
 }
 
 # wm_protect_temp_project <mod-dir>
@@ -441,10 +742,12 @@ wm_show_splash() {
 # temp folder and put a small decoy project in the stock place,
 # so a plain stock boot cannot delete mod-only samples.
 # Fail-closed: without a decoy asset nothing is moved.
-# Deviation flagged: no independently created valid empty
-# 1.4.0.8 decoy .xpj is shipped yet, and the helper does not
-# yet reopen the protected temp project, so protection stays
-# inactive until both exist (see PINNING-EVIDENCE-PLAN.md).
+# Deviation flagged (0.10.0): the authored decoy was rejected
+# by stock on hardware 13 Dec 2026 (Error loading project), so
+# protection is INACTIVE by default and only runs when
+# WINGMAN_DECOY_PROTECTION=1 is set explicitly after a valid
+# decoy is proven in a throwaway test. WINGMAN_STOCKTEMP=1
+# also skips, as before. Stock temp is left untouched.
 wm_protect_temp_project() {
   _dir=$1
   _stock_tp=${WINGMAN_STOCK_TEMP_DIR:-/data/TempProjects}
@@ -453,6 +756,14 @@ wm_protect_temp_project() {
   WINGMAN_TEMP_PROJECT_DIR=""
   if [ "${WINGMAN_STOCKTEMP:-0}" = "1" ]; then
     wm_log "$_dir" "temp project protection skipped by WINGMAN_STOCKTEMP=1"
+    return 0
+  fi
+  if [ "${WINGMAN_DECOY_PROTECTION:-0}" != "1" ]; then
+    wm_log "$_dir" "temp project protection inactive by default (authored decoy rejected on hardware 13 Dec 2026); stock temp left untouched"
+    return 0
+  fi
+  if [ "${WINGMAN_DECOY_PROVEN:-0}" != "1" ]; then
+    wm_log "$_dir" "temp project protection refused: decoy not proven in a throwaway hardware test (tools/decoy-proof.py); stock temp left untouched"
     return 0
   fi
   if [ ! -f "$_decoy" ]; then
@@ -483,19 +794,54 @@ wm_protect_temp_project() {
   return 0
 }
 
+# wm_default_on_mode <settings-file> <key-regex>
+# Echoes on, off, or invalid. Default-on features (capture
+# preload and USB MAC pinning set the precedent): installs
+# preserve the existing settings.conf, which predates new
+# keys, so an absent key or true means on, false is the only
+# off switch, and any other value fails closed (off) instead
+# of guessing.
+wm_default_on_mode() {
+  _value=$(wm_setting_value "$1" "$2")
+  case "$_value" in
+    ''|true) echo on ;;
+    false) echo off ;;
+    *) echo invalid ;;
+  esac
+}
+# Ask-once (0.3.21): relaunched stock does not re-ask the
+# autorun question; helper.ask_once=false turns it off and
+# the second prompt returns (answer No, duplicate guard).
+# autorun.sh itself is never renamed/hidden/touched.
+wm_ask_once_mode() { wm_default_on_mode "$1" 'helper\.ask_once'; }
+# Reboot B2 (0.3.21): shutdown prompt B1 No / B2 Reboot /
+# B3 Yes; helper.reboot_b2=false turns it off and B2 in the
+# prompt stays ignored by stock, exactly as stock ships.
+wm_reboot_b2_mode() { echo disabled; } # 0.3.21 hold: any helper.reboot_b2 value is ignored
+
 # wm_stock_env_synth <mod-dir>
-# Sets _synth/_enable from explicit measured B2 arming settings.
+# Sets _synth/_enable from explicit surface arming settings.
+# General arming (0.10.0): helper.enabled=true AND
+# helper.synthetic_surface=true. Legacy B2 arming
+# (helper.synthetic_b2=true AND helper.b2_note=13) also arms
+# the general path, because B2 is one of the measured controls
+# and Kramer's card already carries those settings; the log
+# says which route armed it. Anything else stays off.
 wm_stock_env_synth() {
   _synth=0; _enable=0
   _arm_enabled=$(wm_setting_value "$1/settings.conf" 'helper\.enabled')
+  _arm_surface=$(wm_setting_value "$1/settings.conf" 'helper\.synthetic_surface')
   _arm_synth=$(wm_setting_value "$1/settings.conf" 'helper\.synthetic_b2')
   _arm_note=$(wm_setting_value "$1/settings.conf" 'helper\.b2_note')
-  if [ "$_arm_enabled" = "true" ] && [ "$_arm_synth" = "true" ] && \
+  if [ "$_arm_enabled" = "true" ] && [ "$_arm_surface" = "true" ]; then
+    _synth=1; _enable=1
+    wm_log "$1" "helper synthetic surface armed by settings (measured identities, one action, trigger file)"
+  elif [ "$_arm_enabled" = "true" ] && [ "$_arm_synth" = "true" ] && \
      [ "$_arm_note" = "13" ]; then
     _synth=1; _enable=1
-    wm_log "$1" "helper synthetic B2 armed by settings (note 13 channel 1, single press, trigger file)"
+    wm_log "$1" "helper synthetic surface armed by legacy B2 settings (note 13 channel 1, measured identities, trigger file)"
   else
-    wm_log "$1" "helper synthetic B2 off (settings do not explicitly arm measured note 13) settings=$1/settings.conf parsed enabled=[$_arm_enabled] synthetic_b2=[$_arm_synth] b2_note=[$_arm_note]"
+    wm_log "$1" "helper synthetic surface off (settings do not explicitly arm it) settings=$1/settings.conf parsed enabled=[$_arm_enabled] synthetic_surface=[$_arm_surface] synthetic_b2=[$_arm_synth] b2_note=[$_arm_note]"
   fi
 }
 
@@ -509,16 +855,31 @@ wm_launch_stock_direct() {
   _surface=$(wm_resolve_surface_path || echo auto)
   wm_log "$_dir" "helper capture surface resolved by name: $_surface"
   wm_stock_env_synth "$_dir"
+  # Ask-once + Reboot B2 (0.3.21): default on when the keys are
+  # absent (preserved settings.conf predates them); false or an
+  # invalid value is off. Only this relaunched stock process
+  # gets the flags -- the boot stock that asked first, and the
+  # plain fallback below, never do. The helper re-checks the
+  # firmware fingerprint before acting on either flag.
+  _ask_once_mode=$(wm_ask_once_mode "$_dir/settings.conf")
+  _reboot_b2_mode=$(wm_reboot_b2_mode "$_dir/settings.conf")
+  _ask_once=0; [ "$_ask_once_mode" = "on" ] && _ask_once=1
+  _reboot_b2=0; [ "$_reboot_b2_mode" = "on" ] && _reboot_b2=1
+  wm_log "$_dir" "ask-once mode=$_ask_once_mode env=$_ask_once (helper.ask_once; absent/true=on, false/invalid=off; autorun.sh untouched) reboot-b2 mode=$_reboot_b2_mode env=$_reboot_b2 (held until after all phases; any helper.reboot_b2 value ignored; stock shutdown prompt only)"
   rm -f /tmp/wingman-helper-trigger 2>/dev/null || true
-  wm_log "$_dir" "direct launch bare stock binary cmd=$_app setarch=-R preload=$_preload synthetic_b2=$_synth"
+  wm_log "$_dir" "direct launch bare stock binary cmd=$_app setarch=-R preload=$_preload synthetic_surface=$_synth ask_once=$_ask_once reboot_b2=$_reboot_b2"
   ( ulimit -s 1024 2>/dev/null || true
     LD_PRELOAD="$_preload" MALLOC_ARENA_MAX=1 \
     WINGMAN_HELPER_CAPTURE=1 WINGMAN_HELPER_CAPTURE_LOG="$_caplog" \
     WINGMAN_HELPER_ENABLE="$_enable" WINGMAN_HELPER_SYNTH_B2="$_synth" \
+    WINGMAN_HELPER_SYNTH_SURFACE="$_synth" \
+    WINGMAN_HELPER_ASK_ONCE="$_ask_once" \
+    WINGMAN_HELPER_REBOOT_B2="$_reboot_b2" \
     WINGMAN_HELPER_B2_NOTE=13 WINGMAN_HELPER_B2_CHANNEL=0 \
     WINGMAN_HELPER_TRIGGER_PATH=/tmp/wingman-helper-trigger \
     WINGMAN_HELPER_SURFACE_PATH="$_surface" \
     WINGMAN_TEMP_PROJECT_DIR="${WINGMAN_TEMP_PROJECT_DIR:-}" \
+    WINGMAN_CARD_ROOT="${WINGMAN_CARD_ROOT:-}" WINGMAN_MOD_DIR="$_dir" \
     WINGMAN_FIRMWARE="$_fw" WINGMAN_STOCK_BINARY_HASH="$_hash" \
     exec "${WINGMAN_SETARCH:-setarch}" -R -- "$_app" )
 }
@@ -532,8 +893,11 @@ wm_launch_stock_plain() {
   ( ulimit -s 1024 2>/dev/null || true
     unset LD_PRELOAD WINGMAN_HELPER_CAPTURE WINGMAN_HELPER_CAPTURE_LOG \
       WINGMAN_HELPER_ENABLE WINGMAN_HELPER_SYNTH_B2 \
+      WINGMAN_HELPER_SYNTH_SURFACE \
+      WINGMAN_HELPER_ASK_ONCE WINGMAN_HELPER_REBOOT_B2 \
       WINGMAN_HELPER_B2_NOTE WINGMAN_HELPER_B2_CHANNEL \
       WINGMAN_HELPER_TRIGGER_PATH WINGMAN_HELPER_SURFACE_PATH
+    WINGMAN_CARD_ROOT="${WINGMAN_CARD_ROOT:-}" WINGMAN_MOD_DIR="$_dir" \
     MALLOC_ARENA_MAX=1 exec "${WINGMAN_SETARCH:-setarch}" -R -- "$_app" )
 }
 
@@ -548,6 +912,8 @@ wm_supervise_plain_stock() {
     wm_log "$_dir" "dry-run: plain stock own-launch plan"
     return 0
   fi
+  wm_system_shutting_down && { wm_log "$_dir" "shutdown in progress; plain stock not launched"; return 0; }
+  if wm_stock_process_seen; then wm_log "$_dir" "stock already running; refusing duplicate plain launch"; return 0; fi
   wm_show_splash "$_dir" || true
   while :; do
     _start=$(date +%s)
@@ -559,7 +925,11 @@ wm_supervise_plain_stock() {
       "$(date '+%Y-%m-%dT%H:%M:%S' 2>/dev/null)" "$_rc" "$_dur" \
       >> "$_dir/logs/last-exit.log"
     wm_log "$_dir" "plain stock exited rc=$_rc duration=${_dur}s"
+    if wm_system_shutting_down || [ "$_rc" -eq 0 ]; then wm_log "$_dir" "intentional/shutdown plain stock exit rc=$_rc; not relaunching, no splash"; return 0; fi
     _runs=$(( _runs + 1 ))
+    if [ "$_dur" -lt 120 ]; then _short=$(( ${_short:-0} + 1 )); else _short=0; fi
+    if [ "${_short:-0}" -ge 5 ]; then wm_log "$_dir" "plain stock short-run cap reached; stopping relaunch loop"; return "$_rc"; fi
+    if wm_stock_process_seen; then wm_log "$_dir" "another stock already running; refusing duplicate plain restart"; return 0; fi
     if [ "$_limit" -gt 0 ] 2>/dev/null && [ "$_runs" -ge "$_limit" ]; then
       return "$_rc"
     fi
@@ -579,7 +949,11 @@ wm_supervise_stock_loop() {
   _threshold=${WINGMAN_SHORT_RUN_SECONDS:-120}
   _max=${WINGMAN_MAX_SHORT_RUNS:-2}
   _count=0
-  wm_stop_stock_wait "$_dir" "$_svc" "$_wait" || wm_log "$_dir" "WARNING stock still seen after stop wait; direct launch anyway"
+  if ! wm_stop_stock_wait "$_dir" "$_svc" "$_wait"; then
+    wm_log "$_dir" "stock still running after stop wait; refusing duplicate direct launch (duplicate guard)"
+    return 0
+  fi
+  wm_system_shutting_down && { wm_log "$_dir" "shutdown in progress; stock not launched"; return 0; }
   wm_show_splash "$_dir" || true
   wm_protect_temp_project "$_dir" || true
   while :; do
@@ -592,20 +966,23 @@ wm_supervise_stock_loop() {
       "$(date '+%Y-%m-%dT%H:%M:%S' 2>/dev/null)" "$_rc" "$_dur" "$_threshold" \
       >> "$_dir/logs/last-exit.log"
     wm_log "$_dir" "stock exited rc=$_rc duration=${_dur}s"
+    if wm_system_shutting_down || [ "$_rc" -eq 0 ]; then wm_log "$_dir" "intentional/shutdown stock exit rc=$_rc; not relaunching, no splash"; return 0; fi
     _count=$(wm_next_short_count "$_count" "$_dur" "$_threshold")
     if wm_should_fallback "$_count" "$_max"; then
       wm_log "$_dir" "two short runs fallback to plain stock own launch"
       wm_supervise_plain_stock "$_dir" "$_app"
       return $?
     fi
+    if wm_stock_process_seen; then wm_log "$_dir" "another stock process already running; refusing duplicate restart"; return 0; fi
     wm_log "$_dir" "restarting stock with helper (short count $_count)"
     wm_show_splash "$_dir" || true
     sleep 1
   done
 }
 
-# --- USB gadget MAC stability (0.9.2, Kramer confirmed 13 Dec
-# 2026: unit MAC should not change across boots) ---
+# --- USB gadget MAC pinning (0.11.0; Kramer directed 14 Dec
+# 2026 to move back to pinning on after three measured wedge
+# boots with pinning off) ---
 # Reference-mod method: bind-mount a modified gadget scheme, refuse
 # while the MPC app runs, restart the gadget once early before
 # stock launch, verify, failure returns to the stock scheme.
@@ -682,27 +1059,61 @@ wm_find_gadget_scheme() {
 
 # wm_patch_scheme_dev_addr <stock-scheme> <modified-out> <mac>
 # Copies the scheme patching only dev_addr. Handles
-# dev_addr=MAC, dev_addr: MAC, "dev_addr": "MAC", dev_addr MAC.
-# With no dev_addr entry, inserts dev_addr=MAC after a
-# host_addr= line (same key=value scheme style). Fails closed
-# when neither anchor exists or the result lacks the fixed MAC.
+# dev_addr=MAC, dev_addr: MAC, "dev_addr": "MAC", dev_addr MAC,
+# and a quoted placeholder value. With no dev_addr entry, inserts
+# one after the host_addr line in the same style as that line.
+# The real stock scheme is libconfig style, for example:
+#   host_addr = "@@MAC_ADDRESS@@";
+# so the inserted line must be, with the same indentation:
+#   dev_addr = "02:57:51:4d:50:43";
+# Inserting a bare dev_addr=MAC line there made the gadget setup
+# program reject the whole modified scheme on hardware in
+# 0.11.0, so pinning never actually happened on that boot.
+# Fails closed when neither anchor exists or the result lacks
+# the fixed MAC.
 wm_patch_scheme_dev_addr() {
   _src=$1; _dst=$2; _mac=$3
   [ -f "$_src" ] || return 1
   sed -E \
     -e "s/(\"?dev_addr\"?[[:space:]]*[:=][[:space:]]*\"?)[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}/\1$_mac/g" \
     -e "s/(dev_addr[[:space:]]+)[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}/\1$_mac/g" \
+    -e "s/(dev_addr[[:space:]]*=[[:space:]]*\")[^\"]*\"/\1$_mac\"/g" \
     "$_src" > "$_dst" 2>/dev/null || return 1
   if ! grep -q -i "dev_addr[^0-9A-Fa-f]*$_mac" "$_dst" 2>/dev/null; then
     if grep -q -E '^[[:space:]]*"?host_addr"?[[:space:]]*[:=]' "$_src" 2>/dev/null; then
       awk -v mac="$_mac" '
         { print }
         !done && $0 ~ /^[[:space:]]*"?host_addr"?[[:space:]]*[:=]/ {
-          print "dev_addr=" mac; done=1 }' "$_src" > "$_dst" 2>/dev/null \
+          match($0, /^[[:space:]]*/)
+          indent = substr($0, 1, RLENGTH)
+          if ($0 ~ /"host_addr"[[:space:]]*:/)
+            print indent "\"dev_addr\": \"" mac "\","
+          else if ($0 ~ /host_addr[[:space:]]*=[[:space:]]*"/)
+            print indent "dev_addr = \"" mac "\";"
+          else
+            print "dev_addr=" mac
+          done=1 }' "$_src" > "$_dst" 2>/dev/null \
         || return 1
     fi
   fi
   grep -q -i "dev_addr[^0-9A-Fa-f]*$_mac" "$_dst" 2>/dev/null
+}
+
+# wm_fixed_mac_mode <settings-file>
+# Echoes on, off, or invalid. Pinning is the shipped default:
+# an absent usb.fixed_mac key and usb.fixed_mac=true both mean
+# on, usb.fixed_mac=false is the only off switch, and any other
+# value fails closed instead of guessing.
+wm_fixed_mac_mode() { wm_default_on_mode "$1" 'usb\.fixed_mac'; }
+
+# wm_wedge_evidence <mod-dir> <mode> <result> <fixed> [identities]
+# One plain boot-evidence line for the repeated-reboot wedge
+# count. It records the pinning condition and the outcome, but
+# it does not claim the wedge is solved; that claim needs ten
+# consecutive clean reboots with no replug.
+wm_wedge_evidence() {
+  _dir=$1; _mode=$2; _result=$3; _fixed=$4; _ids=${5:-$(wm_gadget_identities)}
+  wm_log "$_dir" "wedge measurement boot evidence: mac_pinning=$_mode result=$_result fixed_dev_addr=$_fixed identities $_ids"
 }
 
 # wm_gadget_mac_stabilize <mod-dir>
@@ -711,20 +1122,29 @@ wm_patch_scheme_dev_addr() {
 # (unmount + one gadget restart) and returns non-zero.
 wm_gadget_mac_stabilize() {
   _dir=$1
-  if [ "$(wm_setting_value "$_dir/settings.conf" 'usb\.fixed_mac')" = "false" ]; then
-    wm_log "$_dir" "gadget MAC stability off by usb.fixed_mac=false; identities $(wm_gadget_identities)"
-    return 0
-  fi
+  _mode=$(wm_fixed_mac_mode "$_dir/settings.conf")
   _fixed=$(wm_setting_value "$_dir/settings.conf" 'usb\.dev_addr')
   [ -n "$_fixed" ] || _fixed=${WINGMAN_GADGET_DEV_ADDR:-02:57:51:4d:50:43}
   _fixed=$(printf '%s' "$_fixed" | tr 'A-F' 'a-f')
+  if [ "$_mode" = "off" ]; then
+    wm_log "$_dir" "gadget MAC pinning off by usb.fixed_mac=false; identities $(wm_gadget_identities)"
+    wm_wedge_evidence "$_dir" off off "$_fixed"
+    return 0
+  fi
+  if [ "$_mode" != "on" ]; then
+    wm_log "$_dir" "gadget MAC pinning refused: usb.fixed_mac value is invalid; stock scheme untouched"
+    wm_wedge_evidence "$_dir" invalid refused-invalid-setting "$_fixed"
+    return 1
+  fi
   if ! wm_valid_mac "$_fixed"; then
-    wm_log "$_dir" "gadget MAC stability refused: usb.dev_addr=[$_fixed] is not a locally administered unicast MAC; stock scheme untouched"
+    wm_log "$_dir" "gadget MAC pinning refused: usb.dev_addr=[$_fixed] is not a locally administered unicast MAC; stock scheme untouched"
+    wm_wedge_evidence "$_dir" on refused-invalid-address "$_fixed"
     return 1
   fi
   _run=${WINGMAN_RUN_DIR:-/run/wingman-qol}
   if [ -f "$_run/gadget-mac.done" ]; then
-    wm_log "$_dir" "gadget MAC stability already done this boot; identities $(wm_gadget_identities)"
+    wm_log "$_dir" "gadget MAC pinning already done this boot; identities $(wm_gadget_identities)"
+    wm_wedge_evidence "$_dir" on already-done "$_fixed"
     return 0
   fi
   _before=$(wm_gadget_identities)
@@ -732,22 +1152,26 @@ wm_gadget_mac_stabilize() {
   case "$_before" in
     *"dev_addr=$_fixed "*)
       wm_log "$_dir" "gadget dev_addr already fixed at $_fixed; no scheme change, no gadget restart"
+      wm_wedge_evidence "$_dir" on already-fixed "$_fixed" "$_before"
       mkdir -p "$_run" 2>/dev/null && : > "$_run/gadget-mac.done" 2>/dev/null
       return 0 ;;
   esac
   if wm_stock_process_seen; then
-    wm_log "$_dir" "gadget MAC stability refused while stock app runs (Reference-mod method); stock scheme untouched"
+    wm_log "$_dir" "gadget MAC pinning refused while stock app runs (Reference-mod method); stock scheme untouched"
+    wm_wedge_evidence "$_dir" on refused-stock-running "$_fixed" "$_before"
     return 1
   fi
   _scheme=$(wm_find_gadget_scheme || echo "")
   if [ -z "$_scheme" ]; then
-    wm_log "$_dir" "gadget MAC stability inactive: stock gadget scheme not found (set GADGET_SCHEME in supervisor.conf); stock scheme fallback, identities $_before"
+    wm_log "$_dir" "gadget MAC pinning inactive: stock gadget scheme not found (set GADGET_SCHEME in supervisor.conf); stock scheme fallback, identities $_before"
+    wm_wedge_evidence "$_dir" on inactive-scheme-not-found "$_fixed" "$_before"
     return 1
   fi
   mkdir -p "$_run" 2>/dev/null || return 1
   _modified="$_run/gadget-scheme.wingman"
   if ! wm_patch_scheme_dev_addr "$_scheme" "$_modified" "$_fixed"; then
-    wm_log "$_dir" "gadget MAC stability inactive: scheme $_scheme has no patchable dev_addr/host_addr anchor; stock scheme fallback"
+    wm_log "$_dir" "gadget MAC pinning inactive: scheme $_scheme has no patchable dev_addr/host_addr anchor; stock scheme fallback"
+    wm_wedge_evidence "$_dir" on inactive-scheme-unpatchable "$_fixed" "$_before"
     return 1
   fi
   _mount=${WINGMAN_MOUNT_CMD:-mount}
@@ -755,7 +1179,8 @@ wm_gadget_mac_stabilize() {
   _systemctl=${WINGMAN_SYSTEMCTL:-systemctl}
   _svc=${WINGMAN_GADGET_SERVICE:-${GADGET_SERVICE:-az0x-usb-gadget@ac50.service}}
   if ! "$_mount" --bind "$_modified" "$_scheme" 2>/dev/null; then
-    wm_log "$_dir" "gadget MAC stability failed: bind-mount of modified scheme over $_scheme failed; stock scheme fallback"
+    wm_log "$_dir" "gadget MAC pinning failed: bind-mount of modified scheme over $_scheme failed; stock scheme fallback"
+    wm_wedge_evidence "$_dir" on failed-bind-mount "$_fixed" "$_before"
     return 1
   fi
   wm_log "$_dir" "gadget scheme bind-mounted modified=$_modified over stock=$_scheme; restarting gadget once service=$_svc"
@@ -768,16 +1193,19 @@ wm_gadget_mac_stabilize() {
     case "$_after" in
       *"dev_addr=$_fixed "*)
         wm_log "$_dir" "gadget identities after: $_after"
-        wm_log "$_dir" "gadget MAC stability verified: dev_addr=$_fixed every boot, single early gadget restart"
+        wm_log "$_dir" "gadget MAC pinning verified: dev_addr=$_fixed every boot, single early gadget restart"
+        wm_wedge_evidence "$_dir" on verified "$_fixed" "$_after"
         : > "$_run/gadget-mac.done" 2>/dev/null
         return 0 ;;
     esac
     [ "$_elapsed" -ge "$_verify" ] && break
     sleep 1; _elapsed=$(( _elapsed + 1 ))
   done
-  wm_log "$_dir" "gadget MAC stability verify failed after ${_verify}s: identities $_after; returning to stock scheme"
+  wm_log "$_dir" "gadget MAC pinning verify failed after ${_verify}s: identities $_after; returning to stock scheme"
   "$_umount" "$_scheme" 2>/dev/null
   "$_systemctl" restart "$_svc" 2>/dev/null
-  wm_log "$_dir" "gadget stock scheme fallback done; identities $(wm_gadget_identities)"
+  _fallback_ids=$(wm_gadget_identities)
+  wm_log "$_dir" "gadget stock scheme fallback done; identities $_fallback_ids"
+  wm_wedge_evidence "$_dir" on fallback-stock-scheme "$_fixed" "$_fallback_ids"
   return 1
 }

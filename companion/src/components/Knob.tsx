@@ -21,6 +21,13 @@ export interface KnobProps {
   step?: number;
   defaultValue?: number;
   size?: 'standard' | 'small';
+  /** Explicit rendered diameter in px (front-panel / inspector).
+   *  The pointer and arc are drawn in an SVG viewBox, so they scale
+   *  with this size instead of using fixed-pixel offsets. */
+  sizePx?: number;
+  hideLabel?: boolean;
+  hideReadout?: boolean;
+  tone?: 'dark' | 'panel';
   bipolar?: boolean;
   format?: (v: number) => string;
   onChange: (v: number) => void;
@@ -30,9 +37,11 @@ export interface KnobProps {
 const clamp = (v: number, lo: number, hi: number) =>
   Math.max(lo, Math.min(hi, v));
 
-// Arc geometry: 270-degree sweep starting at 135 degrees (7:30 position).
-const START = 135;
-const SWEEP = 270;
+// Bounded-knob geometry: minimum at 7:00, centre at 12:00,
+// maximum at 5:00. Angles are clockwise from 12:00, so this is
+// a 300-degree sweep from -150 degrees through 0 to +150.
+const START = -150;
+const SWEEP = 300;
 function polar(cx: number, cy: number, r: number, deg: number) {
   const rad = ((deg - 90) * Math.PI) / 180;
   return [cx + r * Math.cos(rad), cy + r * Math.sin(rad)] as const;
@@ -49,8 +58,9 @@ function arcPath(cx: number, cy: number, r: number, fromDeg: number, toDeg: numb
 export default function Knob({
   label, value, min, max, step, defaultValue, size = 'standard',
   bipolar = false, format, onChange, ariaLabel,
+  sizePx, hideLabel = false, hideReadout = false, tone = 'dark',
 }: KnobProps) {
-  const px = size === 'small' ? 35 : 45;
+  const px = sizePx ?? (size === 'small' ? 35 : 45);
   const range = max - min;
   const fineStep = step ?? range / 100;
   const reset = defaultValue ?? (bipolar ? (min + max) / 2 : min);
@@ -117,7 +127,7 @@ export default function Knob({
 
   return (
     <div className={`knob-wrap knob-${size}`}>
-      <span className="knob-label">{label}</span>
+      {!hideLabel && <span className="knob-label">{label}</span>}
       <div
         ref={knobRef}
         className="knob"
@@ -129,7 +139,7 @@ export default function Knob({
         aria-valuenow={Math.round(value * 1000) / 1000}
         aria-valuetext={readout}
         title={`${label}: ${readout} — wheel or drag, Shift for fine, double-click to reset`}
-        style={{ width: px, height: px }}
+        style={{ width: px, height: px, maxWidth: '100%' }}
         onPointerDown={(e) => {
           (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
           drag.current = { y: e.clientY, value };
@@ -160,24 +170,24 @@ export default function Knob({
           }
         }}
       >
-        <svg width={px} height={px} viewBox={`0 0 ${px} ${px}`} aria-hidden>
+        <svg width="100%" height="100%" viewBox={`0 0 ${px} ${px}`} aria-hidden>
           <path d={arcPath(c, c, rArc, START, START + SWEEP)}
-            fill="none" stroke="#313949" strokeWidth={3} strokeLinecap="round" />
+            fill="none" stroke={tone === 'panel' ? '#b3aa99' : '#313949'} strokeWidth={Math.max(2, px * 0.045)} strokeLinecap="round" />
           <path
             d={bipolar
               ? arcPath(c, c, rArc, Math.min(centreAngle, angle), Math.max(centreAngle, angle))
               : arcPath(c, c, rArc, START, angle)}
-            fill="none" stroke="#f5c542" strokeWidth={3} strokeLinecap="round" />
+            fill="none" stroke={tone === 'panel' ? '#c84b24' : '#f5c542'} strokeWidth={Math.max(2, px * 0.045)} strokeLinecap="round" />
           {bipolar && (
             <line x1={ctx1} y1={cty1} x2={ctx2} y2={cty2}
               stroke="#98a3b6" strokeWidth={1.5} />
           )}
-          <circle cx={c} cy={c} r={rBody} fill="#222836" stroke="#313949" />
+          <circle cx={c} cy={c} r={rBody} fill={tone === 'panel' ? '#2b2e34' : '#222836'} stroke={tone === 'panel' ? '#777064' : '#313949'} strokeWidth={Math.max(1, px * 0.02)} />
           <line x1={ix} y1={iy} x2={pxx} y2={pyy}
-            stroke="#e6ebf4" strokeWidth={2.5} strokeLinecap="round" />
+            stroke="#e6ebf4" strokeWidth={Math.max(1.5, px * 0.04)} strokeLinecap="round" />
         </svg>
       </div>
-      <span className="knob-value">{readout}</span>
+      {!hideReadout && <span className="knob-value">{readout}</span>}
     </div>
   );
 }

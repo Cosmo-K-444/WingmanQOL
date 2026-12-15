@@ -9,10 +9,25 @@
 set -u
 
 CARD_ROOT=${WINGMAN_CARD_ROOT:-}
-MOD_DIR="$CARD_ROOT/WingmanQOL"
+MOD_DIR=${WINGMAN_MOD_DIR:-}
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/supervisor-lib.sh"
+# 0.3.16 layout fallback: explicit WINGMAN_MOD_DIR from autorun.sh
+# is authoritative when complete. When it is missing or incomplete
+# (e.g. a stray root WingmanQOL with only logs/tls) and a complete
+# layout exists on the card, the complete layout wins.
+if [ -n "$CARD_ROOT" ]; then
+  _resolved=$(wm_resolve_mod_dir "$CARD_ROOT" || echo "")
+  if [ -n "$_resolved" ] && [ "$_resolved" != "$MOD_DIR" ] && \
+     ! wm_layout_complete "$MOD_DIR"; then
+    MOD_DIR="$_resolved"
+  fi
+  [ -n "$MOD_DIR" ] || MOD_DIR="$_resolved"
+fi
+[ -n "$MOD_DIR" ] || MOD_DIR="$CARD_ROOT/WingmanQOL"
+export WINGMAN_CARD_ROOT="$CARD_ROOT"
+export WINGMAN_MOD_DIR="$MOD_DIR"
 
 # Defaults captured on unit 12 Dec 2026; supervisor.conf overrides.
 STOCK_APP="/usr/bin/MPC Sample"
@@ -24,6 +39,19 @@ if [ -f "$MOD_DIR/supervisor.conf" ]; then
   . "$MOD_DIR/supervisor.conf"
 fi
 
+if [ -z "$CARD_ROOT" ] || [ ! -d "$MOD_DIR" ]; then echo "supervisor: card/mod missing; stock only" >&2; exit 0; fi
+# Atomic duplicate guard + shutdown signal flag (0.3.15, kept).
+WM_SHUTDOWN_REQUESTED=0
+trap 'WM_SHUTDOWN_REQUESTED=1; wm_log "$MOD_DIR" "supervisor received TERM/INT; shutdown requested, stock will not relaunch"' TERM INT
+trap 'wm_release_supervisor_lock' EXIT
+if [ "${WINGMAN_DRY_RUN:-0}" != "1" ] && ! wm_acquire_supervisor_lock; then
+  wm_log "$MOD_DIR" "duplicate supervisor refused: another supervisor already running; exiting without launching stock"
+  exit 0
+fi
+wm_log "$MOD_DIR" "supervisor lock acquired pid=$$ version=0.3.21 card_root=$CARD_ROOT mod_dir=$MOD_DIR"
+if [ -n "$CARD_ROOT" ] && wm_stray_root_mod "$CARD_ROOT" "$MOD_DIR"; then
+  wm_log "$MOD_DIR" "stray incomplete root WingmanQOL detected at $CARD_ROOT/WingmanQOL; complete autorun layout in use; stray left untouched (manual migration in docs/INSTALL.md)"
+fi
 if [ -z "$CARD_ROOT" ] || [ ! -d "$MOD_DIR" ]; then
   echo "supervisor: WINGMAN_CARD_ROOT unset or WingmanQOL folder missing; stock only" >&2
   exit 0
@@ -34,7 +62,7 @@ fi
 WINGMAN_CAPTURE_WAIT_SECONDS=${WINGMAN_CAPTURE_WAIT_SECONDS:-$CAPTURE_WAIT_SECONDS}
 export WINGMAN_CAPTURE_WAIT_SECONDS
 if wm_capture_identity "$MOD_DIR"; then
-  wm_log "$MOD_DIR" "capture written: WingmanQOL/logs/capture.txt"
+  wm_log "$MOD_DIR" "capture written: $MOD_DIR/logs/capture.txt"
 else
   wm_log "$MOD_DIR" "capture failed; continuing to stock relaunch"
 fi
@@ -80,9 +108,10 @@ svc_bind=$(wm_setting_value "$MOD_DIR/settings.conf" 'service\.bind')
 if [ "$svc_enabled" = "true" ] && [ -x "$MOD_DIR/wingman-service" ] && [ "${WINGMAN_DRY_RUN:-0}" != "1" ]; then
   if [ -f "$MOD_DIR/logs/service.pid" ]; then kill "$(cat "$MOD_DIR/logs/service.pid" 2>/dev/null)" 2>/dev/null || true; fi
   cp "$MOD_DIR/wingman-service" /tmp/wingman-service 2>/dev/null && chmod +x /tmp/wingman-service
-  nohup /tmp/wingman-service "$CARD_ROOT" "${svc_port:-7411}" "${svc_bind:-0.0.0.0}" >> "$MOD_DIR/logs/service.log" 2>&1 &
+  WINGMAN_CARD_ROOT="$CARD_ROOT" WINGMAN_MOD_DIR="$MOD_DIR" \
+    nohup /tmp/wingman-service "$CARD_ROOT" "${svc_port:-7411}" "${svc_bind:-0.0.0.0}" "$MOD_DIR" >> "$MOD_DIR/logs/service.log" 2>&1 &
   echo $! > "$MOD_DIR/logs/service.pid"
-  wm_log "$MOD_DIR" "companion service started pid=$! port=${svc_port:-7411}"
+  wm_log "$MOD_DIR" "companion service started pid=$! port=${svc_port:-7411} mod_dir=$MOD_DIR"
 else
   wm_log "$MOD_DIR" "companion service not started (enabled=${svc_enabled:-false})"
 fi

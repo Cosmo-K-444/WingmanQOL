@@ -58,3 +58,248 @@ export function previewMetronomeSchedule(
   }
   return () => timers.forEach((t) => window.clearTimeout(t));
 }
+
+/** Browser audio (0.3.17): MPC Sample USB audio input -> browser ->
+ *  chosen output (e.g. Scarlett). Convenience monitoring only;
+ *  latency is tens of ms, Audinaut stays the playing route.
+ *
+ *  Hardware evidence driving this shape: HTTPS permission prompt
+ *  works, MPC Sample can be selected, Audinaut not running, yet
+ *  start failed with a generic "Could not start audio source".
+ *  The old code first started the browser default input (which
+ *  was the Scarlett 2i2 microphone), then restarted with an exact
+ *  deviceId plus a rigid channelCount:2 constraint. This version
+ *  never connects a non-MPC input to the output: a permission
+ *  probe stream is stopped immediately and never played, the MPC
+ *  Sample input is auto-selected by label (remembered choice
+ *  first), and a constraint fallback ladder relaxes channel
+ *  count, sample rate and device exactness step by step. Every
+ *  failed attempt reports its exact error name and message, and
+ *  Browser output is claimed only after a verified MPC track is
+ *  actually playing. */
+const MPC_LABEL = /mpc/i;
+const NON_MPC_LABEL = /scarlett|focusrite/i;
+const REMEMBER_ID = 'wingman-browser-audio-device-id';
+const REMEMBER_LABEL = 'wingman-browser-audio-device-label';
+
+function isMpcInput(d: { label: string }): boolean {
+  return MPC_LABEL.test(d.label) && !NON_MPC_LABEL.test(d.label);
+}
+function errorText(e: unknown): string {
+  if (e instanceof DOMException) return `${e.name}: ${e.message}`;
+  if (e instanceof Error) return `${e.name}: ${e.message}`;
+  return String(e);
+}
+function rememberInput(d: MediaDeviceInfo) {
+  try {
+    window.localStorage.setItem(REMEMBER_ID, d.deviceId);
+    window.localStorage.setItem(REMEMBER_LABEL, d.label);
+  } catch { /* companion-only preference */ }
+}
+function rememberedInput(inputs: MediaDeviceInfo[]): MediaDeviceInfo | null {
+  try {
+    const id = window.localStorage.getItem(REMEMBER_ID);
+    const label = window.localStorage.getItem(REMEMBER_LABEL);
+    const byId = inputs.find((d) => id && d.deviceId === id && isMpcInput(d));
+    if (byId) return byId;
+    const byLabel = inputs.find((d) => label && d.label === label && isMpcInput(d));
+    if (byLabel) return byLabel;
+  } catch { /* fall through to label match */ }
+  return null;
+}
+
+export class BrowserMonitor {
+  private stream: MediaStream | null = null;
+  private ctx: AudioContext | null = null;
+  private gain: GainNode | null = null;
+  selectedLabel = '';
+
+  /** Constraint ladder for one chosen MPC input. Each step keeps
+   *  echo cancellation, noise suppression and auto gain off where
+   *  the browser accepts them, then relaxes: exact device with
+   *  ideal stereo + 44.1 kHz, exact device ideal stereo, exact
+   *  device plain, ideal device, and finally plain audio:true
+   *  which is accepted only if the opened track really is the
+   *  MPC Sample (never a Scarlett microphone). */
+  private ladder(device: MediaDeviceInfo):
+      Array<{ name: string; audio: MediaTrackConstraints | boolean }> {
+    const base: MediaTrackConstraints = {
+      echoCancellation: false, noiseSuppression: false,
+      autoGainControl: false,
+    };
+    const exact = { exact: device.deviceId };
+    return [
+      { name: 'exact MPC, ideal 2 channels, ideal 44100 Hz',
+        audio: { ...base, deviceId: exact,
+          channelCount: { ideal: 2 }, sampleRate: { ideal: 44100 } } },
+      { name: 'exact MPC, ideal 2 channels',
+        audio: { ...base, deviceId: exact, channelCount: { ideal: 2 } } },
+      { name: 'exact MPC, no channel/sample-rate constraint',
+        audio: { ...base, deviceId: exact } },
+      { name: 'exact MPC only', audio: { deviceId: exact } },
+      { name: 'preferred MPC (not exact)',
+        audio: { ...base, deviceId: { ideal: device.deviceId } } },
+      { name: 'plain audio, verified MPC track only', audio: true },
+    ];
+  }
+
+  async start(device: MediaDeviceInfo, volume: number): Promise<string> {
+    this.stop();
+    this.selectedLabel = device.label || '(unlabelled MPC input)';
+    const failures: string[] = [];
+    let stream: MediaStream | null = null;
+    let usedStep = '';
+    for (const step of this.ladder(device)) {
+      try {
+        const candidate = await navigator.mediaDevices.getUserMedia(
+          { audio: step.audio });
+        const track = candidate.getAudioTracks()[0];
+        const trackLabel = track?.label ?? '';
+        if (trackLabel && !isMpcInput({ label: trackLabel })) {
+          candidate.getTracks().forEach((t) => t.stop());
+          failures.push(`${step.name} -> opened non-MPC input ` +
+            `"${trackLabel}", refused`);
+          continue;
+        }
+        stream = candidate;
+        usedStep = step.name;
+        if (trackLabel) this.selectedLabel = trackLabel;
+        break;
+      } catch (e) {
+        failures.push(`${step.name} -> ${errorText(e)}`);
+      }
+    }
+    if (!stream) {
+      const busy = failures.some((f) => /NotReadableError|AbortError/.test(f));
+      throw new Error(
+        `Selected input "${this.selectedLabel}" could not start` +
+        (busy ? ' (device busy or unreadable — close any app ' +
+          'holding the MPC Sample input, then press Use browser)' : '') +
+        `. Attempts: ${failures.join(' | ')}`);
+    }
+    this.stream = stream;
+    try {
+      this.ctx = new AudioContext(
+        { latencyHint: 'interactive', sampleRate: 44100 });
+    } catch {
+      this.ctx = new AudioContext({ latencyHint: 'interactive' });
+    }
+    if (this.ctx.state === 'suspended')
+      await this.ctx.resume().catch(() => undefined);
+    if (this.ctx.state === 'suspended') {
+      this.stop();
+      throw new Error('Browser permission was granted for ' +
+        `"${this.selectedLabel}", but the browser paused audio ` +
+        'until you tap. Press Use browser to start Browser output.');
+    }
+    const src = this.ctx.createMediaStreamSource(this.stream);
+    this.gain = this.ctx.createGain(); this.gain.gain.value = volume;
+    src.connect(this.gain).connect(this.ctx.destination);
+    const settings = this.stream.getAudioTracks()[0]?.getSettings();
+    const detail = settings
+      ? ` Track: ${settings.channelCount ?? '?'} channel(s), ` +
+        `${settings.sampleRate ?? '?'} Hz.`
+      : '';
+    const ms = Math.round(((this.ctx.outputLatency || 0) +
+      (this.ctx.baseLatency || 0)) * 1000);
+    return `Selected input "${this.selectedLabel}" started via ` +
+      `${usedStep}.${detail} Reported output latency about ${ms} ms ` +
+      'plus USB and capture buffering. Audinaut remains the ' +
+      'low-latency playing route.';
+  }
+  setVolume(v: number) { if (this.gain) this.gain.gain.value = v; }
+  stop() {
+    this.stream?.getTracks().forEach((t) => t.stop()); this.stream = null;
+    void this.ctx?.close(); this.ctx = null; this.gain = null;
+  }
+  get running() { return this.stream !== null; }
+  get contextState() { return this.ctx?.state ?? 'closed'; }
+}
+export async function listAudioInputs(): Promise<MediaDeviceInfo[]> {
+  const devices = await navigator.mediaDevices.enumerateDevices();
+  return devices.filter((d) => d.kind === 'audioinput');
+}
+
+/** Enumerate with labels. Before permission, labels are blank, so
+ *  one probe stream is opened only to unlock labels and stopped
+ *  immediately — it is never connected to any output, so a
+ *  Scarlett microphone default is never played or silently used. */
+async function labelledInputs(): Promise<MediaDeviceInfo[]> {
+  let inputs = await listAudioInputs();
+  if (inputs.some((d) => d.label)) return inputs;
+  const probe = await navigator.mediaDevices.getUserMedia({ audio: true });
+  probe.getTracks().forEach((t) => t.stop());
+  inputs = await listAudioInputs();
+  return inputs;
+}
+
+export type BrowserAudioState = {
+  status: 'idle'|'asking'|'granted'|'blocked'|'unavailable'|'error';
+  message: string;
+  selectedInput?: string;
+};
+let browserAudioState: BrowserAudioState = { status:'idle', message:'Browser output not started yet.' };
+const browserAudioListeners = new Set<() => void>();
+const browserMonitor = new BrowserMonitor();
+let browserAudioStarted = false;
+function setBrowserAudioState(next: BrowserAudioState) {
+  browserAudioState = next;
+  browserAudioListeners.forEach((fn) => fn());
+}
+export function subscribeBrowserAudio(fn: () => void) {
+  browserAudioListeners.add(fn);
+  return () => { browserAudioListeners.delete(fn); };
+}
+export function getBrowserAudioState() { return browserAudioState; }
+
+/** Default browser audio: ask for audio-input permission on first
+ *  companion open (HTTPS secure context), auto-default to the MPC
+ *  Sample input, remember it, and report the exact selected input
+ *  and exact error on failure. Routing says Browser output only
+ *  when a verified MPC track is playing; otherwise Use browser. */
+export async function startDefaultBrowserAudio(force = false): Promise<BrowserAudioState> {
+  if (browserAudioStarted && !force) return browserAudioState;
+  if (browserAudioState.status === 'asking') return browserAudioState;
+  browserAudioStarted = true;
+  if (!window.isSecureContext) {
+    setBrowserAudioState({ status:'blocked', message:'Browser blocked audio-input permission on this plain HTTP address, so Browser output is not active. Open the companion over HTTPS, then use the Use browser button, or keep using Audinaut.' });
+    return browserAudioState;
+  }
+  if (!navigator.mediaDevices?.getUserMedia) {
+    setBrowserAudioState({ status:'unavailable', message:'This browser does not offer audio-input capture here, so Browser output is not active. Keep using Audinaut.' });
+    return browserAudioState;
+  }
+  setBrowserAudioState({ status:'asking', message:'Asking the browser for audio-input permission…' });
+  try {
+    const inputs = await labelledInputs();
+    const mpc = rememberedInput(inputs) ?? inputs.find(isMpcInput) ?? null;
+    if (!mpc) {
+      browserMonitor.stop();
+      const seen = inputs.map((d) => d.label || '(unlabelled)').join(', ');
+      setBrowserAudioState({ status:'unavailable',
+        message:'Browser permission was granted, but no MPC Sample ' +
+          'audio input was found, so Browser output is not active. ' +
+          `Inputs seen: ${seen || 'none'}. A Scarlett microphone ` +
+          'is never used silently.' });
+      return browserAudioState;
+    }
+    rememberInput(mpc);
+    const msg = await browserMonitor.start(mpc, 0.8);
+    setBrowserAudioState({ status:'granted',
+      selectedInput: browserMonitor.selectedLabel,
+      message:`Browser output. ${msg}` });
+  } catch (e) {
+    browserMonitor.stop();
+    const name = e instanceof DOMException ? e.name : '';
+    setBrowserAudioState({
+      status: name === 'NotAllowedError' ? 'blocked' : 'error',
+      selectedInput: browserMonitor.selectedLabel || undefined,
+      message: name === 'NotAllowedError'
+        ? `Browser permission was not granted (${errorText(e)}), so Browser output is not active. Press Use browser to ask again.`
+        : name === 'NotFoundError'
+          ? `No audio input was found (${errorText(e)}), so Browser output is not active.`
+          : `Browser output could not start: ${errorText(e)}`,
+    });
+  }
+  return browserAudioState;
+}

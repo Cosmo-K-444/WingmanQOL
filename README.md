@@ -1,6 +1,6 @@
 # WingmanQOL
 
-<p align="center"><img src="assets/wingmanqol-logo-wordmark.png" alt="WingmanQOL logo" width="420" /></p>
+<p align="center"><img src="assets/wingmanqol-icon-512.png" alt="WingmanQOL logo" width="420" /></p>
 
 A quality-of-life mod plus DAW-like companion app for the Akai MPC Sample.
 Stock workflow stays in charge; WingmanQOL rides alongside it.
@@ -81,6 +81,19 @@ Stock workflow stays in charge; WingmanQOL rides alongside it.
      four stock settings cannot be read back, so Settings has
      an honest confirm checklist, persisted in
      `WingmanQOL/settings.conf` on the card.
+
+## Card layouts and boot prompts (0.3.16)
+
+- `autorun.sh` sits at the card root in both layouts:
+  `WingmanQOL/` at the root, or `autorun/WingmanQOL/`.
+- A complete layout wins; a stray root `WingmanQOL/` with
+  only `logs/`/`tls/` never shadows a complete
+  `autorun/WingmanQOL/`. If both are complete, the root
+  layout wins. See docs/INSTALL.md for the manual
+  stray-folder migration (nothing is auto-deleted).
+- Answer Yes to the first boot prompt. If a second prompt
+  appears, answer No: stock is already running and the
+  duplicate guard refuses a second launch.
 
 ## Standalone principle
 

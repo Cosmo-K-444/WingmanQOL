@@ -13,23 +13,34 @@
 #include <vector>
 #include <memory>
 #include "wingman/json.hpp"
+#include "wingman/remote_screen.hpp"
 
 namespace wingman {
 
-inline const char* kModVersion = "0.9.2-mac-stable";
+inline const char* kModVersion = "0.3.21";
 inline const char* kTargetFirmware = "1.4.0.8";
 inline const char* kModFolderName = "WingmanQOL";
 inline const char* kSidecarExtension = ".wmqol";
 
 // ---------------------------------------------------------------- paths
 // All card writes go through this guard. Writes are allowed only inside
-// <root>/WingmanQOL/ or to a *.wmqol sidecar file under <root>.
-// Reads are allowed anywhere under <root> (the card), never outside it.
+// the actual mod directory or to a *.wmqol sidecar file under <root>.
+// The mod directory is explicit (0.3.16): both <root>/WingmanQOL and
+// <root>/autorun/WingmanQOL are supported, and a stray incomplete
+// <root>/WingmanQOL must never shadow or receive writes meant for
+// <root>/autorun/WingmanQOL. Reads are allowed anywhere under <root>
+// (the card), never outside it.
 class PathGuard {
  public:
-  explicit PathGuard(std::string root);
+  // modDir may be absolute (under root) or relative to root; empty or
+  // invalid (outside root / traversal) falls back to <root>/WingmanQOL.
+  explicit PathGuard(std::string root, std::string modDir = "");
   const std::string& root() const { return root_; }
-  std::string modDir() const { return root_ + "/" + kModFolderName; }
+  const std::string& modDir() const { return modDir_; }
+  // Mod directory relative to the card root, e.g. "WingmanQOL" or
+  // "autorun/WingmanQOL". Companion/settings/TLS/logs/MCP-PC/snapshot
+  // paths are built from this, never from a hard-coded folder name.
+  const std::string& modRel() const { return modRel_; }
 
   // Normalise a client-supplied relative path. Returns nullopt on
   // absolute paths, NUL bytes, or traversal escaping the root.
@@ -39,7 +50,9 @@ class PathGuard {
   bool writeAllowedRelative(const std::string& normalisedRel) const;
 
  private:
-  std::string root_;  // absolute, no trailing slash
+  std::string root_;    // absolute, no trailing slash
+  std::string modDir_;  // absolute, under root_, no trailing slash
+  std::string modRel_;  // modDir_ relative to root_
   bool underRootCanonical(const std::string& absPath) const;
 };
 
@@ -178,12 +191,12 @@ struct NullLedSink : LedSink {
 class SafetyNet {
  public:
   SafetyNet(PathGuard guard, Logger* logger);
-  // Copy src (file or directory) into WingmanQOL/snapshots/ before a
+  // Copy src (file or directory) into <mod-dir>/snapshots/ before a
   // risky write. Returns snapshot path, or nullopt on failure. Callers
   // must abort the risky write when this fails.
   std::optional<std::string> snapshotBeforeRiskyWrite(const std::string& srcAbsPath,
                                                       const std::string& label);
-  // Protect a temp project: copy it into WingmanQOL/temp-protection/
+  // Protect a temp project: copy it into <mod-dir>/temp-protection/
   // without touching the original. Returns the protected copy path.
   std::optional<std::string> protectTempProject(const std::string& tempAbsPath);
   bool writeCrashLog(const std::string& detail);
@@ -629,8 +642,22 @@ class StateModel {
 // ---------------------------------------------------------------- service
 struct ServiceConfig {
   std::string cardRoot;       // writes guarded under here
+  std::string modDir;         // actual mod dir under cardRoot (0.3.16);
+                              // empty = <cardRoot>/WingmanQOL
   std::string bindAddress = "0.0.0.0";
-  int port = 7411;
+  int port = 7411;            // plain HTTP: API/MCP clients, companion
+  // HTTPS companion (0.3.15, mod-dir explicit in 0.3.16): browsers
+  // only prompt for audio-input
+  // permission in a secure context, which plain HTTP on
+  // 192.168.155.1 is not. HTTPS serves the same companion + API on
+  // its own port so existing HTTP API/MCP clients keep working
+  // unchanged. TLS uses the unit's OpenSSL via dlopen (no link
+  // dependency, same pattern as libzstd/libasound); when no usable
+  // libssl exists on the unit, HTTPS stays off and status says so
+  // honestly while HTTP keeps serving. Settings keys
+  // service.https_enabled / service.https_port override these.
+  bool httpsEnabled = true;
+  int httpsPort = 7443;
   std::string firmware = kTargetFirmware;
 };
 
@@ -640,6 +667,11 @@ class Service {
   bool start();               // binds and serves on a background thread
   void stop();
   int port() const { return boundPort_; }
+  int httpsPort() const { return boundHttpsPort_; }  // 0 = HTTPS off
+  bool tlsAvailable() const { return tlsAvailable_; }
+  // Honest TLS status: availability, port, URLs, self-signed cert
+  // warning expectation. Never contains key material.
+  Json tlsStatusJson() const;
   StateModel& state() { return state_; }
   // Handle one HTTP request text, return full HTTP response text.
   // Exposed for tests; the socket loop uses the same path.
@@ -651,17 +683,27 @@ class Service {
   Logger* logger_;
   PathGuard guard_;
   StateModel state_;
+  MirrorManager mirror_;
   std::atomic<bool> running_{false};
   int listenFd_ = -1;
   int boundPort_ = 0;
+  int tlsListenFd_ = -1;
+  int boundHttpsPort_ = 0;
+  bool tlsAvailable_ = false;
+  std::string tlsDetail_ = "https not started";
+  void* tlsCtx_ = nullptr;  // OpenSSL SSL_CTX via dlopen, server.cpp
   void* threadImpl_ = nullptr;
+  void* tlsThreadImpl_ = nullptr;
   std::mutex clientsMutex_;
-  std::vector<int> wsClients_;
+  struct WsClient { int fd; void* ssl; };  // ssl null = plain HTTP
+  std::vector<WsClient> wsClients_;
   std::string route(const std::string& method, const std::string& path,
                     const std::map<std::string, std::string>& query,
                     const std::map<std::string, std::string>& headers,
                     const std::string& body, bool* upgrade, std::string* wsKey);
-  void serveLoop();
+  void serveLoop(int listenFd, bool tls);
+  void handleClient(int fd, void* ssl);  // ssl null = plain HTTP
+  bool startTls();  // best-effort; failure leaves HTTP serving
   friend struct ServiceThreadHelper;
 };
 

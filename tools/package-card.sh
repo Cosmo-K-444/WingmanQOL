@@ -33,6 +33,8 @@ cp "$BUILD/wingman-service" "$OUT/WingmanQOL/wingman-service"
 cp "$BUILD/libwingman-helper.so" "$OUT/WingmanQOL/libwingman-helper.so"
 cp "$BUILD/libwingman-helper.so" "$OUT/WingmanQOL/libwingman-helper-1408.so"
 cp "$ROOT/mod/assets/wingman-splash.png" "$OUT/WingmanQOL/wingman-splash.png"
+mkdir -p "$OUT/WingmanQOL/splash-frames"
+cp "$ROOT/mod/assets/splash-frames/"frame-*.png "$OUT/WingmanQOL/splash-frames/"
 # Temp decoy asset ships only when an independently created valid
 # empty stock project exists; never package a third-party decoy.
 if [ -f "$ROOT/mod/assets/wingman-decoy.xpj" ]; then cp "$ROOT/mod/assets/wingman-decoy.xpj" "$OUT/WingmanQOL/wingman-decoy.xpj"; fi
@@ -75,7 +77,7 @@ PYEOF
 # Hash pins for mod files, checked by the supervisor before launch.
 ( cd "$OUT/WingmanQOL" && sha256sum libwingmanqol.so libwingman-helper.so libwingman-helper-1408.so wingman-service wingman-splash.png \
     scripts/supervisor.sh scripts/supervisor-lib.sh scripts/usb-gadget.sh \
-    > mod-pins.conf )
+    splash-frames/frame-*.png > mod-pins.conf )
 
 if [ -f "$OUT/WingmanQOL/wingman-decoy.xpj" ]; then ( cd "$OUT/WingmanQOL" && sha256sum wingman-decoy.xpj >> mod-pins.conf ); fi
 echo "card layout written to $OUT"

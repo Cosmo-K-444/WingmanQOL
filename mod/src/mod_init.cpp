@@ -1,6 +1,8 @@
 // WingmanQOL mod library entry point (loaded into the stock app).
 // Phase 0 behaviour:
-//   1. Read config from <card>/WingmanQOL/ (env WINGMAN_CARD_ROOT).
+//   1. Read config from the actual mod dir (env WINGMAN_MOD_DIR,
+//      0.3.16; either <card>/WingmanQOL or
+//      <card>/autorun/WingmanQOL) under WINGMAN_CARD_ROOT.
 //   2. Check build identity. Unknown or unpinned build = mod off,
 //      stock runs untouched. This is the normal state until the
 //      1.4.0.8 identity is captured on the unit.
@@ -29,9 +31,10 @@ std::string envOr(const char* name, const std::string& dflt) {
 extern "C" void wingman_init() {
   using namespace wingman;
   std::string cardRoot = envOr("WINGMAN_CARD_ROOT", "");
+  std::string modDir = envOr("WINGMAN_MOD_DIR", "");
   if (cardRoot.empty()) return;  // not launched by our supervisor: stay off
-  PathGuard guard(cardRoot);
-  auto logPath = guard.resolveWrite(std::string(kModFolderName) + "/logs/wingman.log");
+  PathGuard guard(cardRoot, modDir);
+  auto logPath = guard.resolveWrite(guard.modRel() + "/logs/wingman.log");
   if (!logPath) return;
   g_logger = std::make_unique<Logger>(*logPath);
   g_logger->info(std::string("WingmanQOL ") + kModVersion + " init");
@@ -71,6 +74,7 @@ extern "C" void wingman_init() {
   }
   ServiceConfig config;
   config.cardRoot = cardRoot;
+  config.modDir = guard.modDir();
   config.port = std::atoi(settings.get("service.port", "7411").c_str());
   config.bindAddress = settings.get("service.bind", "0.0.0.0");
   g_service = std::make_unique<Service>(config, g_logger.get());

@@ -1,43 +1,385 @@
-import { useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { getBrowserAudioState, startDefaultBrowserAudio, subscribeBrowserAudio } from '../audio';
 import { useStore } from '../store';
-import { fetchScreenshot } from '../api';
+import { fetchMirrorFrame, type MirrorBatch } from '../api';
 import Knob from './Knob';
 import { useDoubleTap } from './doubleTap';
 
 const HELPER_HEALTH = 'http://127.0.0.1:47821/health';
 
-/** Screen contents shared by the full Mirror page and the compact
- *  inspector mirror: a fetched frame when there is one, otherwise the
- *  placeholder mock screen. `liveHint` is the placeholder line shown in
- *  live mode (each surface points at its own way to get a frame). */
-function ScreenContent({ shot, liveHint }: { shot: string | null; liveHint: string }) {
-  const state = useStore((s) => s.state); const mode = useStore((s) => s.mode);
-  if (shot) return <img src={shot} alt="Unit screen mirror" />;
+/* ------------------------------------------------------------------ */
+/* Live mirror: one shared poller for main, inspector and expanded.   */
+/*                                                                    */
+/* A single sequential poll loop feeds every visible mirror canvas,   */
+/* so the views cannot drift out of step and frames cannot queue up   */
+/* behind a slow fetch: the next poll is only sent after the last     */
+/* answer arrives, and it always asks for the newest generation.      */
+/* Polling is the viewer lease: the unit opens its upstream Remote    */
+/* Screen connection only while a mirror is visible and logs in       */
+/* automatically from its own stock settings — no password is typed,  */
+/* sent, or stored here.                                              */
+/*                                                                    */
+/* Stale-frame rule (0.3.14): unless the relay reports state "live"   */
+/* and answers are still arriving, every canvas is cleared to a       */
+/* blank screen with a same-size overlay message. The last live       */
+/* frame is never left looking current after shutdown, disconnect,    */
+/* idle, or a frame stop.                                             */
+/* ------------------------------------------------------------------ */
+
+interface HubCurrent {
+  state: string;
+  diag: string;
+  lastOkAt: number;
+  generation: number;
+  lastFull: ArrayBuffer | null;
+}
+
+const hub = {
+  current: { state: 'idle', diag: '', lastOkAt: 0, generation: 0, lastFull: null } as HubCurrent,
+  listeners: new Set<(batch: MirrorBatch | null) => void>(),
+  since: 0,
+  timer: 0,
+  running: false,
+  unitUrl: '',
+  abort: null as AbortController | null,
+  epoch: 0,
+};
+
+function hubNotify(batch: MirrorBatch | null) {
+  hub.listeners.forEach((fn) => fn(batch));
+}
+
+function hubPoll() {
+  if (!hub.listeners.size || hub.running) return;
+  hub.running = true;
+  const epoch = hub.epoch;
+  const ctrl = new AbortController();
+  hub.abort = ctrl;
+  const timeout = window.setTimeout(() => ctrl.abort(), 2500);
+  fetchMirrorFrame(hub.unitUrl, 'viewer-shared', hub.since, ctrl.signal)
+    .then((batch) => {
+      if (epoch !== hub.epoch) return; // superseded by stop/restart
+      window.clearTimeout(timeout);
+      hub.running = false;
+      const bytes = new Uint8Array(batch.bytes);
+      const magic = bytes.length >= 4 ? String.fromCharCode(...bytes.slice(0, 4)) : '';
+      if (magic === 'WQMF') hub.current.lastFull = batch.bytes;
+      hub.current = {
+        state: batch.state,
+        diag: batch.lastEndReason
+          ? `last end: ${batch.lastEndReason}` +
+            (batch.nextAttemptInMs > 0 ? `; retry in ${batch.nextAttemptInMs} ms` : '')
+          : '',
+        lastOkAt: Date.now(),
+        generation: batch.generation,
+        lastFull: batch.state === 'live' ? hub.current.lastFull : null,
+      };
+      // Recovery: never advance past a generation we could not use.
+      // A live relay with no cached full frame must send one, so a
+      // newly opened inspector/expanded view never needs a refresh.
+      if (batch.generation < hub.since) hub.since = 0;
+      else if (bytes.length === 0)
+        hub.since = batch.state === 'live' && !hub.current.lastFull ? 0 : batch.generation;
+      else if (magic === 'WQMF' || magic === 'WQMT') hub.since = batch.generation;
+      else hub.since = 0;
+      hubNotify(batch);
+      if (hub.listeners.size)
+        hub.timer = window.setTimeout(hubPoll, 100);
+    })
+    .catch(() => {
+      if (epoch !== hub.epoch) return;
+      window.clearTimeout(timeout);
+      hub.running = false;
+      hub.current = { ...hub.current, state: 'unreachable', lastFull: null };
+      hub.since = 0;
+      hubNotify(null);
+      if (hub.listeners.size)
+        hub.timer = window.setTimeout(hubPoll, 600);
+    });
+}
+
+function hubSubscribe(unitUrl: string, fn: (batch: MirrorBatch | null) => void) {
+  if (hub.unitUrl !== unitUrl) {
+    hub.unitUrl = unitUrl;
+    hub.since = 0;
+    hub.current = { state: 'idle', diag: '', lastOkAt: 0, generation: 0, lastFull: null };
+    hub.epoch += 1;
+    hub.abort?.abort();
+    window.clearTimeout(hub.timer);
+    hub.running = false;
+  }
+  hub.listeners.add(fn);
+  // A late view (expanded mirror) starts from the cached full frame,
+  // but only while the relay is still confirmed live and answering.
+  if (hub.current.state === 'live' && hub.current.lastFull &&
+      Date.now() - hub.current.lastOkAt < 3000) {
+    fn({
+      generation: hub.current.generation, state: 'live', lastEndReason: '',
+      reconnectDelayMs: 0, nextAttemptInMs: 0, bytes: hub.current.lastFull,
+    });
+  } else if (hub.current.state === 'live') {
+    hub.since = 0; // ask the relay for a fresh full frame
+  }
+  hubPoll();
+  return () => {
+    hub.listeners.delete(fn);
+    if (!hub.listeners.size) {
+      hub.epoch += 1;
+      window.clearTimeout(hub.timer);
+      hub.abort?.abort();
+      hub.running = false;
+      hub.since = 0;
+      hub.current = { state: 'idle', diag: '', lastOkAt: 0, generation: 0, lastFull: null };
+    }
+  };
+}
+
+function drawBatch(canvas: HTMLCanvasElement, bytesIn: ArrayBuffer): boolean {
+  const bytes = new Uint8Array(bytesIn);
+  if (bytes.length < 20) return false;
+  const view = new DataView(bytesIn);
+  const magic = String.fromCharCode(...bytes.slice(0, 4));
+  const width = view.getUint16(12, true);
+  const height = view.getUint16(14, true);
+  const ctx = canvas.getContext('2d');
+  if (!ctx || width <= 0 || height <= 0) return false;
+  const drawTile = (x: number, y: number, w: number, h: number, offset: number) => {
+    const img = ctx.createImageData(w, h);
+    for (let i = 0; i < w * h; i++) {
+      const src = offset + i * 4;
+      img.data[i * 4] = bytes[src + 2];     // BGRA -> RGBA
+      img.data[i * 4 + 1] = bytes[src + 1];
+      img.data[i * 4 + 2] = bytes[src];
+      img.data[i * 4 + 3] = 255;
+    }
+    ctx.putImageData(img, x, y);
+  };
+  if (magic === 'WQMF' && bytes.length >= 20 + width * height * 4) {
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    drawTile(0, 0, width, height, 20);
+    return true;
+  }
+  if (magic === 'WQMT' && bytes.length >= 22) {
+    if (canvas.width !== width || canvas.height !== height) return false;
+    const count = view.getUint16(20, true);
+    let pos = 22;
+    for (let t = 0; t < count; t++) {
+      if (pos + 12 > bytes.length) return false;
+      const x = view.getUint16(pos, true);
+      const y = view.getUint16(pos + 2, true);
+      const w = view.getUint16(pos + 4, true);
+      const h = view.getUint16(pos + 6, true);
+      const len = view.getUint32(pos + 8, true);
+      pos += 12;
+      if (pos + len > bytes.length || len !== w * h * 4) return false;
+      drawTile(x, y, w, h, pos);
+      pos += len;
+    }
+    return true;
+  }
+  return false;
+}
+
+function MirrorCanvas({ expanded = false }: { expanded?: boolean }) {
+  const mode = useStore((s) => s.mode);
+  const unitUrl = useStore((s) => s.unitUrl);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [live, setLive] = useState(false);
+  const [overlay, setOverlay] = useState('Mirror starting…');
+
+  useEffect(() => {
+    const clear = (message: string) => {
+      const canvas = canvasRef.current;
+      const ctx = canvas?.getContext('2d');
+      if (canvas && ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+      setLive(false);
+      setOverlay(message);
+    };
+    if (mode === 'mock') {
+      clear('Disconnected — mock mode, no unit connected. ' +
+        'The screen stays blank; no stale frame is shown.');
+      return;
+    }
+    let hasFrame = false;
+    const describe = () => {
+      const { state, diag } = hub.current;
+      if (state === 'live')
+        return 'Mirror starting — waiting for the first live frame. ' +
+          'Remote Screen must be on in Dev Enhancements.';
+      if (state === 'unreachable')
+        return 'Disconnected — the unit did not answer. ' +
+          'The screen is blank; no stale frame is shown.';
+      return `Disconnected — mirror state: ${state}${diag ? ` (${diag})` : ''}. ` +
+        'The screen is blank; no stale frame is shown.';
+    };
+    const unsubscribe = hubSubscribe(unitUrl, (batch) => {
+      if (!batch || batch.state !== 'live') {
+        hasFrame = false;
+        clear(describe());
+        return;
+      }
+      const canvas = canvasRef.current;
+      if (canvas && batch.bytes.byteLength > 0) {
+        if (drawBatch(canvas, batch.bytes)) {
+          hasFrame = true;
+          setLive(true);
+        } else {
+          hub.since = 0; // missed/malformed batch: fresh full frame next poll
+          if (!hasFrame) clear(describe());
+        }
+      } else if (!hasFrame) {
+        clear(describe());
+      }
+    });
+    // Watchdog: if answers stop arriving (shutdown, unplug, relay
+    // hang) the frame is cleared instead of freezing as if live.
+    const watchdog = window.setInterval(() => {
+      if (hub.current.state !== 'live' ||
+          Date.now() - hub.current.lastOkAt > 3000) {
+        hasFrame = false;
+        clear(hub.current.state === 'live'
+          ? 'Disconnected — mirror frames stopped. ' +
+            'The screen is blank; no stale frame is shown.'
+          : describe());
+      }
+    }, 500);
+    return () => { unsubscribe(); window.clearInterval(watchdog); };
+  }, [mode, unitUrl]);
+
   return (
-    <div className="mock-screen" role="img" aria-label="Mock unit screen">
-      <strong>WingmanQOL</strong>
-      <span>{state.transport.playing ? '▶ Playing' : '■ Stopped'} · {state.transport.bpm} BPM</span>
-      <span>Sequence {state.transport.sequence} · {state.unit.firmware}</span>
-      <span className="muted">{mode === 'mock' ? 'Mock screen — connect to a unit for live frames' : liveHint}</span>
+    <div className={expanded ? 'mirror-canvas-wrap mirror-expanded' : 'mirror-canvas-wrap'}>
+      <canvas ref={canvasRef} width={320} height={240}
+        className="mirror-canvas"
+        role="img" aria-label="Unit screen mirror (automatic login)" />
+      {!live && (
+        <div className="mirror-overlay-message" role="status">
+          <strong>Mirror not live</strong>
+          <span>{overlay}</span>
+        </div>)}
     </div>);
 }
 
 /**
- * Compact mirror for the right inspector: fits the inspector width.
- * Layout mirrors the unit face: B1–B3 buttons on the top row, the
- * screen, then K1–K3 and the encoder below. Every button sends a
- * remote_tap command through the store, same as the full Mirror page.
+ * Endless encoder knob: no indicator line and no bounded arc, in the
+ * main panel and the inspector. Wheel, vertical drag, or arrow keys
+ * send relative steps; a click/tap (without turning) pushes.
+ */
+function EndlessEncoder({ sizePx, shiftActive = false, onStep, onPush }: {
+  sizePx: number; shiftActive?: boolean;
+  onStep: (n: number) => void; onPush: () => void;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const drag = useRef<{ y: number; acc: number; moved: boolean } | null>(null);
+  const latest = useRef(onStep);
+  latest.current = onStep;
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.deltaY !== 0) latest.current(e.deltaY < 0 ? 1 : -1);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false, capture: true });
+    return () => el.removeEventListener('wheel', onWheel, { capture: true });
+  }, []);
+  return (
+    <div ref={ref}
+      className={`fp-encoder${shiftActive ? ' shift-light' : ''}`}
+      style={{ width: sizePx, height: sizePx }}
+      role="slider" tabIndex={0} aria-label="Encoder (endless, push to press)"
+      aria-valuetext="endless"
+      title="Encoder: wheel or drag to turn, click to push"
+      onPointerDown={(e) => {
+        e.preventDefault();
+        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        drag.current = { y: e.clientY, acc: 0, moved: false };
+      }}
+      onPointerMove={(e) => {
+        if (!drag.current) return;
+        drag.current.acc += drag.current.y - e.clientY;
+        drag.current.y = e.clientY;
+        while (drag.current.acc >= 12) { drag.current.acc -= 12; drag.current.moved = true; onStep(1); }
+        while (drag.current.acc <= -12) { drag.current.acc += 12; drag.current.moved = true; onStep(-1); }
+      }}
+      onPointerUp={() => { /* click handler decides push vs turn */ }}
+      onPointerCancel={() => { drag.current = null; }}
+      onClick={() => {
+        if (drag.current?.moved) { drag.current = null; return; }
+        drag.current = null;
+        onPush();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'ArrowUp' || e.key === 'ArrowRight') { e.preventDefault(); onStep(1); }
+        if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') { e.preventDefault(); onStep(-1); }
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onPush(); }
+      }} />);
+}
+
+/** Inspector fader: vertical slider in the same row height as the
+ *  K1-K3 knobs and encoder (label line + 44px control). Drag or
+ *  arrow keys; 1/127 steps like the panel fader. */
+function InspectorFader({ value, onChange }: {
+  value: number; onChange: (v: number) => void;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const emit = (v: number) =>
+    onChange(Math.round(Math.max(0, Math.min(1, v)) * 127) / 127);
+  const fromPointer = (clientY: number) => {
+    const rect = ref.current?.getBoundingClientRect();
+    if (!rect || rect.height === 0) return;
+    emit(1 - (clientY - rect.top) / rect.height);
+  };
+  return <div className="inspector-control-cell">
+    <span className="knob-label">FADER</span>
+    <div ref={ref} className="inspector-fader" role="slider" tabIndex={0}
+      aria-label="Remote FADER" aria-valuemin={0} aria-valuemax={127}
+      aria-valuenow={Math.round(value * 127)}
+      title="Fader: drag or arrow keys"
+      onPointerDown={(e) => {
+        e.preventDefault();
+        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        fromPointer(e.clientY);
+      }}
+      onPointerMove={(e) => { if (e.buttons) fromPointer(e.clientY); }}
+      onKeyDown={(e) => {
+        if (e.key === 'ArrowUp' || e.key === 'ArrowRight') { e.preventDefault(); emit(value + 1 / 127); }
+        if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') { e.preventDefault(); emit(value - 1 / 127); }
+        if (e.key === 'Home') { e.preventDefault(); emit(0); }
+        if (e.key === 'End') { e.preventDefault(); emit(1); }
+      }}>
+      <span className="inspector-fader-cap"
+        style={{ top: `calc(${(1 - value) * 100}% - 7px)` }} />
+    </div>
+  </div>;
+}
+
+/**
+ * Compact mirror for the right inspector: B1–B3 on top, the screen
+ * (click to expand to 640×480), then K1–K3, fader and the encoder
+ * knob below. Same shared live feed and blank-screen rule as the
+ * main Mirror page.
  */
 export function CompactMirror() {
   const remoteTap = useStore((s) => s.remoteTap);
-  const [vals, setVals] = useState<Record<string, number>>({ k1: 0.5, k2: 0.5, k3: 0.5, encoder: 0 });
+  const remoteControl = useStore((s) => s.remoteControl);
+  const remoteEncoder = useStore((s) => s.remoteEncoder);
+  const [vals, setVals] = useState<Record<string, number>>({ k1: 0.5, k2: 0.5, k3: 0.5, fader: 0.5 });
+  const [expanded, setExpanded] = useState(false);
+  useEffect(() => {
+    if (!expanded) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setExpanded(false); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [expanded]);
   const b1 = useDoubleTap(() => remoteTap('b1'));
   const b2 = useDoubleTap(() => remoteTap('b2'));
   const b3 = useDoubleTap(() => remoteTap('b3'));
   const encPush = useDoubleTap(() => remoteTap('encoder_push'));
   const turn = (key: string) => (v: number) => {
     setVals((s) => ({ ...s, [key]: v }));
-    remoteTap(`${key}_turn`);
+    remoteControl(key, v);
   };
   return <div className="compact-mirror">
     <div className="compact-mirror-row compact-mirror-row-top">
@@ -45,52 +387,418 @@ export function CompactMirror() {
       <button onClick={b2} aria-label="Remote B2">B2</button>
       <button onClick={b3} aria-label="Remote B3">B3</button>
     </div>
-    <div className="compact-mirror-screen">
-      <ScreenContent shot={null} liveHint="Open the Mirror page for a live frame" />
+    <div className="compact-mirror-screen" role="button" tabIndex={0}
+      title="Click to expand mirror to 640 by 480"
+      aria-label="Expand mirror to 640 by 480"
+      onClick={() => setExpanded(true)}
+      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setExpanded(true); } }}>
+      <MirrorCanvas />
     </div>
+    <button type="button" className="mirror-expand-button"
+      onClick={() => setExpanded(true)}>Expand mirror 640×480</button>
+    {expanded && (
+      <div className="mirror-overlay" role="dialog" aria-modal="true"
+        aria-label="Expanded unit screen mirror" onClick={() => setExpanded(false)}>
+        <div className="mirror-overlay-box" onClick={(e) => e.stopPropagation()}>
+          <div className="mirror-overlay-head">
+            <strong>Mirror 640×480</strong>
+            <button type="button" onClick={() => setExpanded(false)}>Close</button>
+          </div>
+          <MirrorCanvas expanded />
+        </div>
+      </div>)}
     <div className="compact-mirror-row compact-mirror-row-bottom compact-mirror-knobs">
       {(['k1', 'k2', 'k3'] as const).map((k) => (
-        <Knob key={k} label={k.toUpperCase()} size="small" value={vals[k]} min={0} max={1}
-          step={0.01} defaultValue={0.5} format={() => ''}
-          ariaLabel={`Remote ${k.toUpperCase()} knob`} onChange={turn(k)} />))}
-      <span className="encoder-knob">
-        <Knob label="Encoder" size="small" value={vals.encoder} min={0} max={1}
-          step={0.01} defaultValue={0} format={() => ''}
-          ariaLabel="Remote encoder knob" onChange={turn('encoder')} />
-        <button onClick={encPush} aria-label="Push encoder">Push</button>
+        <Knob key={k} label={k.toUpperCase()} sizePx={44} value={vals[k]} min={0} max={1}
+          step={1 / 127} defaultValue={0.5} format={() => ''} hideReadout
+          ariaLabel={`Remote ${k.toUpperCase()}`} onChange={turn(k)} />))}
+      <InspectorFader value={vals.fader} onChange={turn('fader')} />
+      <span className="inspector-control-cell">
+        <span className="knob-label" aria-hidden="true">&nbsp;</span>
+        <EndlessEncoder sizePx={44} onStep={remoteEncoder} onPush={encPush} />
       </span>
     </div>
   </div>;
 }
 
+/* ------------------------------------------------------------------ */
+/* Mirror page: production front panel from the locked mockup         */
+/* (companion/src/mockup, NEXT-BUILD items 5, 8–13). The panel is     */
+/* drawn once at a fixed design size and scaled as one unit to fit    */
+/* the available width AND height, so proportions and printed labels  */
+/* never distort and a phone gets no horizontal overflow.             */
+/* ------------------------------------------------------------------ */
+
+const DESIGN_W = 1180;
+const DESIGN_H = 1410; // square pads: taller body, scaled as one unit
+const SHIFT_SAFE = new Set(['b1', 'b2', 'b3', 'pad_fx', 'knob_fx', 'sample', 'seq', 'mute', 'stop', 'encoder_push']);
+const BANKS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
+const PADS = [
+  [13, 'TRIM SAMPLE'], [14, 'TIME CORRECT'], [15, 'WARP'], [16, 'PROJECT'],
+  [9, 'FADER'], [10, 'REC QUANTIZE'], [11, 'RESAMPLE'], [12, 'SONG'],
+  [5, 'COMPRESSOR'], [6, 'HALF SPEED'], [7, 'DOUBLE SPEED'], [8, 'MIDI CONFIG'],
+  [1, 'FULL LEVEL'], [2, 'HALF SEQ'], [3, 'DOUBLE SEQ'], [4, 'COUNT-IN'],
+] as const;
+
+type Tone = 'dark' | 'blue' | 'orange' | 'record' | 'stop' | 'play';
+
+function PanelButton({ label, subLabel, tone = 'dark', measured = false, shiftActive, onPress, visualNote }: {
+  label: string; subLabel?: string; tone?: Tone; measured?: boolean;
+  shiftActive: boolean; onPress?: () => void; visualNote: (m: string) => void;
+}) {
+  const name = label.replace(/\n/g, ' ');
+  return (
+    <div className="fp-button-wrap">
+      <button type="button"
+        className={`fp-button tone-${tone}${shiftActive ? ' shift-light' : ''}${measured ? '' : ' visual-only'}`}
+        title={measured
+          ? `${name} — measured control`
+          : `${name} — visual only, not measured and not claimed working; no command is sent`}
+        aria-label={measured ? name : `${name} (visual only, not claimed working)`}
+        onPointerDown={(e) => e.preventDefault()}
+        onClick={() => {
+          if (onPress) onPress();
+          else visualNote(`${name} is visual only in this panel — it is not measured yet, so no command was sent and nothing is claimed working.`);
+        }}>
+        {label.split('\n').map((line) => <span key={line}>{line}</span>)}
+      </button>
+      {subLabel ? <div className="fp-sub-label">{subLabel}</div> : <div className="fp-sub-label fp-sub-empty" aria-hidden="true" />}
+    </div>);
+}
+
+/** Measured fader, unlabelled as on the panel. Drag or arrow keys;
+ *  sends the same remote_control value as before, in 1/127 steps. */
+function PanelFader({ value, shiftActive, onChange }: {
+  value: number; shiftActive: boolean; onChange: (v: number) => void;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const sent = useRef(value);
+  const emit = (v: number) => {
+    const stepped = Math.round(Math.max(0, Math.min(1, v)) * 127) / 127;
+    if (stepped !== sent.current) { sent.current = stepped; onChange(stepped); }
+  };
+  const fromPointer = (clientY: number) => {
+    const rect = ref.current?.getBoundingClientRect();
+    if (!rect || rect.height === 0) return;
+    emit(1 - (clientY - rect.top) / rect.height);
+  };
+  return (
+    <div className="fp-fader-block">
+      <div ref={ref} className={`fp-fader${shiftActive ? ' shift-light' : ''}`}
+        role="slider" tabIndex={0} aria-label="Remote fader"
+        aria-valuemin={0} aria-valuemax={127}
+        aria-valuenow={Math.round(value * 127)}
+        title="Fader: drag or arrow keys"
+        onPointerDown={(e) => {
+          e.preventDefault();
+          (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+          fromPointer(e.clientY);
+        }}
+        onPointerMove={(e) => { if (e.buttons) fromPointer(e.clientY); }}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowUp' || e.key === 'ArrowRight') { e.preventDefault(); emit(value + 1 / 127); }
+          if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') { e.preventDefault(); emit(value - 1 / 127); }
+          if (e.key === 'Home') { e.preventDefault(); emit(0); }
+          if (e.key === 'End') { e.preventDefault(); emit(1); }
+        }}>
+        <span className="fp-fader-cap" style={{ top: `calc(${(1 - value) * 100}% - 19px)` }} />
+      </div>
+      <span className="fp-fader-light" aria-hidden="true" />
+    </div>);
+}
+
 export function MirrorPanel() {
-  const mode = useStore((s) => s.mode);
-  const unitUrl = useStore((s) => s.unitUrl);
-  const command = useStore((s) => s.command); const note = useStore((s) => s.note);
-  const [shot, setShot] = useState<string | null>(null);
-  const tap = (key: string) => { command({ type: 'remote_tap', key }, (s) => s); note(`Remote tap: ${key}`); };
+  const command = useStore((s) => s.command);
+  const note = useStore((s) => s.note);
+  const triggerPad = useStore((s) => s.triggerPad);
+  const remoteControl = useStore((s) => s.remoteControl);
+  const remoteEncoder = useStore((s) => s.remoteEncoder);
+  const shiftHold = useStore((s) => s.shiftHold);
+  const shiftStatus = useStore((s) => s.shiftStatus);
+  const setShift = useStore((s) => s.setShift);
+  const selectedPad = useStore((s) => s.selectedPad);
+  const [shiftLocked, setShiftLocked] = useState(false);
+  const [shiftTouch, setShiftTouch] = useState(false);
+  const shiftPointers = useRef(new Set<number>());
+  const shiftDownAt = useRef(0);
+  const shiftComboUsed = useRef(false);
+  const [vals, setVals] = useState<Record<string, number>>({ k1: 0.5, k2: 0.5, k3: 0.5, fader: 0.5 });
+  // No bank state or PAD BANK command exists in the service (checked
+  // against its measured surface keys), so the bank letter is a local
+  // visual state only and is never claimed as device-applied.
+  const [bank, setBank] = useState('A');
+  const [status, setStatus] = useState(
+    'Measured controls send real commands. Dashed controls are visual only — ' +
+    'not measured, no command sent, not claimed working.');
+  const shiftActive = shiftLocked || shiftTouch;
+
+  // True held SHIFT (0.3.19): lock or hold sends SHIFT down
+  // once, heartbeat renews the helper lease every second,
+  // and unlock/release/unmount/page-hide sends SHIFT up.
+  // If the tab dies, the helper watchdog releases SHIFT.
+  useEffect(() => {
+    setShift(shiftActive);
+    if (!shiftActive) return;
+    shiftHold('down');
+    const timer = window.setInterval(() => shiftHold('heartbeat'), 1000);
+    const release = () => shiftHold('up');
+    const onVisibility = () => { if (document.hidden) release(); };
+    window.addEventListener('pagehide', release);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('pagehide', release);
+      document.removeEventListener('visibilitychange', onVisibility);
+      shiftHold('up');
+    };
+  }, [shiftActive, shiftHold, setShift]);
+
+  const visualNote = (m: string) => { setStatus(m); note(m); };
+
+  const tap = (key: string, name: string) => {
+    if (shiftActive && !SHIFT_SAFE.has(key)) {
+      visualNote(`SHIFT + ${name} is not a measured combination, so nothing was sent. ` +
+        'Unlock SHIFT for a normal press.');
+      return;
+    }
+    const combo = shiftActive && SHIFT_SAFE.has(key);
+    if (combo && shiftTouch) shiftComboUsed.current = true;
+    // SHIFT is truly held on the unit; send the button itself.
+    command({ type: 'remote_tap', key, shift: false }, (s) => s);
+    const m = `Remote tap: ${name}${combo ? ' with SHIFT held' : ''} (trigger sent; banner reports applied).`;
+    setStatus(m); note(m);
+  };
+  const stopTap = useDoubleTap(
+    () => tap('stop', 'STOP'),
+    () => {
+      command({ type: 'stop_all' }, (s) => s);
+      const m = 'Double STOP silence sent.';
+      setStatus(m); note(m);
+    });
+  const turn = (key: string) => (v: number) => {
+    setVals((s) => ({ ...s, [key]: v }));
+    remoteControl(key, v);
+  };
+  const pressPad = (n: number) => {
+    if (shiftActive) {
+      visualNote(`SHIFT + PAD ${n} is not a measured combination, so nothing was sent. ` +
+        'Unlock SHIFT to trigger the pad.');
+      return;
+    }
+    triggerPad(n);
+    setStatus(`Pad ${n} surface press sent; sample should play once and ` +
+      `selection should switch (bank letter ${bank} is a local visual ` +
+      'state only; the device bank is not claimed).');
+  };
+  const cycleBank = () => {
+    const next = BANKS[(BANKS.indexOf(bank) + 1) % BANKS.length];
+    setBank(next);
+    visualNote(`Bank ${next} shown locally only. PAD BANK is not measured, ` +
+      'so no command was sent and the device bank is not claimed to have changed.');
+  };
+  const btn = (key: string, label: string, subLabel?: string, tone: Tone = 'dark') => (
+    <PanelButton key={key} label={label} subLabel={subLabel} tone={tone} measured
+      shiftActive={shiftActive} visualNote={visualNote}
+      onPress={() => tap(key, label.replace(/\n/g, ' '))} />);
+  const visual = (label: string, subLabel?: string, tone: Tone = 'dark') => (
+    <PanelButton key={label} label={label} subLabel={subLabel} tone={tone}
+      shiftActive={shiftActive} visualNote={visualNote} />);
+
+  /* Whole-panel scaling: fit width and height as one unit. */
+  const outerRef = useRef<HTMLDivElement | null>(null);
+  const [fit, setFit] = useState({ scale: 0.5, left: 0 });
+  useLayoutEffect(() => {
+    const outer = outerRef.current;
+    if (!outer) return;
+    const measure = () => {
+      const width = outer.clientWidth;
+      // Reserve room for the transport bar, panel head, status line
+      // and footer so the whole panel fits the window height too.
+      const availH = Math.max(260, window.innerHeight - 235);
+      const scale = Math.min(width / DESIGN_W, availH / DESIGN_H, 1.2);
+      setFit({ scale, left: Math.max(0, (width - DESIGN_W * scale) / 2) });
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(outer);
+    window.addEventListener('resize', measure);
+    return () => { ro.disconnect(); window.removeEventListener('resize', measure); };
+  }, []);
+
   return <section className="panel" aria-label="Mirror">
     <div className="panel-head"><h2>Mirror</h2>
-      <span className="muted">screen mirror + remote control (placeholder frame until the screen source is pinned)</span></div>
-    <div className="mirror">
-    <div className="mirror-screen">
-      <ScreenContent shot={shot} liveHint="Press Refresh frame for a live screenshot" />
-    </div>
-    <div className="remote">
-      <button onClick={() => {
-        if (mode === 'mock') { note('Mock mode: no live frame to fetch.'); return; }
-        fetchScreenshot(unitUrl).then(setShot).catch((e: Error) => note(e.message));
-      }}>Refresh frame</button>
-      <div className="dpad">
-        <span /><button onClick={() => tap('up')}>↑</button><span />
-        <button onClick={() => tap('left')}>←</button><button onClick={() => tap('enter')}>Enter</button><button onClick={() => tap('right')}>→</button>
-        <span /><button onClick={() => tap('down')}>↓</button><span />
+      <span className="muted">MPC Sample front panel · automatic login, view-only screen</span></div>
+    <div ref={outerRef} className="fp-scale-viewport"
+      style={{ height: DESIGN_H * fit.scale }}>
+      <div className="fp-device" aria-label="MPC Sample front panel"
+        style={{ transform: `scale(${fit.scale})`, left: fit.left }}
+        onContextMenu={(e) => e.preventDefault()}>
+        <div className="fp-top-strip">
+          <div className="fp-brand">
+            <div className="fp-akai">AKAI</div>
+            <div className="fp-professional">professional</div>
+          </div>
+
+          {/* One shared 4-column grid (EFGH over ABCD) so the green
+              pill below sits in the same column as the active letter:
+              A/E column 1, B/F column 2, C/G column 3, D/H column 4.
+              Local visual state only; no device bank is claimed. */}
+          <div className="fp-bank" data-active-bank={bank}
+            aria-label={`Pad bank letters, ${bank} shown locally`}>
+            {['E', 'F', 'G', 'H', 'A', 'B', 'C', 'D'].map((letter) =>
+              <span key={letter} className={bank === letter ? 'active' : ''}>{letter}</span>)}
+            <div className="fp-bank-light" aria-hidden="true"
+              style={{ gridColumn: (BANKS.indexOf(bank) % 4) + 1 }} />
+          </div>
+
+          <div className="fp-screen-block">
+            <div className="fp-b-row">
+              {btn('b1', 'B1')}{btn('b2', 'B2')}{btn('b3', 'B3')}
+            </div>
+            <div className="fp-screen"><MirrorCanvas /></div>
+          </div>
+
+          <div className="fp-speaker-block">
+            <div className="fp-model">MPC SAMPLE</div>
+            <div className="fp-speaker" aria-hidden="true" />
+          </div>
+        </div>
+
+        <div className="fp-body">
+          <aside className="fp-left">
+            <div className="fp-section-title"><span />MODE<span /></div>
+            <div className="fp-two-col">
+              {btn('sample', 'SAMPLE', 'INPUT CONFIG')}
+              {btn('seq', 'SEQ', 'STEP EDIT')}
+              {btn('pad_fx', 'PAD\nFX', 'FLEX BEAT', 'orange')}
+              {btn('knob_fx', 'KNOB\nFX', 'FX SELECT', 'orange')}
+            </div>
+            <div className="fp-divider" />
+            <div className="fp-two-col">
+              <div className="fp-button-wrap">
+                <div className={`fp-shift-combined${shiftActive ? ' shift-light' : ''}`}
+                  role="group" aria-label="SHIFT and lock">
+                  <button type="button" className="fp-shift-lock" aria-pressed={shiftLocked}
+                    aria-label={shiftLocked ? 'Unlock SHIFT' : 'Lock SHIFT held'}
+                    title={shiftLocked ? 'Unlock SHIFT' : 'Lock SHIFT held for combinations'}
+                    onPointerDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setShiftLocked((v) => !v);
+                      setStatus(shiftLocked
+                        ? 'SHIFT unlock sent; waiting for service confirmation below.'
+                        : 'SHIFT lock sent; waiting for service confirmation below.');
+                    }}>{shiftLocked ? '🔒' : '🔓'}</button>
+                  <button type="button" className="fp-shift-main" aria-pressed={shiftActive}
+                    aria-label="SHIFT (hold for combinations)"
+                    title="Hold SHIFT and tap another control, or use the lock side"
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+                      shiftPointers.current.add(e.pointerId);
+                      shiftDownAt.current = Date.now();
+                      shiftComboUsed.current = false;
+                      setShiftTouch(true);
+                    }}
+                    onPointerUp={(e) => {
+                      shiftPointers.current.delete(e.pointerId);
+                      if (!shiftPointers.current.size) setShiftTouch(false);
+                    }}
+                    onPointerCancel={(e) => {
+                      shiftPointers.current.delete(e.pointerId);
+                      if (!shiftPointers.current.size) setShiftTouch(false);
+                    }}
+                    onLostPointerCapture={(e) => {
+                      shiftPointers.current.delete(e.pointerId);
+                      if (!shiftPointers.current.size) setShiftTouch(false);
+                    }}
+                    onClick={() => {
+                      // Down/up above is already a real SHIFT
+                      // tap; no second synthetic tap is sent.
+                      void shiftComboUsed.current;
+                      void shiftDownAt.current;
+                    }} />
+                </div>
+                <div className="fp-sub-label">SHIFT</div>
+              </div>
+              <PanelButton label={'PAD\nBANK'} shiftActive={shiftActive}
+                visualNote={visualNote} onPress={cycleBank} />
+            </div>
+
+            <PanelFader value={vals.fader} shiftActive={shiftActive} onChange={turn('fader')} />
+
+            <div className="fp-two-col">
+              {visual('ERASE', 'COPY')}
+              {visual('NOTE\nREPEAT', 'TRIPLET')}
+            </div>
+          </aside>
+
+          <section className="fp-centre">
+            <div className="fp-k-row">
+              {(['k1', 'k2', 'k3'] as const).map((k) => (
+                <div className="fp-knob-wrap" key={k}>
+                  <Knob label={k.toUpperCase()} sizePx={86} tone="panel"
+                    hideLabel hideReadout
+                    value={vals[k]} min={0} max={1} step={1 / 127}
+                    defaultValue={0.5} format={() => ''}
+                    ariaLabel={`Remote ${k.toUpperCase()}`} onChange={turn(k)} />
+                  <div className="fp-knob-label">{k.toUpperCase()}</div>
+                </div>))}
+            </div>
+            <div className="fp-pad-grid">
+              {PADS.map(([number, label]) => (
+                <div className="fp-pad-wrap" key={number}>
+                  <button type="button"
+                    className={`fp-pad${number === selectedPad ? ' selected' : ''}${shiftActive ? ' shift-light' : ''}`}
+                    onPointerDown={(e) => { e.preventDefault(); pressPad(number); }}
+                    aria-label={`Pad ${number}, ${label}`} />
+                  <div className="fp-pad-label"><span>{number}</span><strong>{label}</strong></div>
+                </div>))}
+            </div>
+          </section>
+
+          <aside className="fp-right">
+            <div className="fp-section-title"><span />PAD PLAY<span /></div>
+            <div className="fp-two-col">
+              {visual('CHOP', 'NOTE ON', 'blue')}
+              {btn('mute', 'MUTE', 'UNMUTE ALL', 'blue')}
+              {visual('LOOP', 'REVERSE', 'blue')}
+              {visual('16\nLEVELS', 'TYPE', 'blue')}
+            </div>
+            <div className="fp-divider" />
+            <div className="fp-two-col">
+              {visual('SAMPLE\nSELECT', 'SAVE SAMPLE')}
+              {visual('TAP\nTEMPO', 'METRO')}
+            </div>
+
+            <div className="fp-encoder-block">
+              <div className="fp-mic" aria-hidden="true">🎙</div>
+              <EndlessEncoder sizePx={86} shiftActive={shiftActive}
+                onStep={remoteEncoder}
+                onPush={() => tap('encoder_push', 'encoder push')} />
+            </div>
+
+            <div className="fp-two-col">
+              {visual('−', 'UNDO')}
+              {visual('+', 'REDO')}
+              {visual('SAMPLE\nRECORD', 'RECALL', 'record')}
+              {visual('SEQ\nRECORD', 'RECALL', 'record')}
+              <PanelButton label="■" tone="stop" measured shiftActive={shiftActive}
+                visualNote={visualNote} onPress={stopTap} />
+              {btn('play', '▶', 'CONTINUE', 'play')}
+            </div>
+          </aside>
+        </div>
+
+        <div className="fp-wrist-rest" aria-hidden="true" />
       </div>
-      <div className="row wrap">
-        {['back','play','stop','knob_left','knob_right','shift'].map((k) => <button key={k} onClick={() => tap(k)}>{k.replace('_', ' ')}</button>)}
-      </div>
     </div>
-    </div>
+    <p className="muted" aria-live="polite">{status}</p>
+    <p className="muted" aria-live="polite">{shiftStatus}</p>
+    <p className="muted">
+      Hold SHIFT with one finger and tap another control with a second finger,
+      or use the lock side (left third) of the combined SHIFT button.
+      Double-press STOP itself for silence — there is no separate Double STOP button.
+    </p>
   </section>;
 }
 
@@ -100,6 +808,7 @@ export function RoutingPanel() {
   const note = useStore((s) => s.note); const mode = useStore((s) => s.mode);
   const [code, setCode] = useState(''); const [paired, setPaired] = useState(false);
   const ready = routing.helperPresent && paired;
+  const browserAudio = useSyncExternalStore(subscribeBrowserAudio, getBrowserAudioState);
   const detect = async () => {
     setHelperStatus('Checking for the native helper on this computer…');
     try {
@@ -154,6 +863,18 @@ export function RoutingPanel() {
       </select></label>
     </div>
     {!ready && <p className="muted">Direction, buffer and preset unlock after the helper answers and pairing succeeds.</p>}
+    <div className="callout" aria-label="Browser audio">
+      {browserAudio.status === 'granted'
+        ? <strong>Browser output</strong>
+        : <button type="button" disabled={browserAudio.status === 'asking'}
+            onClick={() => { void startDefaultBrowserAudio(true); }}>
+            {browserAudio.status === 'asking' ? 'Asking…' : 'Use browser'}
+          </button>}
+      {browserAudio.selectedInput && (
+        <p className="muted">Selected input: {browserAudio.selectedInput}</p>)}
+      <p className="muted" aria-live="polite">{browserAudio.message}</p>
+      <p className="muted">Browser audio is the default convenience route with tens of milliseconds of latency. Audinaut remains the low-latency playing route.</p>
+    </div>
     </div>
   </section>;
 }

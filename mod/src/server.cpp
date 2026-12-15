@@ -1,17 +1,28 @@
-// WingmanQOL on-unit HTTP/WebSocket service.
-// POSIX sockets only, no external dependencies. No auth: reachable
-// only via the USB network link (192.168.155.1); anyone with USB
-// access to the unit can use the API. Writes pass the path guard:
-// WingmanQOL/ folder and .wmqol sidecars only.
+// WingmanQOL on-unit HTTP/HTTPS/WebSocket service (0.3.16).
+// POSIX sockets; TLS via the unit's OpenSSL dlopen'd at runtime
+// (no link dependency: the aarch64 cross toolchain has no OpenSSL
+// sysroot, and the unit's libssl presence/version is only known on
+// hardware -- same dlopen pattern as libzstd/libasound). Plain
+// HTTP stays on 7411 for API/MCP clients; HTTPS on 7443 serves the
+// same companion + API so the browser gets a secure context and
+// can prompt for audio-input permission. No auth: reachable only
+// via the USB network link (192.168.155.1); anyone with USB access
+// to the unit can use the API. Writes pass the path guard:
+// actual mod folder (explicit modDir, 0.3.16) and .wmqol sidecars only.
 #include "wingman/wingman.hpp"
 #include <arpa/inet.h>
+#include <dlfcn.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <random>
 #include <thread>
 
 namespace fs = std::filesystem;
@@ -75,10 +86,325 @@ std::string wsTextFrame(const std::string& payload) {
   frame += payload;
   return frame;
 }
+
+// ------------------------------------------------------------ TLS
+// OpenSSL through dlopen with opaque types: no headers, no link
+// dependency, works with libssl 1.1.1 or 3.x on the unit. Every
+// symbol is resolved before use; any miss leaves HTTPS off with an
+// honest status detail and HTTP serving (fail closed for TLS,
+// never fake a secure context).
+struct TlsApi {
+  using MethodFn = const void* (*)();
+  using CtxNewFn = void* (*)(const void*);
+  using CtxFreeFn = void (*)(void*);
+  using CtxUseFileFn = int (*)(void*, const char*, int);
+  using CtxCheckKeyFn = int (*)(const void*);
+  using CtxCtrlFn = long (*)(void*, int, long, void*);
+  using SslNewFn = void* (*)(void*);
+  using SslSetFdFn = int (*)(void*, int);
+  using SslIoFn = int (*)(void*, void*, int);
+  using SslWriteFn = int (*)(void*, const void*, int);
+  using SslIntFn = int (*)(void*);
+  using SslFreeFn = void (*)(void*);
+  // libcrypto: key + self-signed certificate generation
+  using PkeyCtxNewIdFn = void* (*)(int, void*);
+  using PkeyKeygenInitFn = int (*)(void*);
+  using PkeyCtxCtrlFn = int (*)(void*, int, int, int, int, void*);
+  using PkeyKeygenFn = int (*)(void*, void**);
+  using VoidFreeFn = void (*)(void*);
+  using X509NewFn = void* (*)();
+  using X509SetVersionFn = int (*)(void*, long);
+  using X509GetSerialFn = void* (*)(void*);
+  using Asn1IntegerSetFn = int (*)(void*, long);
+  using X509GetTimeFn = void* (*)(const void*);
+  using X509GmtimeAdjFn = void* (*)(void*, long);
+  using X509SetPubkeyFn = int (*)(void*, void*);
+  using X509GetSubjectFn = void* (*)(void*);
+  using X509NameAddFn = int (*)(void*, const char*, int,
+                                const unsigned char*, int, int, int);
+  using X509SetIssuerFn = int (*)(void*, const void*);
+  using EvpSha256Fn = const void* (*)();
+  using X509SignFn = int (*)(void*, void*, const void*);
+  using X509V3ExtConfFn = void* (*)(void*, void*, int, const char*);
+  using X509AddExtFn = int (*)(void*, void*, int);
+  using BioNewFn = void* (*)(const void*);
+  using BioMethodFn = const void* (*)();
+  using PemWriteX509Fn = int (*)(void*, void*);
+  using PemWriteKeyFn = int (*)(void*, void*, const void*,
+                                const unsigned char*, int, void*, void*);
+  using BioCtrlFn = long (*)(void*, int, long, void*);
+
+  MethodFn tlsServerMethod = nullptr;
+  CtxNewFn ctxNew = nullptr;
+  CtxFreeFn ctxFree = nullptr;
+  CtxUseFileFn ctxUseCertFile = nullptr;
+  CtxUseFileFn ctxUseKeyFile = nullptr;
+  CtxCheckKeyFn ctxCheckKey = nullptr;
+  CtxCtrlFn ctxCtrl = nullptr;
+  SslNewFn sslNew = nullptr;
+  SslSetFdFn sslSetFd = nullptr;
+  SslIntFn sslAccept = nullptr;
+  SslIoFn sslRead = nullptr;
+  SslWriteFn sslWrite = nullptr;
+  SslIntFn sslShutdown = nullptr;
+  SslFreeFn sslFree = nullptr;
+  PkeyCtxNewIdFn pkeyCtxNewId = nullptr;
+  PkeyKeygenInitFn pkeyKeygenInit = nullptr;
+  PkeyCtxCtrlFn pkeyCtxCtrl = nullptr;
+  PkeyKeygenFn pkeyKeygen = nullptr;
+  VoidFreeFn pkeyCtxFree = nullptr;
+  VoidFreeFn pkeyFree = nullptr;
+  X509NewFn x509New = nullptr;
+  VoidFreeFn x509Free = nullptr;
+  X509SetVersionFn x509SetVersion = nullptr;
+  X509GetSerialFn x509GetSerial = nullptr;
+  Asn1IntegerSetFn asn1IntegerSet = nullptr;
+  X509GetTimeFn x509GetNotBefore = nullptr;
+  X509GetTimeFn x509GetNotAfter = nullptr;
+  X509GmtimeAdjFn x509GmtimeAdj = nullptr;
+  X509SetPubkeyFn x509SetPubkey = nullptr;
+  X509GetSubjectFn x509GetSubject = nullptr;
+  X509NameAddFn x509NameAdd = nullptr;
+  X509SetIssuerFn x509SetIssuer = nullptr;
+  EvpSha256Fn evpSha256 = nullptr;
+  X509SignFn x509Sign = nullptr;
+  X509V3ExtConfFn x509V3ExtConf = nullptr;
+  X509AddExtFn x509AddExt = nullptr;
+  VoidFreeFn x509ExtFree = nullptr;
+  BioNewFn bioNew = nullptr;
+  BioMethodFn bioSMem = nullptr;
+  PemWriteX509Fn pemWriteX509 = nullptr;
+  PemWriteKeyFn pemWriteKey = nullptr;
+  BioCtrlFn bioCtrl = nullptr;
+  VoidFreeFn bioFree = nullptr;
+  bool tried = false;
+  bool ok = false;
+  std::string detail = "libssl not probed yet";
+};
+TlsApi& tlsApi() {
+  static TlsApi api;
+  if (api.tried) return api;
+  api.tried = true;
+  void* ssl = nullptr;
+  void* crypto = nullptr;
+  const char* sslName = nullptr;
+  for (const char* name : {"libssl.so.3", "libssl.so.1.1", "libssl.so"}) {
+    ssl = ::dlopen(name, RTLD_NOW | RTLD_LOCAL);
+    if (ssl) { sslName = name; break; }
+  }
+  for (const char* name :
+       {"libcrypto.so.3", "libcrypto.so.1.1", "libcrypto.so"}) {
+    crypto = ::dlopen(name, RTLD_NOW | RTLD_LOCAL);
+    if (crypto) break;
+  }
+  if (!ssl || !crypto) {
+    api.detail = "no usable libssl/libcrypto on this unit; https off, "
+                 "http companion has no secure context";
+    return api;
+  }
+  auto sym = [](void* h, const char* n) { return ::dlsym(h, n); };
+  api.tlsServerMethod = reinterpret_cast<TlsApi::MethodFn>(
+      sym(ssl, "TLS_server_method"));
+  api.ctxNew = reinterpret_cast<TlsApi::CtxNewFn>(sym(ssl, "SSL_CTX_new"));
+  api.ctxFree = reinterpret_cast<TlsApi::CtxFreeFn>(sym(ssl, "SSL_CTX_free"));
+  api.ctxUseCertFile = reinterpret_cast<TlsApi::CtxUseFileFn>(
+      sym(ssl, "SSL_CTX_use_certificate_file"));
+  api.ctxUseKeyFile = reinterpret_cast<TlsApi::CtxUseFileFn>(
+      sym(ssl, "SSL_CTX_use_PrivateKey_file"));
+  api.ctxCheckKey = reinterpret_cast<TlsApi::CtxCheckKeyFn>(
+      sym(ssl, "SSL_CTX_check_private_key"));
+  api.ctxCtrl = reinterpret_cast<TlsApi::CtxCtrlFn>(sym(ssl, "SSL_CTX_ctrl"));
+  api.sslNew = reinterpret_cast<TlsApi::SslNewFn>(sym(ssl, "SSL_new"));
+  api.sslSetFd = reinterpret_cast<TlsApi::SslSetFdFn>(sym(ssl, "SSL_set_fd"));
+  api.sslAccept = reinterpret_cast<TlsApi::SslIntFn>(sym(ssl, "SSL_accept"));
+  api.sslRead = reinterpret_cast<TlsApi::SslIoFn>(sym(ssl, "SSL_read"));
+  api.sslWrite = reinterpret_cast<TlsApi::SslWriteFn>(sym(ssl, "SSL_write"));
+  api.sslShutdown =
+      reinterpret_cast<TlsApi::SslIntFn>(sym(ssl, "SSL_shutdown"));
+  api.sslFree = reinterpret_cast<TlsApi::SslFreeFn>(sym(ssl, "SSL_free"));
+  api.pkeyCtxNewId = reinterpret_cast<TlsApi::PkeyCtxNewIdFn>(
+      sym(crypto, "EVP_PKEY_CTX_new_id"));
+  api.pkeyKeygenInit = reinterpret_cast<TlsApi::PkeyKeygenInitFn>(
+      sym(crypto, "EVP_PKEY_keygen_init"));
+  api.pkeyCtxCtrl = reinterpret_cast<TlsApi::PkeyCtxCtrlFn>(
+      sym(crypto, "EVP_PKEY_CTX_ctrl"));
+  api.pkeyKeygen = reinterpret_cast<TlsApi::PkeyKeygenFn>(
+      sym(crypto, "EVP_PKEY_keygen"));
+  api.pkeyCtxFree = reinterpret_cast<TlsApi::VoidFreeFn>(
+      sym(crypto, "EVP_PKEY_CTX_free"));
+  api.pkeyFree =
+      reinterpret_cast<TlsApi::VoidFreeFn>(sym(crypto, "EVP_PKEY_free"));
+  api.x509New = reinterpret_cast<TlsApi::X509NewFn>(sym(crypto, "X509_new"));
+  api.x509Free =
+      reinterpret_cast<TlsApi::VoidFreeFn>(sym(crypto, "X509_free"));
+  api.x509SetVersion = reinterpret_cast<TlsApi::X509SetVersionFn>(
+      sym(crypto, "X509_set_version"));
+  api.x509GetSerial = reinterpret_cast<TlsApi::X509GetSerialFn>(
+      sym(crypto, "X509_get_serialNumber"));
+  api.asn1IntegerSet = reinterpret_cast<TlsApi::Asn1IntegerSetFn>(
+      sym(crypto, "ASN1_INTEGER_set"));
+  api.x509GetNotBefore = reinterpret_cast<TlsApi::X509GetTimeFn>(
+      sym(crypto, "X509_getm_notBefore"));
+  api.x509GetNotAfter = reinterpret_cast<TlsApi::X509GetTimeFn>(
+      sym(crypto, "X509_getm_notAfter"));
+  api.x509GmtimeAdj = reinterpret_cast<TlsApi::X509GmtimeAdjFn>(
+      sym(crypto, "X509_gmtime_adj"));
+  api.x509SetPubkey = reinterpret_cast<TlsApi::X509SetPubkeyFn>(
+      sym(crypto, "X509_set_pubkey"));
+  api.x509GetSubject = reinterpret_cast<TlsApi::X509GetSubjectFn>(
+      sym(crypto, "X509_get_subject_name"));
+  api.x509NameAdd = reinterpret_cast<TlsApi::X509NameAddFn>(
+      sym(crypto, "X509_NAME_add_entry_by_txt"));
+  api.x509SetIssuer = reinterpret_cast<TlsApi::X509SetIssuerFn>(
+      sym(crypto, "X509_set_issuer_name"));
+  api.evpSha256 =
+      reinterpret_cast<TlsApi::EvpSha256Fn>(sym(crypto, "EVP_sha256"));
+  api.x509Sign =
+      reinterpret_cast<TlsApi::X509SignFn>(sym(crypto, "X509_sign"));
+  api.x509V3ExtConf = reinterpret_cast<TlsApi::X509V3ExtConfFn>(
+      sym(crypto, "X509V3_EXT_conf_nid"));
+  api.x509AddExt =
+      reinterpret_cast<TlsApi::X509AddExtFn>(sym(crypto, "X509_add_ext"));
+  api.x509ExtFree = reinterpret_cast<TlsApi::VoidFreeFn>(
+      sym(crypto, "X509_EXTENSION_free"));
+  api.bioNew = reinterpret_cast<TlsApi::BioNewFn>(sym(crypto, "BIO_new"));
+  api.bioSMem =
+      reinterpret_cast<TlsApi::BioMethodFn>(sym(crypto, "BIO_s_mem"));
+  api.pemWriteX509 = reinterpret_cast<TlsApi::PemWriteX509Fn>(
+      sym(crypto, "PEM_write_bio_X509"));
+  api.pemWriteKey = reinterpret_cast<TlsApi::PemWriteKeyFn>(
+      sym(crypto, "PEM_write_bio_PrivateKey"));
+  api.bioCtrl = reinterpret_cast<TlsApi::BioCtrlFn>(sym(crypto, "BIO_ctrl"));
+  api.bioFree = reinterpret_cast<TlsApi::VoidFreeFn>(sym(crypto, "BIO_free"));
+  api.ok = api.tlsServerMethod && api.ctxNew && api.ctxFree &&
+           api.ctxUseCertFile && api.ctxUseKeyFile && api.ctxCheckKey &&
+           api.sslNew && api.sslSetFd && api.sslAccept && api.sslRead &&
+           api.sslWrite && api.sslShutdown && api.sslFree &&
+           api.pkeyCtxNewId && api.pkeyKeygenInit && api.pkeyCtxCtrl &&
+           api.pkeyKeygen && api.pkeyCtxFree && api.pkeyFree &&
+           api.x509New && api.x509Free && api.x509SetVersion &&
+           api.x509GetSerial && api.asn1IntegerSet &&
+           api.x509GetNotBefore && api.x509GetNotAfter &&
+           api.x509GmtimeAdj && api.x509SetPubkey && api.x509GetSubject &&
+           api.x509NameAdd && api.x509SetIssuer && api.evpSha256 &&
+           api.x509Sign && api.x509V3ExtConf && api.x509AddExt &&
+           api.x509ExtFree && api.bioNew && api.bioSMem &&
+           api.pemWriteX509 && api.pemWriteKey && api.bioCtrl && api.bioFree;
+  api.detail = api.ok ? std::string("openssl via dlopen (") + sslName + ")"
+                      : "libssl present but required symbols missing; "
+                        "https off";
+  return api;
+}
+// Generate a fresh per-unit RSA-2048 key + self-signed certificate
+// (never a shipped/shared key). SAN covers the USB address and the
+// local names; validity is backdated two days for unit clock skew
+// and runs five years so the browser exception, once accepted,
+// keeps working. Key/cert PEM text is returned to the caller for
+// storage under <mod-dir>/tls/; the key is never logged.
+bool generateSelfSignedCert(std::string& certPem, std::string& keyPem,
+                            std::string& error) {
+  TlsApi& a = tlsApi();
+  if (!a.ok) { error = a.detail; return false; }
+  void* pkey = nullptr;
+  void* ctx = a.pkeyCtxNewId(6 /* EVP_PKEY_RSA */, nullptr);
+  bool keyOk = ctx && a.pkeyKeygenInit(ctx) > 0 &&
+               a.pkeyCtxCtrl(ctx, 6, -1, 0x1003 /* RSA_KEYGEN_BITS */,
+                             2048, nullptr) > 0 &&
+               a.pkeyKeygen(ctx, &pkey) > 0 && pkey;
+  if (ctx) a.pkeyCtxFree(ctx);
+  if (!keyOk) { error = "rsa key generation failed"; return false; }
+  void* x509 = a.x509New();
+  bool ok = x509 != nullptr;
+  if (ok) {
+    std::random_device rd;
+    long serial = static_cast<long>(rd() & 0x7fffffff) + 1;
+    ok = a.x509SetVersion(x509, 2) == 1 &&
+         a.asn1IntegerSet(a.x509GetSerial(x509), serial) == 1 &&
+         a.x509GmtimeAdj(a.x509GetNotBefore(x509), -2L * 24 * 3600) &&
+         a.x509GmtimeAdj(a.x509GetNotAfter(x509),
+                         5L * 365 * 24 * 3600) &&
+         a.x509SetPubkey(x509, pkey) == 1;
+  }
+  if (ok) {
+    void* subject = a.x509GetSubject(x509);
+    ok = subject &&
+         a.x509NameAdd(subject, "CN", 0x1000 | 1 /* MBSTRING_ASC */,
+                       reinterpret_cast<const unsigned char*>(
+                           "WingmanQOL MPC Sample"),
+                       -1, -1, 0) == 1 &&
+         a.x509SetIssuer(x509, subject) == 1;
+  }
+  if (ok) {
+    // NID_subject_alt_name=85, basic_constraints=87,
+    // ext_key_usage=126 (stable OpenSSL NIDs).
+    struct Ext { int nid; const char* value; };
+    const Ext exts[] = {
+        {85, "IP:192.168.155.1,IP:127.0.0.1,DNS:wingman.local,"
+             "DNS:mpc-sample.local,DNS:localhost"},
+        {87, "critical,CA:FALSE"},
+        {126, "serverAuth"},
+    };
+    for (const Ext& e : exts) {
+      void* ext = a.x509V3ExtConf(nullptr, nullptr, e.nid, e.value);
+      if (!ext || a.x509AddExt(x509, ext, -1) != 1) ok = false;
+      if (ext) a.x509ExtFree(ext);
+      if (!ok) break;
+    }
+  }
+  if (ok) ok = a.x509Sign(x509, pkey, a.evpSha256()) > 0;
+  auto bioToString = [&a](void* bio, std::string& out) {
+    char* data = nullptr;
+    long len = a.bioCtrl(bio, 3 /* BIO_CTRL_INFO */, 0, &data);
+    if (len <= 0 || !data) return false;
+    out.assign(data, static_cast<size_t>(len));
+    return true;
+  };
+  if (ok) {
+    void* bio = a.bioNew(a.bioSMem());
+    ok = bio && a.pemWriteX509(bio, x509) == 1 && bioToString(bio, certPem);
+    if (bio) a.bioFree(bio);
+  }
+  if (ok) {
+    void* bio = a.bioNew(a.bioSMem());
+    ok = bio &&
+         a.pemWriteKey(bio, pkey, nullptr, nullptr, 0, nullptr, nullptr) ==
+             1 &&
+         bioToString(bio, keyPem);
+    if (bio) a.bioFree(bio);
+  }
+  if (x509) a.x509Free(x509);
+  a.pkeyFree(pkey);
+  if (!ok) {
+    certPem.clear();
+    secureClear(keyPem.data(), keyPem.size());
+    keyPem.clear();
+    error = "self-signed certificate generation failed";
+  }
+  return ok;
+}
+bool sendAllTransport(int fd, void* ssl, const std::string& data) {
+  if (!ssl) return sendAll(fd, data);
+  TlsApi& a = tlsApi();
+  size_t sent = 0;
+  while (sent < data.size()) {
+    int chunk = static_cast<int>(
+        std::min<size_t>(data.size() - sent, 64 * 1024));
+    int n = a.sslWrite(ssl, data.data() + sent, chunk);
+    if (n <= 0) return false;
+    sent += static_cast<size_t>(n);
+  }
+  return true;
+}
+ssize_t recvTransport(int fd, void* ssl, char* buf, size_t len) {
+  if (!ssl) return ::recv(fd, buf, len, 0);
+  return tlsApi().sslRead(ssl, buf, static_cast<int>(len));
+}
 }  // namespace
 
 Service::Service(ServiceConfig config, Logger* logger)
-    : config_(std::move(config)), logger_(logger), guard_(config_.cardRoot) {
+    : config_(std::move(config)), logger_(logger),
+      guard_(config_.cardRoot, config_.modDir),
+      mirror_(logger) {
   // Unit-side MIDI to stock's own input (pads/transport/sequence).
   // WINGMAN_MIDI=off disables; otherwise the ALSA backend reports
   // unavailable honestly when no stock port is found.
@@ -86,11 +412,20 @@ Service::Service(ServiceConfig config, Logger* logger)
   if (!midiEnv || std::string(midiEnv) != "off")
     state_.setMidiBackend(makeAlsaMidiBackend(logger_));
   // Restore/persist the user-confirmed stock MIDI settings checklist
-  // in WingmanQOL/settings.conf (unknown keys preserved).
+  // in <mod-dir>/settings.conf (unknown keys preserved).
   {
     Settings settings;
     std::string path = guard_.modDir() + "/settings.conf";
     settings.load(path);
+    // HTTPS companion settings. Defaults: on, port 7443.
+    if (settings.has("service.https_enabled"))
+      config_.httpsEnabled =
+          settings.getBool("service.https_enabled", true);
+    if (settings.has("service.https_port")) {
+      int httpsPort = std::atoi(settings.get("service.https_port").c_str());
+      if (httpsPort > 0 && httpsPort < 65536)
+        config_.httpsPort = httpsPort;
+    }
     state_.setMidiConfirmed(settings.getBool("midi.confirm.portUsb"),
                             settings.getBool("midi.confirm.padMidiIn"),
                             settings.getBool("midi.confirm.syncIn"),
@@ -118,7 +453,7 @@ std::string Service::route(const std::string& method, const std::string& path,
   if ((method == "GET" || method == "HEAD") && path.rfind("/api/", 0) != 0) {
     std::string rel = (path == "/" || path.empty()) ? "index.html" : path.substr(1);
     if (rel.find("..") == std::string::npos) {
-      auto abs = guard_.resolveRead("WingmanQOL/companion/" + rel);
+      auto abs = guard_.resolveRead(guard_.modRel() + "/companion/" + rel);
       std::string data;
       if (abs && readFile(*abs, data)) {
         std::string type = "text/html";
@@ -163,6 +498,9 @@ std::string Service::route(const std::string& method, const std::string& path,
     broadcastState();  // page change pushed to event subscribers
     return jsonResponse(resp.getBool("ok", false) ? 200 : 400, resp);
   }
+  if (path == "/api/tls/status" && method == "GET") {
+    return jsonResponse(200, tlsStatusJson());
+  }
   if (path == "/api/mcp/status" && method == "GET") {
     // What the unit can honestly report: this service is reachable.
     // The MCP server runs on the computer, so whether an MCP client
@@ -193,6 +531,7 @@ std::string Service::route(const std::string& method, const std::string& path,
       files.arr.push_back(Json::makeString(
           std::string("/api/mcp-pc/") + f));
     out.set("installerFiles", files);
+    out.set("tls", tlsStatusJson());
     out.set("note", Json::makeString(
         "Download the zip, unzip it, and run the guided installer "
         "yourself; nothing installs silently."));
@@ -201,7 +540,7 @@ std::string Service::route(const std::string& method, const std::string& path,
   if (path.rfind("/api/mcp-pc/", 0) == 0 &&
       (method == "GET" || method == "HEAD")) {
     // MCP-on-PC installer package served by the unit (packaged under
-    // WingmanQOL/mcp-pc/ on the card). Basename whitelist only.
+    // <mod-dir>/mcp-pc/ on the card). Basename whitelist only.
     std::string file = path.substr(std::string("/api/mcp-pc/").size());
     static const char* kAllowed[] = {"wingman-mcp-pc.zip",
                                      "install-mcp-pc.ps1",
@@ -211,7 +550,7 @@ std::string Service::route(const std::string& method, const std::string& path,
       if (file == f) allowed = true;
     if (!allowed)
       return jsonResponse(404, errorJson("installer file not found"));
-    auto abs = guard_.resolveRead("WingmanQOL/mcp-pc/" + file);
+    auto abs = guard_.resolveRead(guard_.modRel() + "/mcp-pc/" + file);
     std::string data;
     if (!abs || !readFile(*abs, data))
       return jsonResponse(
@@ -277,7 +616,7 @@ std::string Service::route(const std::string& method, const std::string& path,
     auto abs = guard_.resolveWrite(rel);
     if (!abs)
       return jsonResponse(403, errorJson(
-          "write refused: only WingmanQOL/ and .wmqol sidecars are writable"));
+          "write refused: only the mod folder and .wmqol sidecars are writable"));
     SafetyNet safety(guard_, logger_);
     std::error_code ec;
     if (fs::exists(*abs) && !safety.snapshotBeforeRiskyWrite(*abs, "upload-overwrite"))
@@ -291,16 +630,58 @@ std::string Service::route(const std::string& method, const std::string& path,
     out.set("bytes", Json::makeNumber(static_cast<double>(body.size())));
     return jsonResponse(200, out);
   }
+  if (path == "/api/mirror/status" && method == "GET") {
+    // Status only: reading it never opens the upstream Akai
+    // connection. The frame poll below is the viewer lease.
+    return jsonResponse(200, mirror_.statusJson());
+  }
+  if (path == "/api/mirror/frame" && method == "GET") {
+    // Viewer lease + compact binary relay batch (full frame or
+    // changed tiles, BGRA). Polling this is what counts as a
+    // visible mirror; upstream Akai connects only while a lease
+    // is fresh and disconnects when polling stops.
+    std::string viewer = query.count("viewer") ? query.at("viewer") : "";
+    uint64_t since = 0;
+    if (query.count("since")) {
+      try { since = std::stoull(query.at("since")); } catch (...) { since = 0; }
+    }
+    mirror_.touchViewer(viewer);
+    uint64_t generation = 0;
+    std::string batch = mirror_.relayBatch(since, &generation);
+    Json status = mirror_.statusJson();
+    std::string headers =
+        "X-Wingman-Mirror-Generation: " + std::to_string(generation) +
+        "\r\nX-Wingman-Mirror-State: " + status.getString("state") +
+        "\r\nX-Wingman-Mirror-Last-End-Reason: " +
+        status.getString("lastStreamEndReason") +
+        "\r\nX-Wingman-Mirror-Reconnect-Delay-Ms: " +
+        std::to_string(static_cast<long long>(
+            status.getNumber("reconnectDelayMs"))) +
+        "\r\nX-Wingman-Mirror-Next-Attempt-In-Ms: " +
+        std::to_string(static_cast<long long>(
+            status.getNumber("nextAttemptInMs"))) +
+        "\r\nX-Wingman-Mirror-Live: " +
+        (status.getBool("live") ? "true" : "false") +
+        "\r\nX-Wingman-Mirror-Stale: " +
+        (status.getBool("stale") ? "true" : "false") +
+        "\r\nX-Wingman-Mirror-Frame-Age-Ms: " +
+        std::to_string(static_cast<long long>(
+            status.getNumber("frameAgeMs"))) +
+        "\r\n";
+    return httpResponse(200, "application/octet-stream", batch, headers,
+                        static_cast<long>(batch.size()));
+  }
   if (path == "/api/screenshot" && (method == "GET" || method == "HEAD")) {
-    // Placeholder frame until the framebuffer source is pinned with
-    // hardware evidence. Clearly labelled, never mistaken for the unit.
+    // Labelled placeholder for the occasional screenshot route.
+    // The live mirror is the binary tile relay on /api/mirror/frame;
+    // this SVG is never presented as the unit screen.
     std::string svg =
         "<svg xmlns='http://www.w3.org/2000/svg' width='320' height='240'>"
         "<rect width='320' height='240' fill='#222'/>"
         "<text x='160' y='110' fill='#fff' font-family='sans-serif' "
         "font-size='16' text-anchor='middle'>WingmanQOL placeholder</text>"
         "<text x='160' y='135' fill='#aaa' font-family='sans-serif' "
-        "font-size='12' text-anchor='middle'>screen source not pinned yet</text>"
+        "font-size='12' text-anchor='middle'>open the Mirror page for the live auto-login mirror</text>"
         "</svg>";
     return httpResponse(200, "image/svg+xml", svg,
                         "X-Wingman-Placeholder: true\r\n");
@@ -364,12 +745,145 @@ void Service::broadcastState() {
   event.set("state", state_.toJson());
   std::string frame = wsTextFrame(jsonSerialize(event));
   std::lock_guard<std::mutex> lock(clientsMutex_);
-  std::vector<int> alive;
-  for (int fd : wsClients_) {
-    if (sendAll(fd, frame)) alive.push_back(fd);
-    else ::close(fd);
+  for (WsClient client : wsClients_) {
+    if (!sendAllTransport(client.fd, client.ssl, frame)) {
+      // Wake the owning handler thread; it alone frees the SSL
+      // object and closes the fd (no double-free from broadcast).
+      ::shutdown(client.fd, SHUT_RDWR);
+    }
   }
-  wsClients_ = alive;
+}
+
+Json Service::tlsStatusJson() const {
+  Json out = Json::makeObject();
+  out.set("ok", Json::makeBool(true));
+  out.set("httpsEnabled", Json::makeBool(config_.httpsEnabled));
+  out.set("httpsAvailable", Json::makeBool(tlsAvailable_));
+  out.set("httpsPort", Json::makeNumber(boundHttpsPort_));
+  out.set("httpPort", Json::makeNumber(boundPort_ ? boundPort_
+                                                  : config_.port));
+  out.set("httpsUrl", Json::makeString(
+                          tlsAvailable_
+                              ? "https://192.168.155.1:" +
+                                    std::to_string(boundHttpsPort_) + "/"
+                              : ""));
+  out.set("httpUrl", Json::makeString("http://192.168.155.1:" +
+                                      std::to_string(config_.port) + "/"));
+  out.set("certificate", Json::makeString(
+                             "self-signed, generated on this unit on "
+                             "first https start and reused; not a "
+                             "shipped/shared key"));
+  out.set("browserWarning", Json::makeString(
+                                "the browser will warn that the "
+                                "certificate is not trusted the first "
+                                "time; accept the exception for "
+                                "192.168.155.1 to get the secure "
+                                "context audio-input permission needs"));
+  out.set("detail", Json::makeString(tlsDetail_));
+  return out;
+}
+
+bool Service::startTls() {
+  if (!config_.httpsEnabled) {
+    tlsDetail_ = "https disabled in settings "
+                 "(service.https_enabled=false); http only, no "
+                 "secure context for browser audio";
+    return false;
+  }
+  TlsApi& a = tlsApi();
+  if (!a.ok) {
+    tlsDetail_ = a.detail;
+    if (logger_) logger_->warn("https unavailable: " + tlsDetail_);
+    return false;
+  }
+  std::string tlsDir = guard_.modDir() + "/tls";
+  std::string certPath = tlsDir + "/companion-cert.pem";
+  std::string keyPath = tlsDir + "/companion-key.pem";
+  std::string existingCert, existingKey;
+  bool havePair = readFile(certPath, existingCert) &&
+                  existingCert.find("BEGIN CERTIFICATE") !=
+                      std::string::npos &&
+                  readFile(keyPath, existingKey) &&
+                  existingKey.find("PRIVATE KEY") != std::string::npos;
+  secureClear(existingKey.data(), existingKey.size());
+  if (!havePair) {
+    std::string certPem, keyPem, error;
+    if (!generateSelfSignedCert(certPem, keyPem, error)) {
+      tlsDetail_ = error;
+      if (logger_) logger_->warn("https unavailable: " + tlsDetail_);
+      return false;
+    }
+    bool wrote = writeFileAtomic(certPath, certPem) &&
+                 writeFileAtomic(keyPath, keyPem);
+    secureClear(keyPem.data(), keyPem.size());
+    if (!wrote) {
+      tlsDetail_ = "could not store generated certificate under "
+                   "mod tls folder; https off";
+      if (logger_) logger_->warn("https unavailable: " + tlsDetail_);
+      return false;
+    }
+    // Restrictive where the card filesystem supports it (FAT/exFAT
+    // may ignore modes; the key still never leaves the card and is
+    // never logged or served).
+    ::chmod(tlsDir.c_str(), 0700);
+    ::chmod(keyPath.c_str(), 0600);
+    ::chmod(certPath.c_str(), 0644);
+    if (logger_)
+      logger_->info("generated per-unit self-signed https "
+                    "certificate (SAN 192.168.155.1, wingman.local, "
+                    "mpc-sample.local)");
+  }
+  void* ctx = a.ctxNew(a.tlsServerMethod());
+  if (!ctx) {
+    tlsDetail_ = "SSL_CTX_new failed; https off";
+    return false;
+  }
+  if (a.ctxCtrl)  // TLS 1.2 minimum
+    a.ctxCtrl(ctx, 123 /* SSL_CTRL_SET_MIN_PROTO_VERSION */,
+              0x0303 /* TLS1_2_VERSION */, nullptr);
+  // SSL_FILETYPE_PEM = 1.
+  if (a.ctxUseCertFile(ctx, certPath.c_str(), 1) != 1 ||
+      a.ctxUseKeyFile(ctx, keyPath.c_str(), 1) != 1 ||
+      a.ctxCheckKey(ctx) != 1) {
+    a.ctxFree(ctx);
+    tlsDetail_ = "stored certificate/key under the mod tls folder "
+                 "did not load; https off (delete both files and "
+                 "restart to regenerate)";
+    if (logger_) logger_->warn("https unavailable: " + tlsDetail_);
+    return false;
+  }
+  int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) { a.ctxFree(ctx); tlsDetail_ = "https socket failed"; return false; }
+  int yes = 1;
+  ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(static_cast<uint16_t>(config_.httpsPort));
+  if (::inet_pton(AF_INET, config_.bindAddress.c_str(), &addr.sin_addr) != 1 ||
+      ::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
+      ::listen(fd, 16) != 0) {
+    ::close(fd);
+    a.ctxFree(ctx);
+    tlsDetail_ = "https bind/listen failed on port " +
+                 std::to_string(config_.httpsPort) + "; https off";
+    if (logger_) logger_->warn("https unavailable: " + tlsDetail_);
+    return false;
+  }
+  sockaddr_in bound{};
+  socklen_t len = sizeof(bound);
+  ::getsockname(fd, reinterpret_cast<sockaddr*>(&bound), &len);
+  boundHttpsPort_ = ntohs(bound.sin_port);
+  tlsListenFd_ = fd;
+  tlsCtx_ = ctx;
+  tlsAvailable_ = true;
+  tlsDetail_ = a.detail + "; self-signed per-unit certificate";
+  auto* t = new std::thread([this, fd] { serveLoop(fd, true); });
+  tlsThreadImpl_ = t;
+  if (logger_)
+    logger_->info("https companion listening on " + config_.bindAddress +
+                  ":" + std::to_string(boundHttpsPort_) +
+                  " (self-signed; browser trust warning expected)");
+  return true;
 }
 
 bool Service::start() {
@@ -392,84 +906,136 @@ bool Service::start() {
   ::getsockname(listenFd_, reinterpret_cast<sockaddr*>(&bound), &len);
   boundPort_ = ntohs(bound.sin_port);
   running_ = true;
-  auto* t = new std::thread([this] { serveLoop(); });
+  auto* t = new std::thread([this] { serveLoop(listenFd_, false); });
   threadImpl_ = t;
   if (logger_)
     logger_->info("service listening on " + config_.bindAddress + ":" +
                   std::to_string(boundPort_));
+  // HTTPS is best-effort alongside HTTP: failure never takes the
+  // HTTP API/companion down, and tlsStatusJson says why.
+  startTls();
   return true;
 }
 
-void Service::serveLoop() {
+void Service::serveLoop(int listenFd, bool tls) {
   while (running_) {
-    int fd = ::accept(listenFd_, nullptr, nullptr);
+    int fd = ::accept(listenFd, nullptr, nullptr);
     if (fd < 0) break;
-    std::thread([this, fd] {
-      std::string raw;
-      char buf[16384];
-      size_t contentLength = 0;
-      bool headersDone = false;
-      while (true) {
-        ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
-        if (n <= 0) break;
-        raw.append(buf, static_cast<size_t>(n));
-        if (!headersDone) {
-          size_t he = raw.find("\r\n\r\n");
-          if (he != std::string::npos) {
-            headersDone = true;
-            std::string head = toLower(raw.substr(0, he));
-            size_t cl = head.find("content-length:");
-            if (cl != std::string::npos)
-              contentLength = static_cast<size_t>(std::stoul(head.substr(cl + 15)));
-            if (raw.size() - (he + 4) >= contentLength) break;
-          }
-        } else {
-          size_t he = raw.find("\r\n\r\n");
-          if (raw.size() - (he + 4) >= contentLength) break;
+    std::thread([this, fd, tls] {
+      int one = 1;
+      ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+      void* ssl = nullptr;
+      if (tls) {
+        TlsApi& a = tlsApi();
+        // Bounded handshake: a non-TLS or stalled client must not
+        // pin a thread forever. Cleared after accept so long-lived
+        // wss event sockets are unaffected.
+        timeval tv{10, 0};
+        ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        ssl = a.sslNew(tlsCtx_);
+        if (!ssl || a.sslSetFd(ssl, fd) != 1 || a.sslAccept(ssl) != 1) {
+          if (ssl) a.sslFree(ssl);
+          ::close(fd);
+          return;
         }
-        if (raw.size() > 64 * 1024 * 1024) break;  // upload ceiling
+        timeval none{0, 0};
+        ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &none, sizeof(none));
+        ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &none, sizeof(none));
       }
-      bool upgrade = false;
-      std::string wsKey;
-      std::string response = handleRequest(raw, &upgrade, &wsKey);
-      sendAll(fd, response);
-      if (upgrade) {
-        {
-          std::lock_guard<std::mutex> lock(clientsMutex_);
-          wsClients_.push_back(fd);
-        }
-        state_.setConnected(true);
-        broadcastState();
-        // Hold the socket: answer pings, drop on close/error.
-        char frame[4096];
-        while (running_) {
-          ssize_t n = ::recv(fd, frame, sizeof(frame), 0);
-          if (n <= 0) break;
-          unsigned opcode = static_cast<unsigned char>(frame[0]) & 0x0f;
-          if (opcode == 0x8) break;          // close
-          if (opcode == 0x9) {               // ping -> pong
-            std::string pong;
-            pong += static_cast<char>(0x8a);
-            pong += static_cast<char>(0);
-            if (!sendAll(fd, pong)) break;
-          }
-        }
-        std::lock_guard<std::mutex> lock(clientsMutex_);
-        wsClients_.erase(std::remove(wsClients_.begin(), wsClients_.end(), fd),
-                         wsClients_.end());
-      }
-      ::close(fd);
+      handleClient(fd, ssl);
     }).detach();
   }
+}
+
+void Service::handleClient(int fd, void* ssl) {
+  std::string raw;
+  char buf[16384];
+  size_t contentLength = 0;
+  bool headersDone = false;
+  while (true) {
+    ssize_t n = recvTransport(fd, ssl, buf, sizeof(buf));
+    if (n <= 0) break;
+    raw.append(buf, static_cast<size_t>(n));
+    if (!headersDone) {
+      size_t he = raw.find("\r\n\r\n");
+      if (he != std::string::npos) {
+        headersDone = true;
+        std::string head = toLower(raw.substr(0, he));
+        size_t cl = head.find("content-length:");
+        if (cl != std::string::npos)
+          contentLength = static_cast<size_t>(std::stoul(head.substr(cl + 15)));
+        if (raw.size() - (he + 4) >= contentLength) break;
+      }
+    } else {
+      size_t he = raw.find("\r\n\r\n");
+      if (raw.size() - (he + 4) >= contentLength) break;
+    }
+    if (raw.size() > 64 * 1024 * 1024) break;  // upload ceiling
+  }
+  bool upgrade = false;
+  std::string wsKey;
+  std::string response = handleRequest(raw, &upgrade, &wsKey);
+  sendAllTransport(fd, ssl, response);
+  if (upgrade) {
+    {
+      std::lock_guard<std::mutex> lock(clientsMutex_);
+      wsClients_.push_back(WsClient{fd, ssl});
+    }
+    state_.setConnected(true);
+    broadcastState();
+    // Hold the socket: answer pings, drop on close/error.
+    char frame[4096];
+    while (running_) {
+      ssize_t n = recvTransport(fd, ssl, frame, sizeof(frame));
+      if (n <= 0) break;
+      unsigned opcode = static_cast<unsigned char>(frame[0]) & 0x0f;
+      if (opcode == 0x8) break;          // close
+      if (opcode == 0x9) {               // ping -> pong
+        std::string pong;
+        pong += static_cast<char>(0x8a);
+        pong += static_cast<char>(0);
+        if (!sendAllTransport(fd, ssl, pong)) break;
+      }
+    }
+    // Erase + free under clientsMutex so broadcast can never send
+    // on a freed SSL object.
+    std::lock_guard<std::mutex> lock(clientsMutex_);
+    wsClients_.erase(std::remove_if(wsClients_.begin(), wsClients_.end(),
+                                    [fd](const WsClient& c) {
+                                      return c.fd == fd;
+                                    }),
+                     wsClients_.end());
+    if (ssl) {
+      tlsApi().sslShutdown(ssl);
+      tlsApi().sslFree(ssl);
+    }
+    ::close(fd);
+    return;
+  }
+  if (ssl) {
+    tlsApi().sslShutdown(ssl);
+    tlsApi().sslFree(ssl);
+  }
+  ::close(fd);
 }
 
 void Service::stop() {
   if (!running_.exchange(false)) return;
   if (listenFd_ >= 0) { ::shutdown(listenFd_, SHUT_RDWR); ::close(listenFd_); listenFd_ = -1; }
+  if (tlsListenFd_ >= 0) { ::shutdown(tlsListenFd_, SHUT_RDWR); ::close(tlsListenFd_); tlsListenFd_ = -1; }
   {
     std::lock_guard<std::mutex> lock(clientsMutex_);
-    for (int fd : wsClients_) ::close(fd);
-    wsClients_.clear();
+    for (WsClient client : wsClients_) ::shutdown(client.fd, SHUT_RDWR);
+  }
+  // Owning handler threads erase/free their clients; wait briefly
+  // so the TLS context is not freed under a live SSL object.
+  for (int i = 0; i < 200; ++i) {
+    {
+      std::lock_guard<std::mutex> lock(clientsMutex_);
+      if (wsClients_.empty()) break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
   if (threadImpl_) {
     auto* t = static_cast<std::thread*>(threadImpl_);
@@ -477,6 +1043,18 @@ void Service::stop() {
     delete t;
     threadImpl_ = nullptr;
   }
+  if (tlsThreadImpl_) {
+    auto* t = static_cast<std::thread*>(tlsThreadImpl_);
+    t->join();
+    delete t;
+    tlsThreadImpl_ = nullptr;
+  }
+  if (tlsCtx_) {
+    tlsApi().ctxFree(tlsCtx_);
+    tlsCtx_ = nullptr;
+  }
+  tlsAvailable_ = false;
+  boundHttpsPort_ = 0;
 }
 
 }  // namespace wingman

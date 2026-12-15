@@ -44,8 +44,29 @@ bool writeFileAtomic(const std::string& path, const std::string& data) {
 }
 
 // ---------------------------------------------------------------- PathGuard
-PathGuard::PathGuard(std::string root) : root_(std::move(root)) {
+PathGuard::PathGuard(std::string root, std::string modDir)
+    : root_(std::move(root)) {
   while (root_.size() > 1 && root_.back() == '/') root_.pop_back();
+  while (modDir.size() > 1 && modDir.back() == '/') modDir.pop_back();
+  std::string rel;
+  if (!modDir.empty()) {
+    if (modDir == root_) {
+      rel = "";
+    } else if (modDir.size() > root_.size() &&
+               modDir.compare(0, root_.size(), root_) == 0 &&
+               modDir[root_.size()] == '/') {
+      rel = modDir.substr(root_.size() + 1);
+    } else if (modDir[0] != '/' && modDir[0] != '\\') {
+      rel = modDir;
+    }
+  }
+  auto norm = rel.empty() ? std::nullopt : normaliseRelative(rel);
+  if (norm && !norm->empty()) {
+    modRel_ = *norm;
+  } else {
+    modRel_ = kModFolderName;
+  }
+  modDir_ = root_ + "/" + modRel_;
 }
 std::optional<std::string> PathGuard::normaliseRelative(const std::string& rel) const {
   if (rel.find('\0') != std::string::npos) return std::nullopt;
@@ -91,7 +112,9 @@ std::optional<std::string> PathGuard::resolveRead(const std::string& rel) const 
 }
 bool PathGuard::writeAllowedRelative(const std::string& n) const {
   if (n.empty()) return false;
-  std::string prefix = std::string(kModFolderName) + "/";
+  // Only the actual mod directory (0.3.16): when the mod lives in
+  // autorun/WingmanQOL, a stray root WingmanQOL/ is not writable.
+  std::string prefix = modRel_ + "/";
   if (n.compare(0, prefix.size(), prefix) == 0) return true;
   if (endsWith(n, kSidecarExtension)) return true;  // project sidecar
   return false;
@@ -337,15 +360,15 @@ std::optional<std::string> SafetyNet::copyInto(const std::string& srcAbsPath,
 }
 std::optional<std::string> SafetyNet::snapshotBeforeRiskyWrite(
     const std::string& srcAbsPath, const std::string& label) {
-  return copyInto(srcAbsPath, std::string(kModFolderName) + "/snapshots", label);
+  return copyInto(srcAbsPath, guard_.modRel() + "/snapshots", label);
 }
 std::optional<std::string> SafetyNet::protectTempProject(const std::string& tempAbsPath) {
   // Copy only. The original temp project is never moved or deleted here:
-  // first boot stays read-only outside the WingmanQOL folder.
-  return copyInto(tempAbsPath, std::string(kModFolderName) + "/temp-protection", "temp");
+  // first boot stays read-only outside the mod folder.
+  return copyInto(tempAbsPath, guard_.modRel() + "/temp-protection", "temp");
 }
 bool SafetyNet::writeCrashLog(const std::string& detail) {
-  auto dest = guard_.resolveWrite(std::string(kModFolderName) + "/logs/crash.log");
+  auto dest = guard_.resolveWrite(guard_.modRel() + "/logs/crash.log");
   if (!dest) return false;
   std::error_code ec;
   fs::create_directories(fs::path(*dest).parent_path(), ec);

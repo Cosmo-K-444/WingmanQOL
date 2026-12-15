@@ -25,6 +25,7 @@ Config configFromEnv() {
   Config c;
   c.enabled = envFlag("WINGMAN_HELPER_ENABLE");
   c.syntheticB2 = envFlag("WINGMAN_HELPER_SYNTH_B2");
+  c.syntheticSurface = envFlag("WINGMAN_HELPER_SYNTH_SURFACE");
   c.capture = envFlag("WINGMAN_HELPER_CAPTURE");
   c.captureLogPath = envStr("WINGMAN_HELPER_CAPTURE_LOG");
   c.captureMaxBytes =
@@ -36,6 +37,10 @@ Config configFromEnv() {
   c.stockHash = envStr("WINGMAN_STOCK_BINARY_HASH");
   c.heartbeatTimeoutMs = envInt("WINGMAN_HELPER_HEARTBEAT_MS", 3000);
   c.triggerPath = envStr("WINGMAN_HELPER_TRIGGER_PATH");
+  c.cardRoot = envStr("WINGMAN_CARD_ROOT");
+  c.modDir = envStr("WINGMAN_MOD_DIR");
+  c.askOnce = envFlag("WINGMAN_HELPER_ASK_ONCE");
+  c.rebootB2 = envFlag("WINGMAN_HELPER_REBOOT_B2");
   return c;
 }
 }  // namespace wingman::helper

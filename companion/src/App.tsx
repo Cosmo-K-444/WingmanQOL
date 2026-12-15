@@ -1,7 +1,7 @@
-import { useEffect, useRef } from 'react';
-import { useStore } from './store';
+import { useEffect, useRef, useState } from 'react';
+import { COMPANION_VERSION, useStore } from './store';
 import { PAGES, type PageId } from './types';
-import { metronomeClick } from './audio';
+import { metronomeClick, startDefaultBrowserAudio } from './audio';
 import Timeline from './components/Timeline';
 import Knob from './components/Knob';
 import { BrowserPanel, InspectorPanel, MixerPanel, PadsPanel } from './components/Panels';
@@ -15,7 +15,7 @@ import {
 } from './components/Phase3Panels';
 import { MirrorPanel, RoutingPanel } from './components/RoutingMirror';
 import { useDoubleTap } from './components/doubleTap';
-import logoMark from './assets/wingmanqol-icon-128.png';
+import logoMark from './assets/wingmanqol-logo-mark.png';
 
 /** Slim transport bar: play/stop, BPM knob, sequence, metronome
  * toggle, connection + page-sync status. Everything else lives on
@@ -26,8 +26,17 @@ function Transport() {
   const playTap = useDoubleTap(s.play);
   const stopTap = useDoubleTap(s.stop, s.stopAll);
   const metroTap = useDoubleTap(() => s.setMetronome({ on: !m.on }));
+  const unitVersion = s.state.unit.modVersion.replace(/\s*\(mock\)$/, '');
+  const staleCompanion = s.mode === 'connected' && unitVersion !== 'unknown'
+    && unitVersion !== COMPANION_VERSION;
   return <header className="transport">
-    <div className="brand"><strong>Wingman<span className="brand-qol">QOL</span></strong><span>Companion</span></div>
+    <div className="brand"><strong>Wingman<span className="brand-qol">QOL</span></strong>
+      <span className="companion-line">Companion <span className="companion-version">{COMPANION_VERSION}</span></span></div>
+    {staleCompanion && (
+      <span className="badge warn-badge version-warning" role="alert">
+        Stale companion tab: this page is {COMPANION_VERSION}, unit is {unitVersion}.
+        Hard-reload (Ctrl+F5) before testing.
+      </span>)}
     <div className="row">
       <button className="play" onClick={playTap} aria-label="Play">▶</button>
       <button onClick={stopTap} aria-label="Stop (double-press: stop all)" title="Stop — double-press stops all playback">■</button>
@@ -61,7 +70,7 @@ function Sidebar() {
   const setPage = useStore((s) => s.setPage);
   return <nav className="sidebar" aria-label="Pages">
     <div className="sidebar-brand">
-      <img src={logoMark} alt="WingmanQOL logo" width="72" height="64" />
+      <img src={logoMark} alt="WingmanQOL two-wings mark, no text" />
       <strong>Wingman<span className="brand-qol">QOL</span></strong>
     </div>
     {PAGES.map((p) => (
@@ -153,7 +162,7 @@ function usePlayhead() {
 
 export default function App() {
   usePlayhead();
-  useEffect(() => { void useStore.getState().connect(); }, []);
+  useEffect(() => { void useStore.getState().connect(); void startDefaultBrowserAudio(); }, []);
   useEffect(() => {
     const down = (e: KeyboardEvent) => { if (e.key === 'Shift') useStore.getState().setShift(true); };
     const up = (e: KeyboardEvent) => { if (e.key === 'Shift') useStore.getState().setShift(false); };
@@ -162,19 +171,32 @@ export default function App() {
   }, []);
   const sequenceFlash = useStore((s) => s.sequenceFlash);
   const page = useStore((s) => s.state.companionPage);
+  const [inspectorVisible, setInspectorVisible] = useState(() => {
+    try { return window.localStorage.getItem('wingman-inspector-visible') !== '0'; }
+    catch { return true; }
+  });
+  const setInspector = (visible: boolean) => {
+    setInspectorVisible(visible);
+    try { window.localStorage.setItem('wingman-inspector-visible', visible ? '1' : '0'); }
+    catch { /* companion-only preference */ }
+  };
   return <div className="app">
     <Transport />
     {sequenceFlash && <div className="sequence-flash" role="status">{sequenceFlash}</div>}
     <AppliedBanner />
-    <div className="shell">
+    {!inspectorVisible && (
+      <div className="inspector-show-row">
+        <button type="button" onClick={() => setInspector(true)}>Show inspector</button>
+      </div>)}
+    <div className={inspectorVisible ? 'shell' : 'shell inspector-hidden'}>
       <Sidebar />
       <main className="page-area">
         <PageBody page={page} />
       </main>
-      <InspectorPanel />
+      {inspectorVisible && <InspectorPanel onHide={() => setInspector(false)} />}
     </div>
     <footer className="muted">
-      WingmanQOL Phase 3 companion · sidebar pages · connects automatically
+      WingmanQOL {COMPANION_VERSION} · Phase 3 companion · sidebar pages · connects automatically
       over the USB network link · mock mode if no unit is reachable ·
       stock-facing changes report applied: false until pinned on hardware
     </footer>

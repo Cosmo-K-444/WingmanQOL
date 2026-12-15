@@ -61,7 +61,7 @@ const panLabel = (pan: number) =>
   pan === 0 ? 'C' : pan < 0 ? `L${Math.round(-pan * 100)}` : `R${Math.round(pan * 100)}`;
 
 /** Right inspector: contextual to the current page and selection. */
-export function InspectorPanel() {
+export function InspectorPanel({ onHide }: { onHide?: () => void }) {
   const state = useStore((s) => s.state);
   const selectedTrack = useStore((s) => s.selectedTrack);
   const selectedPad = useStore((s) => s.selectedPad);
@@ -76,7 +76,10 @@ export function InspectorPanel() {
   const trackPages = ['tracks', 'step-edit', 'mixer'].includes(page);
   const padPages = ['sample', 'chop', 'tuner-key'].includes(page);
   return <aside className="panel inspector-panel" aria-label="Inspector">
-    <div className="panel-head"><h2>Inspector</h2><span className="muted">{pageLabel}</span></div>
+    <div className="panel-head"><h2>Inspector</h2><span className="row">
+      <span className="muted">{pageLabel}</span>
+      {onHide && <button type="button" onClick={onHide}
+        aria-label="Hide inspector">Hide inspector</button>}</span></div>
     <p className="muted page-sync-note">
       Companion page <strong>{pageLabel}</strong> · unit page{' '}
       <strong>{PAGES.find((p) => p.id === state.mpcPage)?.label ?? state.mpcPage}</strong>

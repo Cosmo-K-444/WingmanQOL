@@ -4,3 +4,5 @@ companion/node_modules/
 companion/dist/
 *.zip
 settings.conf
+
+companion/dist-mockup/

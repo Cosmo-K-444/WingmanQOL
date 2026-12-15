@@ -1,4 +1,4 @@
-# WingmanQOL settings. Copy to WingmanQOL/settings.conf on the card.
+# WingmanQOL settings (0.3.21). Copy to WingmanQOL/settings.conf on the card.
 # Unknown keys are preserved. Bad lines are ignored, not fatal.
 
 # The one harmless Phase 0 toggle: overlay badge on/off.
@@ -11,6 +11,19 @@ service.enabled=true
 service.port=7411
 service.bind=0.0.0.0
 
+# HTTPS companion (0.3.14): same companion + API over HTTPS so the
+# browser gets a secure context and can prompt for audio-input
+# permission (plain HTTP on 192.168.155.1 cannot). HTTP on 7411
+# stays for API/MCP clients. The certificate is self-signed,
+# generated on this unit on first HTTPS start (never shipped or
+# shared), stored under WingmanQOL/tls/ and reused; the browser
+# will show a trust warning the first time -- accept the exception
+# for 192.168.155.1. Uses the unit's OpenSSL via dlopen; if no
+# usable libssl exists on the unit, HTTPS stays off and
+# /api/tls/status says so while HTTP keeps serving.
+service.https_enabled=true
+service.https_port=7443
+
 # Build identity pin for firmware 1.4.0.8, captured on the unit
 # 12 Dec 2026. No build-id exposed (no readelf on unit); left empty.
 build.firmware=1.4.0.8
@@ -20,10 +33,15 @@ build.stock_binary_hash=2b1ce171e951c90bf08cf375d7db9065f1782745b07a436bb2d22fda
 # In-process helper capture (0.7.0). Supervisor preloads the
 # helper to LOG physical surface bytes (buttons/knobs/encoder)
 # to WingmanQOL/logs/surface-capture.log, pass-through unchanged.
-# Synthetic pretend-finger B2 (0.8.0): measured channel 1
-# note 13. Stays OFF unless helper.enabled=true AND
-# helper.synthetic_b2=true AND helper.b2_note=13, then reboot.
-# One companion B2 tap = one pretend press, watchdog released.
+# Synthetic pretend-finger surface control (0.10.0, carried
+# into 0.11.0): every identity measured 13 Dec 2026 and every
+# measured control hardware-proven 14 Dec 2026. Stays OFF
+# unless helper.enabled=true AND
+# helper.synthetic_surface=true, then reboot. Legacy
+# helper.synthetic_b2=true with helper.b2_note=13 also arms
+# it. One companion action = one pretend press/turn,
+# watchdog released. SHIFT combinations and synthetic
+# double STOP remain unproven.
 # Off switch: set helper.capture=false (or helper.preload=false),
 # or create an empty WingmanQOL/helper.off file, then reboot.
 # Note: installs preserve existing settings.conf; when the
@@ -31,13 +49,33 @@ build.stock_binary_hash=2b1ce171e951c90bf08cf375d7db9065f1782745b07a436bb2d22fda
 helper.preload=true
 helper.capture=true
 helper.enabled=false
+helper.synthetic_surface=false
 helper.synthetic_b2=false
 helper.b2_note=13
 
-# USB gadget MAC stability (0.9.2): unit dev_addr fixed across
+# Ask-once + Reboot B2. Both default ON when the key is
+# absent or true, because installs preserve your existing
+# settings.conf (which predates these keys) -- same rule as
+# capture preload and usb.fixed_mac below. Set false to turn
+# either off, then reboot; any other value is treated as off.
+# Ask-once: the stock app relaunched by WingmanQOL no longer
+# asks the autorun question a second time. Only that
+# relaunched process is told the card-root autorun.sh does
+# not exist; the file itself is never renamed, hidden or
+# touched, so after a crash or improper shutdown the next
+# boot still asks as usual. Off = second prompt returns
+# (answer No; the duplicate guard refuses a second launch).
+helper.ask_once=true
+# Reboot B2 held until after all phases complete (0.3.21):
+# code disabled, any value ignored, stock prompt only.
+helper.reboot_b2=false
+
+# USB gadget MAC pinning (0.11.0): unit dev_addr fixed across
 # boots, reference-style scheme bind-mount early once before
 # stock, verified, failure returns to stock scheme.
-# Kramer confirmed 13 Dec 2026 MAC should not change.
+# Kramer directed 14 Dec 2026: move back to MAC pinning on
+# after three measured wedge boots with pinning off.
+# Default is ON when usb.fixed_mac is absent or true.
 # Off switch: usb.fixed_mac=false, then reboot.
 usb.fixed_mac=true
 usb.dev_addr=02:57:51:4d:50:43
