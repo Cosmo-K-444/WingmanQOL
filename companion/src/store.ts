@@ -15,7 +15,7 @@ export type Mode = 'mock' | 'connected';
 /** This companion build. Shown right of "Companion" in the
  * header and compared with the unit mod version: a mismatch
  * means this tab is stale and must be hard-reloaded. */
-export const COMPANION_VERSION = '0.3.31';
+export const COMPANION_VERSION = '0.3.32';
 
 /** Last command verdict, shown in the applied/model-only banner. */
 export interface LastResult extends CommandResult { at: number; mock: boolean; }

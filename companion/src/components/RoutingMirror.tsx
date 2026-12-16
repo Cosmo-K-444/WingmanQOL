@@ -621,9 +621,6 @@ export function MirrorPanel() {
       lit={ledCc !== undefined && (surface.leds[ledCc] ?? 0) > 0}
       shiftActive={shiftVisual} visualNote={visualNote}
       onPress={() => tap(key, label.replace(/\n/g, ' '))} />);
-  const visual = (label: string, subLabel?: string, tone: Tone = 'dark') => (
-    <PanelButton key={label} label={label} subLabel={subLabel} tone={tone}
-      shiftActive={shiftVisual} visualNote={visualNote} />);
 
   /* Whole-panel scaling: fit width and height as one unit. */
   const outerRef = useRef<HTMLDivElement | null>(null);
@@ -754,8 +751,8 @@ export function MirrorPanel() {
             <PanelFader value={vals.fader} shiftActive={shiftVisual} onChange={turn('fader')} />
 
             <div className="fp-two-col">
-              {visual('ERASE', 'COPY')}
-              {visual('NOTE\nREPEAT', 'TRIPLET')}
+              {btn('erase', 'ERASE', 'COPY')}
+              {btn('note_repeat', 'NOTE\nREPEAT', 'TRIPLET')}
             </div>
           </aside>
 
@@ -790,15 +787,15 @@ export function MirrorPanel() {
           <aside className="fp-right">
             <div className="fp-section-title"><span />PAD PLAY<span /></div>
             <div className="fp-two-col">
-              {visual('CHOP', 'NOTE ON', 'blue')}
+              {btn('chop', 'CHOP', 'NOTE ON', 'blue')}
               {btn('mute', 'MUTE', 'UNMUTE ALL', 'blue', 43)}
-              {visual('LOOP', 'REVERSE', 'blue')}
-              {visual('16\nLEVELS', 'TYPE', 'blue')}
+              {btn('loop', 'LOOP', 'REVERSE', 'blue')}
+              {btn('sixteen_levels', '16\nLEVELS', 'TYPE', 'blue')}
             </div>
             <div className="fp-divider" />
             <div className="fp-two-col">
-              {visual('SAMPLE\nSELECT', 'SAVE SAMPLE')}
-              {visual('TAP\nTEMPO', 'METRO')}
+              {btn('sample_select', 'SAMPLE\nSELECT', 'SAVE SAMPLE')}
+              {btn('tap_tempo', 'TAP\nTEMPO', 'METRO')}
             </div>
 
             <div className="fp-encoder-block">
@@ -809,10 +806,10 @@ export function MirrorPanel() {
             </div>
 
             <div className="fp-two-col">
-              {visual('−', 'UNDO')}
-              {visual('+', 'REDO')}
-              {visual('SAMPLE\nRECORD', 'RECALL', 'record')}
-              {visual('SEQ\nRECORD', 'RECALL', 'record')}
+              {btn('minus', '−', 'UNDO')}
+              {btn('plus', '+', 'REDO')}
+              {btn('sample_record', 'SAMPLE\nRECORD', 'RECALL', 'record')}
+              {btn('seq_record', 'SEQ\nRECORD', 'RECALL', 'record')}
               <PanelButton label="■" tone="stop" measured lit={(surface.leds[81] ?? 0) > 0} shiftActive={shiftVisual}
                 visualNote={visualNote} onPress={stopTap} />
               {btn('play', '▶', 'CONTINUE', 'play', 82)}

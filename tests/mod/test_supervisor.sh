@@ -476,15 +476,15 @@ check "animated splash --keep frames, final --drop releases" \
 show-image --keep --wait $TMP/helpmod/splash-frames/frame-01.png
 show-image --drop --wait $TMP/helpmod/splash-frames/frame-25.png" \
   "$(cat "$TMP/splashctl.log")"
-grep -q "splash 0.3.31 ctl label=frame-1/3 mode=--keep wait=--wait frame=frame-00.png rc=0 output=\[ctl-ok" \
+grep -q "splash 0.3.32 ctl label=frame-1/3 mode=--keep wait=--wait frame=frame-00.png rc=0 output=\[ctl-ok" \
   "$TMP/helpmod/logs/supervisor.log" && r=yes || r=no
 check "splash ctl stderr captured and logged per frame" yes "$r"
-grep -q "splash 0.3.31 ctl label=frame-3/3 mode=--drop wait=--wait frame=frame-25.png rc=0" \
+grep -q "splash 0.3.32 ctl label=frame-3/3 mode=--drop wait=--wait frame=frame-25.png rc=0" \
   "$TMP/helpmod/logs/supervisor.log" && r=yes || r=no
 check "splash final frame --drop logged" yes "$r"
 [ -e "$TMP/splash.marker" ] && r=yes || r=no
 check "animated splash marker consumed after attempt" yes "$r"
-grep -q "splash 0.3.31 result=animated frames_sent=3/3 first_rc=0" \
+grep -q "splash 0.3.32 result=animated frames_sent=3/3 first_rc=0" \
   "$TMP/helpmod/logs/supervisor.log" && r=yes || r=no
 check "animated splash result logged with frame count" yes "$r"
 # Marker present (stock restart same boot): quick static only.
@@ -520,7 +520,7 @@ check "splash failure full stderr logged with rc" yes "$r"
 grep -q "label=animated-failed-fallback mode=--drop wait=--wait frame=wingman-splash.png rc=0" \
   "$TMP/helpmod/logs/supervisor.log" && r=yes || r=no
 check "splash static fallback --drop releases ownership" yes "$r"
-grep -q "splash 0.3.31 result=animated-failed frames_sent=0/3 first_rc=3" \
+grep -q "splash 0.3.32 result=animated-failed frames_sent=0/3 first_rc=3" \
   "$TMP/helpmod/logs/supervisor.log" && r=yes || r=no
 check "animated failure logged with control rc" yes "$r"
 # Socket absent: nothing sent, marker not consumed, rc non-zero.
@@ -532,7 +532,7 @@ check "splash socket absent returns failure" bad "$r"
 check "splash socket absent sends nothing" "" "$(cat "$TMP/splashctl.log")"
 [ -e "$TMP/splash.marker" ] && r=yes || r=no
 check "splash socket absent does not consume marker" no "$r"
-grep -q "splash 0.3.31 result=not-shown reason=socket-absent" \
+grep -q "splash 0.3.32 result=not-shown reason=socket-absent" \
   "$TMP/helpmod/logs/supervisor.log" && r=yes || r=no
 check "splash socket absent logged with reason" yes "$r"
 # Temp decoy protection: move stock temp, install decoy, fail-closed.
@@ -929,7 +929,7 @@ PATH="$TMP/stubbin:$PATH" WINGMAN_NO_SYSTEMD_RUN=1 \
 check "autorun layout boot launches plain stock once" 1 \
   "$(wc -l < "$TMP/plain-launch.log" | tr -d ' ')"
 case "$(cat "$TMP/layoutcard/autorun/WingmanQOL/logs/supervisor.log")" in
-  *"version=0.3.31"*"mod_dir=$TMP/layoutcard/autorun/WingmanQOL"*"ask-once should skip second prompt"*"stray incomplete root WingmanQOL detected"*) r=yes ;;
+  *"version=0.3.32"*"mod_dir=$TMP/layoutcard/autorun/WingmanQOL"*"ask-once should skip second prompt"*"stray incomplete root WingmanQOL detected"*) r=yes ;;
   *) r=no ;;
 esac
 check "autorun logs chosen autorun layout, stray, Yes-first/No-second" yes "$r"

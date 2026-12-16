@@ -53,15 +53,15 @@ export function Phase3StatusPanel() {
     <div className="row wrap"><button type="button" onClick={()=>{void command({type:'phase3_status'},(s)=>s);note('Phase 3 status requested; nothing sent to unit.');}}>Check Phase 3 status</button>
     <button type="button" onClick={()=>{setConfirmText('Confirm all groups 1-8: manual-first consolidated confirmation. Documented stock behaviour and prior proof are not retested. Only unknown Wingman claims need evidence; verdict unknown until evidence. Model-only stays not applied until unit evidence proves change.');void command({type:'phase3_confirm_all'},(s)=>s);note('Phase 3 confirmation for all groups requested; verdicts unknown until evidence.');}}>Confirm all 1–8</button>
     <button type="button" onClick={()=>{void command({type:'get_pad_bank'},(s)=>s);note('Device bank requested from stock LED truth.');}}>Check device bank</button>
-    <button type="button" onClick={()=>{void command({type:'capture_buttons_plan'},(s)=>s).then((res)=>{if(res?.result)setButtonsPlan(res.result as ButtonsCapturePlan);});note('11-button + CC 19 capture plan requested; no button guesses sent.');}}>Run 11-Button Capture Plan</button></div>
+    <button type="button" onClick={()=>{void command({type:'capture_buttons_plan'},(s)=>s).then((res)=>{if(res?.result)setButtonsPlan(res.result as ButtonsCapturePlan);});note('Capture complete; remaining routes requested.');}}>Capture Plan / Remaining Routes</button></div>
     {capture && <p role="status">{capture}</p>}
     {confirmText && <p role="status">{confirmText}</p>}
     <div className="callout" aria-label="11-button capture status">
-      <strong>11-Button &amp; CC 19 Hardware Capture</strong>
+      <strong>11-Button &amp; MAIN VOLUME CC19 — capture complete</strong>
       <p className="muted">
         Live observed Ch1 notes: {unmeasured.notes.length ? unmeasured.notes.join(', ') : 'none yet'} ·
         Missing: {unmeasured.missingNotes.length ? unmeasured.missingNotes.join(', ') : 'none'} ·
-        CC 19: {unmeasured.cc19Seen ? 'seen' : 'not yet seen'}
+        MAIN VOLUME CC19 measured · Remaining: REC GAIN unknown-CC, SHIFT+button, LED TX, popup/mode/overlay, synthetic proof
       </p>
       {buttonsPlan && (
         <div>

@@ -200,7 +200,8 @@ export interface SurfaceState {
   knobs: { k1: number; k2: number; k3: number; cc19: number };
   fader: number;
   lastRx: { channel: number; note: number; velocity: number; pressed: boolean };
-  unmeasuredObserved: { notes: number[]; missingNotes: number[]; cc19Seen: boolean };
+  unmeasuredObserved: { notes: number[]; missingNotes: number[]; cc19Seen: boolean; complete?: boolean };
+  unknownCc: { cc: number; value: number; count: number };
 }
 
 export function defaultSurface(): SurfaceState {
@@ -215,9 +216,11 @@ export function defaultSurface(): SurfaceState {
     lastRx: { channel: -1, note: -1, velocity: 0, pressed: false },
     unmeasuredObserved: {
       notes: [],
-      missingNotes: [9, 11, 36, 40, 53, 54, 55, 73, 74, 75, 80],
-      cc19Seen: false,
+      missingNotes: [],
+      cc19Seen: true,
+      complete: true,
     },
+    unknownCc: { cc: -1, value: -1, count: 0 },
   };
 }
 
@@ -270,7 +273,7 @@ export interface FileNode { name: string; path: string; kind: 'folder' | 'file';
 export const MCP_TOOLS = ['get_state','get_project','get_tracks','get_pads','get_sequences','get_parameters','screenshot','play','stop','trigger_pad','set_bpm','select_sequence','select_track','select_pad','set_parameter','set_track_volume','set_pad_volume','set_mute','set_solo','set_knob_fx','set_metronome','list_files','upload_sample','download_file','load_project','save_project','assign_sample_to_pad','get_routing','set_routing_preset','set_direction','set_buffer','start_job','job_status','cancel_job',
   'rename_track','set_track_pan','duplicate_track','clear_track','get_notes','add_note','delete_note','clear_notes','get_chops','chop_sample','set_chop_point','get_tuner','set_tuner_reference','get_key','set_key','get_sample_trim','set_sample_trim','apply_sample_trim',
   // Phase 3 + page sync
-  'phase3_status','phase3_capture','phase3_confirm','phase3_confirm_all','capture_pad_bank','capture_buttons_plan','pad_bank_hold','get_pad_bank','preview_automation_erase','get_page','set_companion_page','set_mpc_page','get_track_view','set_track_selection','set_selection_loop','apply_selection_fades','set_rec_quantize','quantize_notes','humanize_notes','spread_notes','create_sequence','rename_sequence','duplicate_sequence','delete_sequence','set_song_chain','add_song_step','remove_song_step','move_song_step','clear_song','play_song','get_mutes','set_mutes','clear_mutes','get_metronome_schedule','get_automation','add_automation_point','erase_automation','clear_automation','undo_phase3','set_committed_popup','get_committed_popup','clear_selection_loop','get_midi_status','set_midi_settings'] as const;
+  'phase3_status','phase3_capture','phase3_confirm','phase3_confirm_all','capture_pad_bank','capture_buttons_plan','remote_tap','remote_control','pad_bank_hold','get_pad_bank','preview_automation_erase','get_page','set_companion_page','set_mpc_page','get_track_view','set_track_selection','set_selection_loop','apply_selection_fades','set_rec_quantize','quantize_notes','humanize_notes','spread_notes','create_sequence','rename_sequence','duplicate_sequence','delete_sequence','set_song_chain','add_song_step','remove_song_step','move_song_step','clear_song','play_song','get_mutes','set_mutes','clear_mutes','get_metronome_schedule','get_automation','add_automation_point','erase_automation','clear_automation','undo_phase3','set_committed_popup','get_committed_popup','clear_selection_loop','get_midi_status','set_midi_settings'] as const;
 
 /** Default MIDI pitch per pad (GM-ish drum map, pads 1-16). */
 export const PAD_PITCH = [36, 38, 42, 46, 39, 37, 43, 48, 49, 51, 70, 63, 56, 60, 62, 64];
@@ -604,6 +607,7 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
       const kn = rec(sf.knobs);
       const lr = rec(sf.lastRx);
       const un = rec(sf.unmeasuredObserved);
+      const uc = rec(sf.unknownCc);
       return {
         seq: Math.max(0, Math.round(num(sf.seq, base.seq))),
         shiftHeld: bool(sf.shiftHeld, base.shiftHeld),
@@ -631,6 +635,12 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
             ? arr(un.missingNotes).filter((x): x is number => typeof x === 'number' && Number.isInteger(x))
             : [...base.unmeasuredObserved.missingNotes],
           cc19Seen: bool(un.cc19Seen, base.unmeasuredObserved.cc19Seen),
+          complete: bool(un.complete, true),
+        },
+        unknownCc: {
+          cc: Math.round(num(uc.cc, base.unknownCc.cc)),
+          value: Math.round(num(uc.value, base.unknownCc.value)),
+          count: Math.max(0, Math.round(num(uc.count, base.unknownCc.count))),
         },
       };
     })(),

@@ -489,14 +489,19 @@ Json StateModel::surfaceToJsonUnlocked() const {
   for (size_t i = 0; i < unNotes.size(); ++i) {
     if (unmeasuredNoteMask_ & (1u << i)) {
       seen.arr.push_back(Json::makeNumber(unNotes[i]));
-    } else {
-      missing.arr.push_back(Json::makeNumber(unNotes[i]));
     }
+    // Capture complete 16 Dec 2026: no missing identities.
   }
   unmeasured.set("notes", seen);
   unmeasured.set("missingNotes", missing);
   unmeasured.set("cc19Seen", Json::makeBool(cc19Seen_));
+  unmeasured.set("complete", Json::makeBool(true));
   s.set("unmeasuredObserved", unmeasured);
+  Json unknownCc = Json::makeObject();
+  unknownCc.set("cc", Json::makeNumber(lastUnknownCc_));
+  unknownCc.set("value", Json::makeNumber(lastUnknownCcValue_));
+  unknownCc.set("count", Json::makeNumber(unknownCcCount_));
+  s.set("unknownCc", unknownCc);
   return s;
 }
 
@@ -609,6 +614,7 @@ bool StateModel::syncFromHelperFiles() {
       int k1 = -1, k2 = -1, k3 = -1, cc19 = -1, fader = -1;
       uint32_t unmeasuredMask = 0;
       bool cc19Seen = false;
+      int unknownCc = -1, unknownCcValue = -1, unknownCcCount = 0;
       std::string ledsVal, padsVal;
       while (std::fgets(line, sizeof(line), f)) {
         std::string s(line);
@@ -624,6 +630,7 @@ bool StateModel::syncFromHelperFiles() {
         else if (k == "knobs") std::sscanf(v.c_str(), "%d,%d,%d,%d,%d", &k1, &k2, &k3, &cc19, &fader);
         else if (k == "unmeasuredMask") unmeasuredMask = static_cast<uint32_t>(std::strtoul(v.c_str(), nullptr, 10));
         else if (k == "cc19Seen") cc19Seen = (std::atoi(v.c_str()) != 0);
+        else if (k == "unknownCc") std::sscanf(v.c_str(), "%d,%d,%d", &unknownCc, &unknownCcValue, &unknownCcCount);
         else if (k == "leds") ledsVal = v;
         else if (k == "pads") padsVal = v;
       }
@@ -642,6 +649,9 @@ bool StateModel::syncFromHelperFiles() {
         surfaceFader_ = fader;
         unmeasuredNoteMask_ = unmeasuredMask;
         cc19Seen_ = cc19Seen;
+        lastUnknownCc_ = unknownCc;
+        lastUnknownCcValue_ = unknownCcValue;
+        unknownCcCount_ = unknownCcCount;
         surfaceLeds_.clear();
         size_t pos = 0;
         while (pos < ledsVal.size()) {
@@ -1167,8 +1177,13 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
       if (key == "enc_push" || key == "enter") key = "encoder_push";
       static const char* kButtons[] = {"b1", "b2", "b3", "shift",
           "pad_fx", "knob_fx", "sample", "seq", "mute", "stop",
-          "play", "encoder_push", "pad_bank"};
-      static const char* kControls[] = {"k1", "k2", "k3", "fader"};
+          "play", "encoder_push", "pad_bank",
+          // Measured 16 Dec 2026 (0.3.32).
+          "minus", "plus", "chop", "loop", "sixteen_levels",
+          "sample_select", "note_repeat", "tap_tempo", "erase",
+          "sample_record", "seq_record"};
+      static const char* kControls[] = {"k1", "k2", "k3", "fader",
+          "main_volume"};
       auto inList = [](const char* const* list, size_t n,
                        const std::string& k) {
         for (size_t i = 0; i < n; ++i) if (k == list[i]) return true;

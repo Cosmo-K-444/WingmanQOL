@@ -117,6 +117,18 @@ inline int measuredButtonNote(const std::string& key) {
   if (key == "play") return 82;
   if (key == "encoder_push") return 111;
   if (key == "pad_bank") return 35;
+  // Measured 16 Dec 2026 short capture (0.3.32).
+  if (key == "minus") return 55;
+  if (key == "plus") return 54;
+  if (key == "chop") return 75;
+  if (key == "loop") return 74;
+  if (key == "sixteen_levels") return 40;
+  if (key == "sample_select") return 36;
+  if (key == "note_repeat") return 11;
+  if (key == "tap_tempo") return 53;
+  if (key == "erase") return 9;
+  if (key == "sample_record") return 73;
+  if (key == "seq_record") return 80;
   return -1;
 }
 inline int measuredControlNumber(const std::string& key) {
@@ -124,6 +136,7 @@ inline int measuredControlNumber(const std::string& key) {
   if (key == "k2") return 17;
   if (key == "k3") return 18;
   if (key == "fader") return 20;
+  if (key == "main_volume") return 19;  // measured 16 Dec 2026
   return -1;
 }
 inline constexpr int kEncoderControl = 100;
@@ -143,8 +156,10 @@ inline int padForMeasuredNote(int note) {
   }
   return 0;
 }
-// Unmeasured Channel-1 panel button notes (identity not pinned to
-// panel button label on hardware yet; never guess).
+// Panel buttons captured 16 Dec 2026; list kept as observed-note
+// mask order for surface telemetry. Identities are measured:
+// ERASE9 NOTE_REPEAT11 SAMPLE_SELECT36 16LEVELS40 TAP53 PLUS54
+// MINUS55 SAMPLE_RECORD73 LOOP74 CHOP75 SEQ_RECORD80.
 inline const std::vector<int>& unmeasuredButtonNotes() {
   static const std::vector<int> kNotes = {9, 11, 36, 40, 53, 54, 55, 73, 74, 75, 80};
   return kNotes;
@@ -872,6 +887,11 @@ struct SurfaceSnapshot {
   int64_t lastRxMs = 0;
   uint32_t unmeasuredNoteMask = 0;
   bool cc19Seen = false;
+  // Generic unknown-CC capture (0.3.32): last Ch1 CC outside the
+  // measured set, so REC GAIN can be identified if it sends CC.
+  int lastUnknownCc = -1;
+  int lastUnknownCcValue = -1;
+  int unknownCcCount = 0;
   int64_t seq = 0;
   SurfaceSnapshot() {
     for (int i = 0; i < 128; ++i) {
@@ -1338,6 +1358,14 @@ class Helper {
         }
         if (ch == 0 && e.data1 == 19 && !surface_.cc19Seen) {
           surface_.cc19Seen = true;
+          ++surface_.seq;
+        }
+        if (ch == 0 && e.data1 != 16 && e.data1 != 17 &&
+            e.data1 != 18 && e.data1 != 19 && e.data1 != 20 &&
+            e.data1 != 100) {
+          surface_.lastUnknownCc = e.data1;
+          surface_.lastUnknownCcValue = e.data2;
+          ++surface_.unknownCcCount;
           ++surface_.seq;
         }
       } else if (kind == 0x90 || kind == 0x80) {

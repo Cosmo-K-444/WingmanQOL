@@ -995,7 +995,8 @@ void writeSurfaceSnapshot(const wingman::helper::SurfaceSnapshot& snap,
         head, sizeof(head),
         "ts=%lld\nseq=%lld\nselectedPad=%d\nshiftHeld=%d\n"
         "lastRx=%d,%d,%d,%d\nknobs=%d,%d,%d,%d,%d\n"
-        "unmeasuredMask=%u\ncc19Seen=%d\n",
+        "unmeasuredMask=%u\ncc19Seen=%d\n"
+        "unknownCc=%d,%d,%d\n",
         static_cast<long long>(epochMs),
         static_cast<long long>(snap.seq),
         snap.selectedPad,
@@ -1005,7 +1006,9 @@ void writeSurfaceSnapshot(const wingman::helper::SurfaceSnapshot& snap,
         snap.ccValues[16], snap.ccValues[17], snap.ccValues[18],
         snap.ccValues[19], snap.ccValues[20],
         snap.unmeasuredNoteMask,
-        snap.cc19Seen ? 1 : 0);
+        snap.cc19Seen ? 1 : 0,
+        snap.lastUnknownCc, snap.lastUnknownCcValue,
+        snap.unknownCcCount);
     body += head;
     body += "leds=";
     bool firstLed = true;

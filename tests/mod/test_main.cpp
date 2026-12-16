@@ -1497,10 +1497,19 @@ int main() {
           measuredButtonNote("seq") == 7 && measuredButtonNote("mute") == 43 &&
           measuredButtonNote("stop") == 81 && measuredButtonNote("play") == 82 &&
           measuredButtonNote("encoder_push") == 111 &&
+          measuredButtonNote("minus") == 55 && measuredButtonNote("plus") == 54 &&
+          measuredButtonNote("chop") == 75 && measuredButtonNote("loop") == 74 &&
+          measuredButtonNote("sixteen_levels") == 40 &&
+          measuredButtonNote("sample_select") == 36 &&
+          measuredButtonNote("note_repeat") == 11 &&
+          measuredButtonNote("tap_tempo") == 53 &&
+          measuredButtonNote("erase") == 9 &&
+          measuredButtonNote("sample_record") == 73 &&
+          measuredButtonNote("seq_record") == 80 &&
           measuredButtonNote("back") == -1,
           "measured button identities table exact");
     CHECK(measuredControlNumber("k1") == 16 && measuredControlNumber("k2") == 17 &&
-          measuredControlNumber("k3") == 18 && measuredControlNumber("fader") == 20 &&
+          measuredControlNumber("k3") == 18 && measuredControlNumber("main_volume") == 19 && measuredControlNumber("fader") == 20 &&
           measuredControlNumber("encoder") == -1,
           "measured absolute control identities table exact");
     Config surf = base; surf.enabled = true; surf.syntheticSurface = true;
@@ -2026,6 +2035,17 @@ int main() {
     CHECK(!resp.getBool("applied") &&
               resp.getString("reason").find("cc k2 64") != std::string::npos,
           "remote_control knob absolute value");
+    for (const char* k : {"minus","plus","chop","loop","sixteen_levels",
+        "sample_select","note_repeat","tap_tempo","erase",
+        "sample_record","seq_record"}) {
+      resp = runCmd(state, std::string("{\"command\":\"remote_tap\",\"key\":\"") + k + "\"}");
+      CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
+            resp.getString("reason").find(std::string("button ") + k) != std::string::npos,
+            "remote_tap measured 0.3.32 button trigger");
+    }
+    resp = runCmd(state, "{\"command\":\"remote_control\",\"key\":\"main_volume\",\"value\":0.5}");
+    CHECK(resp.getString("reason").find("cc main_volume 64") != std::string::npos,
+          "remote_control MAIN VOLUME CC19");
     resp = runCmd(state, "{\"command\":\"remote_control\",\"key\":\"encoder\",\"steps\":-2}");
     CHECK(!resp.getBool("applied") &&
               resp.getString("reason").find("encoder -2") != std::string::npos,
@@ -2587,12 +2607,12 @@ int main() {
 
   // 0.3.16 version + HTTPS companion transport.
   {
-    CHECK(std::string(kModVersion) == "0.3.31",
-          "version is 0.3.31");
+    CHECK(std::string(kModVersion) == "0.3.32",
+          "version is 0.3.32");
     StateModel versionState;
     CHECK(versionState.toJson().find("unit")->getString("modVersion") ==
-              "0.3.31",
-          "state reports modVersion 0.3.31");
+              "0.3.32",
+          "state reports modVersion 0.3.32");
     fs::path root = fs::temp_directory_path() / "wingman-https-test-card";
     fs::remove_all(root);
     fs::create_directories(root / "WingmanQOL" / "companion");
@@ -2832,7 +2852,8 @@ int main() {
       0xb0, 19, 64,   // CC19 = 64
       0x99, 40, 110,  // Ch10 Note 40 -> Pad 5
       0x90, 49, 127,  // Ch1 SHIFT down
-      0x90, 9, 127,   // Unmeasured button note 9
+      0xb0, 21, 77,   // Unknown CC21 (REC GAIN candidate)
+      0x90, 9, 127,   // ERASE note 9 measured
     };
     h.feedSurfaceRx(rxSurf, sizeof(rxSurf), 1010);
     const SurfaceSnapshot& snap = h.surface();
@@ -2842,7 +2863,7 @@ int main() {
           snap.ccValues[16] == 90 && snap.ccValues[20] == 100 &&
           snap.ccValues[19] == 64 &&
           snap.selectedPad == 5 && snap.shiftHeldSurface && snap.cc19Seen &&
-          (snap.unmeasuredNoteMask & 1u) != 0,
+          (snap.unmeasuredNoteMask & 1u) != 0 && snap.lastUnknownCc == 21 && snap.lastUnknownCcValue == 77 && snap.unknownCcCount == 1,
           "Helper passive RX/TX feeds complete SurfaceSnapshot");
 
     fs::path syncTmp = fs::temp_directory_path() / "wingman-sync-helper-test";
@@ -2877,7 +2898,7 @@ int main() {
     {
       std::ofstream out(surfPath);
       out << "seq=7\nselectedPad=5\nshiftHeld=1\nlastRx=0,9,127,1\n"
-          << "knobs=90,40,20,64,100\nunmeasuredMask=1\ncc19Seen=1\n"
+          << "knobs=90,40,20,64,100\nunmeasuredMask=1\ncc19Seen=1\nunknownCc=21,77,1\n"
           << "leds=6:127,49:127\npads=5:254:64:0\n";
     }
 
@@ -2894,7 +2915,7 @@ int main() {
           sj.find("surface")->getNumber("selectedPad") == 5 &&
           sj.find("surface")->find("knobs")->getNumber("k1") == 90 &&
           sj.find("surface")->find("leds")->getNumber("6") == 127 &&
-          sj.find("surface")->find("padColors")->arr[4].str == "#fe4000",
+          sj.find("surface")->find("padColors")->arr[4].str == "#fe4000" && sj.find("surface")->find("unknownCc")->getNumber("cc") == 21,
           "StateModel exposes synchronized screen, popup, LEDs, pad RGB, and knobs");
 
     // 11-button + CC19 capture log scan & TX LED correlation
@@ -2919,8 +2940,8 @@ int main() {
           planRes->find("missingNotes")->arr.empty() &&
           planRes->getBool("cc19Observed") &&
           planRes->find("correlatedTxLeds")->find("9")->arr.size() == 1 &&
-          planRes->find("protocol")->arr.size() == 12,
-          "capture_buttons_plan detects all 11 unmeasured notes + CC19 + TX LED correlation");
+          planRes->find("protocol")->arr.size() == 16 && planRes->getBool("complete") && planRes->find("unmeasuredNotes")->arr.empty() && planRes->find("measuredButtons")->arr.size() == 11 && planRes->getNumber("mainVolumeCc") == 19 && planRes->find("remainingCaptureRoutes")->arr.size() == 5,
+          "capture_buttons_plan complete measured buttons + CC19 + remaining routes");
 
     ::unsetenv("WINGMAN_PAD_BANK_STATE_PATH");
     ::unsetenv("WINGMAN_POPUP_STATE_PATH");

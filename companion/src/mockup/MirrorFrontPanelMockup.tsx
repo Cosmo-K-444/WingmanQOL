@@ -110,7 +110,7 @@ export default function MirrorFrontPanelMockup() {
       <header className="mock-header">
         <div>
           <h1>WingmanQOL Mirror front-panel mockup</h1>
-          <p>Mockup only. No unit command is sent. Unmeasured controls are drawn for layout only and are not claimed working.</p>
+          <p>Mockup only. No unit command is sent. Measured identities wired in real Mirror; mockup sends no command.</p>
         </div>
         <div className="mock-status" aria-live="polite">{lastPressed}</div>
       </header>
@@ -121,7 +121,7 @@ export default function MirrorFrontPanelMockup() {
             <div className="mock-akai">AKAI</div>
             <div className="mock-professional">professional</div>
             <div className="mock-main-volume">
-              <Knob label="MAIN VOLUME" decorative />
+              <Knob label="MAIN VOLUME" measured decorative />
             </div>
           </div>
 
@@ -185,8 +185,8 @@ export default function MirrorFrontPanelMockup() {
             </div>
 
             <div className="mock-two-col mock-bottom-left">
-              <PanelButton label="ERASE" subLabel="COPY" />
-              <PanelButton label={'NOTE\nREPEAT'} subLabel="TRIPLET" />
+              <PanelButton label="ERASE" subLabel="COPY" measured />
+              <PanelButton label={'NOTE\nREPEAT'} subLabel="TRIPLET" measured />
             </div>
           </aside>
 
@@ -214,15 +214,15 @@ export default function MirrorFrontPanelMockup() {
           <aside className="mock-right">
             <div className="mock-section-title"><span />PAD PLAY<span /></div>
             <div className="mock-two-col">
-              <PanelButton label="CHOP" subLabel="NOTE ON" tone="blue" />
+              <PanelButton label="CHOP" subLabel="NOTE ON" tone="blue" measured />
               <PanelButton label="MUTE" subLabel="UNMUTE ALL" tone="blue" measured />
-              <PanelButton label="LOOP" subLabel="REVERSE" tone="blue" />
-              <PanelButton label={'16\nLEVELS'} subLabel="TYPE" tone="blue" />
+              <PanelButton label="LOOP" subLabel="REVERSE" tone="blue" measured />
+              <PanelButton label={'16\nLEVELS'} subLabel="TYPE" tone="blue" measured />
             </div>
             <div className="mock-divider" />
             <div className="mock-two-col">
-              <PanelButton label={'SAMPLE\nSELECT'} subLabel="SAVE SAMPLE" />
-              <PanelButton label={'TAP\nTEMPO'} subLabel="METRO" />
+              <PanelButton label={'SAMPLE\nSELECT'} subLabel="SAVE SAMPLE" measured />
+              <PanelButton label={'TAP\nTEMPO'} subLabel="METRO" measured />
             </div>
 
             <div className="mock-encoder-block">
@@ -231,10 +231,10 @@ export default function MirrorFrontPanelMockup() {
             </div>
 
             <div className="mock-two-col">
-              <PanelButton label="−" subLabel="UNDO" />
-              <PanelButton label="+" subLabel="REDO" />
-              <PanelButton label={'SAMPLE\nRECORD'} subLabel="RECALL" tone="record" />
-              <PanelButton label={'SEQ\nRECORD'} subLabel="RECALL" tone="record" />
+              <PanelButton label="−" subLabel="UNDO" measured />
+              <PanelButton label="+" subLabel="REDO" measured />
+              <PanelButton label={'SAMPLE\nRECORD'} subLabel="RECALL" tone="record" measured />
+              <PanelButton label={'SEQ\nRECORD'} subLabel="RECALL" tone="record" measured />
               <PanelButton label="■" tone="stop" measured />
               <PanelButton label="▶" subLabel="CONTINUE" tone="play" measured />
             </div>
@@ -245,8 +245,8 @@ export default function MirrorFrontPanelMockup() {
       </section>
 
       <footer className="mock-notes">
-        <p><strong>Measured controls drawn as functional in the real Mirror:</strong> B1, B2, B3, K1, K2, K3, encoder, fader, pads, SAMPLE, SEQ, SHIFT, PAD FX, KNOB FX, MUTE, STOP, PLAY.</p>
-        <p><strong>Visual-only controls:</strong> MAIN VOLUME (decoration only), PAD BANK (mock bank-letter demo only; real bank control not claimed working), CHOP, LOOP, 16 LEVELS, SAMPLE SELECT, TAP TEMPO, ERASE, NOTE REPEAT, −, +, SAMPLE RECORD, SEQ RECORD. They are not claimed working.</p>
+        <p><strong>Measured controls drawn as functional in the real Mirror:</strong> B1, B2, B3, K1, K2, K3, MAIN VOLUME CC19, encoder, fader, pads, SAMPLE, SEQ, SHIFT, PAD FX, KNOB FX, MUTE, STOP, PLAY, MINUS, PLUS, CHOP, LOOP, 16 LEVELS, SAMPLE SELECT, NOTE REPEAT, TAP TEMPO, ERASE, SAMPLE RECORD, SEQ RECORD.</p>
+        <p><strong>Remaining capture:</strong> REC GAIN unknown-CC, SHIFT+button functions, LED TX mapping, popup/mode/overlay proof, synthetic proof of new buttons.</p>
       </footer>
     </main>
   );

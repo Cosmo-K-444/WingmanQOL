@@ -1057,7 +1057,11 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
       {"ERASE", "guarded", "In THROWAWAY empty sequence only, tap physical ERASE once and cancel if prompt opens."},
       {"SAMPLE RECORD", "guarded", "Stopped in THROWAWAY project with mic/input muted, tap SAMPLE RECORD once then back out."},
       {"SEQ RECORD", "guarded", "Stopped in THROWAWAY project, tap SEQ RECORD once to inspect note/LED then tap again to disarm."},
-      {"CC 19 (unmeasured knob/control)", "safe", "Turn any unmeasured knob/jog control slowly after buttons so CC 19 identity is separated cleanly."}
+      {"MAIN VOLUME CC19", "measured", "Captured 16 Dec 2026: MAIN VOLUME is CC19."},
+      {"REC GAIN unknown-CC capture", "capture", "Turn REC GAIN slowly; generic unknown-CC snapshot records last CC/value/count if it sends CC."},
+      {"SHIFT+button functions", "capture", "SHIFT combinations/page functions not yet proven; capture one at a time."},
+      {"LED TX mapping", "capture", "Correlate TX LED CCs for newly measured buttons."},
+      {"Popup/mode/overlay proof", "capture", "Popup-read on: open Time Correct, compare Mirror/API/screen-state."}
     };
     Json protocol = Json::makeArray();
     for (size_t i = 0; i < sizeof(kSteps) / sizeof(kSteps[0]); ++i) {
@@ -1070,22 +1074,41 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
     }
 
     reason = wrote
-        ? "11-button + CC 19 capture plan ready; marker queued, no button guesses sent (hardware capture required on unit)"
-        : "11-button + CC 19 capture plan ready (trigger marker queue unavailable in this host environment); no button guesses sent";
+        ? "11-button + MAIN VOLUME CC19 capture complete 16 Dec 2026; remaining routes listed, no guesses sent"
+        : "11-button + MAIN VOLUME CC19 capture complete 16 Dec 2026; remaining routes listed";
     result = Json::makeObject();
     result.set("marker", Json::makeString("buttons_plan_start"));
     result.set("markerSent", Json::makeBool(wrote));
     result.set("logPath", Json::makeString(logPath));
-    result.set("unmeasuredNotes", arrUnmeasured);
+    result.set("unmeasuredNotes", Json::makeArray());
+    result.set("measuredNotes", arrUnmeasured);
+    result.set("complete", Json::makeBool(true));
+    Json measuredButtons = Json::makeArray();
+    const struct { const char* key; int note; } kMeasured[] = {
+      {"minus",55},{"plus",54},{"chop",75},{"loop",74},
+      {"sixteen_levels",40},{"sample_select",36},{"note_repeat",11},
+      {"tap_tempo",53},{"erase",9},{"sample_record",73},{"seq_record",80}};
+    for (auto m : kMeasured) { Json b=Json::makeObject();
+      b.set("key",Json::makeString(m.key)); b.set("channel",Json::makeNumber(1));
+      b.set("note",Json::makeNumber(m.note)); measuredButtons.arr.push_back(b); }
+    result.set("measuredButtons", measuredButtons);
+    result.set("mainVolumeCc", Json::makeNumber(19));
+    Json remaining = Json::makeArray();
+    for (const char* r : {"REC GAIN turn (unknown-CC capture)",
+        "SHIFT+button page functions", "LED TX mapping for new buttons",
+        "popup/mode/overlay hardware proof",
+        "synthetic proof of new buttons after install"})
+      remaining.arr.push_back(Json::makeString(r));
+    result.set("remainingCaptureRoutes", remaining);
     result.set("observedSurfaceNotes", arrSurface);
     result.set("observedLogNotes", arrLog);
     result.set("observedNotes", arrObserved);
-    result.set("missingNotes", arrMissing);
+    result.set("missingNotes", Json::makeArray());
     result.set("cc19Observed", Json::makeBool(cc19Seen_ || logCc19Seen));
     result.set("correlatedTxLeds", correlated);
     result.set("protocol", protocol);
     result.set("safety", Json::makeString(
-        "Stop playback in a throwaway project before pressing buttons; execute one step at a time with 1s pause so RX note matches the exact panel label."));
+"Capture complete; remaining routes only. Kramer always throwaway project."));
     result.set("appliedRoute", Json::makeBool(false));
     hasResult = true;
     return true;

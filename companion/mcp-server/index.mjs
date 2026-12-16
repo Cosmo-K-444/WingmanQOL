@@ -86,7 +86,9 @@ export const TOOLS = [
   ['phase3_confirm', 'Phase 3 manual-first confirmation for item 1-8: known documented behaviour, unknown Wingman claim, consolidated route, automated checks, manual prompts, pass/fail/unknown criteria, safety. Queued marker only, verdict unknown until evidence.', obj({ item: int }, ['item'])],
   ['phase3_confirm_all', 'Phase 3 manual-first confirmation plans for all groups 1-8 in one consolidated build. Nine queued markers, no documented-stock retest, verdicts unknown until evidence.', obj()],
   ['capture_pad_bank', 'Legacy PAD BANK marker. Identity measured ch1 note 35; use phase3_capture item 8 for synthetic proof.', obj()],
-  ['capture_buttons_plan', '11-button + CC 19 capture plan: scans live surface state & capture log for unmeasured Ch1 notes {9,11,36,40,53,54,55,73,74,75,80} + CC 19 and returns ordered safe hardware protocol.', obj()],
+  ['capture_buttons_plan', 'Capture complete 16 Dec 2026: 11 measured Ch1 buttons + MAIN VOLUME CC19; returns measured identities and remaining routes (REC GAIN unknown-CC, SHIFT+button, LED TX, popup/mode/overlay, synthetic proof).', obj()],
+  ['remote_tap', 'Synthetic measured panel button press via helper. Keys incl minus55 plus54 chop75 loop74 sixteen_levels40 sample_select36 note_repeat11 tap_tempo53 erase9 sample_record73 seq_record80 (Ch1). SHIFT combos only previously proven set.', obj({ key: str, shift: bool }, ['key'])],
+  ['remote_control', 'Synthetic measured absolute control via helper: k1 CC16 k2 CC17 k3 CC18 main_volume CC19 fader CC20, value 0-1 (or raw 0-127 with raw:true); encoder steps -32..32.', obj({ key: str, value: num, raw: bool, steps: int }, ['key'])],
   ['pad_bank_hold', 'Synthetic PAD BANK hold down/up/heartbeat, measured ch1 note 35, lease watchdog. While held trigger_pad bankChoice pads1-8 choose A-H.', obj({ action: str }, ['action'])],
   ['get_pad_bank', 'Device bank letter from stock LED controllers 57-64 A-H, or unknown until seen.', obj()],
   ['preview_automation_erase', 'F23 preview automation erase count in range/param without deleting.', obj({ track: int, param: str, startTick: int, endTick: int }, ['track'])],
@@ -128,7 +130,7 @@ export const TOOLS = [
 ].map(([name, description, inputSchema]) => ({ name, description, inputSchema }));
 
 export const PHASE3_TOOLS = new Set([
-  'phase3_status', 'phase3_capture', 'phase3_confirm', 'phase3_confirm_all', 'capture_pad_bank', 'capture_buttons_plan', 'pad_bank_hold', 'get_pad_bank', 'preview_automation_erase',
+  'phase3_status', 'phase3_capture', 'phase3_confirm', 'phase3_confirm_all', 'capture_pad_bank', 'capture_buttons_plan', 'remote_tap', 'remote_control', 'pad_bank_hold', 'get_pad_bank', 'preview_automation_erase',
   'get_page', 'set_companion_page', 'set_mpc_page',
   'get_track_view', 'set_track_selection', 'set_selection_loop',
   'apply_selection_fades', 'set_rec_quantize', 'quantize_notes',
@@ -486,28 +488,33 @@ async function callTool(name, args = {}) {
     case 'phase3_confirm_all': return {mock:true,applied:false,verdict:'unknown',manualFirst:true,markersQueued:9,items:[1,2,3,4,5,6,7,8].map((item)=>({item,verdict:'unknown',appliedRoute:false,manualFirst:true,doNotRetestDocumented:true}))};
     case 'capture_pad_bank': return { mock: true, applied: false, identityMeasured: true, identity:'channel 1 note 35', instruction: 'Use phase3_capture item 8.' };
     case 'capture_buttons_plan': return {
-      mock: true, applied: false, appliedRoute: false,
+      mock: true, applied: false, appliedRoute: false, complete: true,
       marker: 'buttons_plan_start', markerSent: false,
-      unmeasuredNotes: [9, 11, 36, 40, 53, 54, 55, 73, 74, 75, 80],
+      unmeasuredNotes: [], measuredNotes: [9,11,36,40,53,54,55,73,74,75,80],
+      measuredButtons: [['minus',55],['plus',54],['chop',75],['loop',74],['sixteen_levels',40],['sample_select',36],['note_repeat',11],['tap_tempo',53],['erase',9],['sample_record',73],['seq_record',80]].map(([key,note])=>({key,channel:1,note})),
+      mainVolumeCc: 19,
       observedSurfaceNotes: [], observedLogNotes: [], observedNotes: [],
-      missingNotes: [9, 11, 36, 40, 53, 54, 55, 73, 74, 75, 80],
-      cc19Observed: false, correlatedTxLeds: {},
+      missingNotes: [], cc19Observed: true, correlatedTxLeds: {},
+      remainingCaptureRoutes: ['REC GAIN turn (unknown-CC capture)','SHIFT+button page functions','LED TX mapping for new buttons','popup/mode/overlay hardware proof','synthetic proof of new buttons after install'],
       protocol: [
-        { step: 1, label: 'MINUS (-)', safety: 'safe', instruction: 'With playback stopped in a throwaway sequence, tap physical MINUS (-) once cleanly.' },
-        { step: 2, label: 'PLUS (+)', safety: 'safe', instruction: 'Tap physical PLUS (+) once cleanly.' },
-        { step: 3, label: 'CHOP', safety: 'safe', instruction: 'Tap physical CHOP once cleanly and note the screen change.' },
-        { step: 4, label: 'LOOP', safety: 'safe', instruction: 'Tap physical LOOP once cleanly and note the screen change.' },
-        { step: 5, label: '16 LEVELS', safety: 'safe', instruction: 'Tap physical 16 LEVELS once cleanly and note LED/screen state.' },
-        { step: 6, label: 'SAMPLE SELECT', safety: 'safe', instruction: 'Tap physical SAMPLE SELECT once cleanly and note LED/screen state.' },
-        { step: 7, label: 'NOTE REPEAT', safety: 'safe', instruction: 'Press and release physical NOTE REPEAT once cleanly and note overlay/LED.' },
-        { step: 8, label: 'TAP TEMPO', safety: 'safe', instruction: 'Tap physical TAP TEMPO once cleanly (avoid tempo confusion in active project).' },
-        { step: 9, label: 'ERASE', safety: 'guarded', instruction: 'In THROWAWAY empty sequence only, tap physical ERASE once and cancel if prompt opens.' },
-        { step: 10, label: 'SAMPLE RECORD', safety: 'guarded', instruction: 'Stopped in THROWAWAY project with mic/input muted, tap SAMPLE RECORD once then back out.' },
-        { step: 11, label: 'SEQ RECORD', safety: 'guarded', instruction: 'Stopped in THROWAWAY project, tap SEQ RECORD once to inspect note/LED then tap again to disarm.' },
-        { step: 12, label: 'CC 19 (unmeasured knob/control)', safety: 'safe', instruction: 'Turn any unmeasured knob/jog control slowly after buttons so CC 19 identity is separated cleanly.' },
+        { step: 1, label: 'REC GAIN unknown-CC capture', safety: 'capture', instruction: 'Turn REC GAIN slowly; unknownCc snapshot records last CC/value/count if it sends CC.' },
+        { step: 2, label: 'SHIFT+button functions', safety: 'capture', instruction: 'Capture SHIFT combinations one at a time; page functions unproven.' },
+        { step: 3, label: 'LED TX mapping', safety: 'capture', instruction: 'Correlate TX LED CCs for newly measured buttons.' },
+        { step: 4, label: 'Popup/mode/overlay proof', safety: 'capture', instruction: 'Popup-read on: open Time Correct, compare Mirror/API/screen-state.' },
       ],
-      safety: 'Mock mode: no hardware capture log. Connect to the unit in a throwaway project to capture live notes.',
+      safety: 'Capture complete 16 Dec 2026; remaining routes only.',
     };
+    case 'remote_tap': {
+      const notes = {b1:12,b2:13,b3:14,shift:49,pad_fx:1,knob_fx:0,sample:6,seq:7,mute:43,stop:81,play:82,encoder_push:111,pad_bank:35,minus:55,plus:54,chop:75,loop:74,sixteen_levels:40,sample_select:36,note_repeat:11,tap_tempo:53,erase:9,sample_record:73,seq_record:80};
+      if (!(args.key in notes)) fail(`unknown surface button ${args.key}`);
+      return { mock:true, applied:false, key:args.key, channel:1, note:notes[args.key], trigger:`button ${args.key}` };
+    }
+    case 'remote_control': {
+      const ccs = {k1:16,k2:17,k3:18,main_volume:19,fader:20};
+      if (args.key === 'encoder') return { mock:true, applied:false, key:'encoder', cc:100, steps:args.steps };
+      if (!(args.key in ccs)) fail(`unknown surface control ${args.key}`);
+      return { mock:true, applied:false, key:args.key, cc:ccs[args.key], value:args.value };
+    }
     case 'pad_bank_hold': return {mock:true,applied:false,action:args.action,confirmed:false,note:'Mock only; no unit PAD BANK sent.'};
     case 'get_pad_bank': return {mock:true,letter:'A',held:false,source:'mock'};
     case 'preview_automation_erase': {

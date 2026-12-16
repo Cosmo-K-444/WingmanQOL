@@ -17,7 +17,7 @@
 
 namespace wingman {
 
-inline const char* kModVersion = "0.3.31";
+inline const char* kModVersion = "0.3.32";
 inline const char* kTargetFirmware = "1.4.0.8";
 inline const char* kModFolderName = "WingmanQOL";
 inline const char* kSidecarExtension = ".wmqol";
@@ -632,6 +632,9 @@ class StateModel {
   bool surfaceLastRxPressed_ = false;
   uint32_t unmeasuredNoteMask_ = 0;
   bool cc19Seen_ = false;
+  int lastUnknownCc_ = -1;
+  int lastUnknownCcValue_ = -1;
+  int unknownCcCount_ = 0;
   struct Phase3Snapshot { bool valid=false; int track=0; std::string label; std::vector<NoteState> notes; std::vector<AutomationPoint> automation; };
   Phase3Snapshot phase3Snapshot_;
   Json phase3Unknown_ = Json::makeObject();  // preserved unknown fields
