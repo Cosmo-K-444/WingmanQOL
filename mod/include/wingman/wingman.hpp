@@ -17,7 +17,7 @@
 
 namespace wingman {
 
-inline const char* kModVersion = "0.3.30";
+inline const char* kModVersion = "0.3.31";
 inline const char* kTargetFirmware = "1.4.0.8";
 inline const char* kModFolderName = "WingmanQOL";
 inline const char* kSidecarExtension = ".wmqol";
@@ -479,7 +479,7 @@ int64_t humanizeLengthOffset(uint64_t seed, int noteId, int64_t amountTicks);
 // anything else must report unknown (fail-closed).
 bool isClaimedPopup(const std::string& popup);
 std::string claimedPopupLabel(const std::string& popup);
-// 0.3.30 helper popup-read opt-in route (default off until hardware proof): claimed names only,
+// 0.3.31 helper popup-read opt-in route (default off until hardware proof): claimed names only,
 // every other identity maps to unknown. Helper publishes from
 // its read-only route; following stays applied:false until
 // hardware proof vs Mirror per claimed popup.
@@ -568,6 +568,9 @@ class StateModel {
   bool loadPhase3Json(const Json& phase3, std::string* error = nullptr);
   void writeToSidecar(Sidecar& sidecar) const;
   bool readFromSidecar(const Sidecar& sidecar, std::string* error = nullptr);
+  // Poll live helper state files (/tmp/wingman-pad-bank, committed-popup,
+  // screen-state, surface-state). Returns true when any observable state changed.
+  bool syncFromHelperFiles();
 
  private:
   bool playing_ = false;
@@ -606,6 +609,29 @@ class StateModel {
   std::string committedPopup_ = "unknown";  // fail-closed
   std::string committedPopupSource_ = "model";
   int64_t committedPopupPublishedMs_ = 0;
+  std::string cachedBankLetter_ = "unknown";
+  std::string mpcMode_ = "unknown";
+  std::string mpcModeId_ = "0x0000";
+  std::string mpcOverlay_ = "unknown";
+  std::string detectedPopup_ = "unknown";
+  std::string detectedPopupId_ = "0x0000";
+  std::string lastHelperModePage_;
+  int64_t lastSurfaceSeq_ = -1;
+  int lastSurfaceSelectedPad_ = 0;
+  std::map<int, int> surfaceLeds_;
+  std::string surfacePadColors_[16];
+  int surfaceKnobK1_ = -1;
+  int surfaceKnobK2_ = -1;
+  int surfaceKnobK3_ = -1;
+  int surfaceCc19_ = -1;
+  int surfaceFader_ = -1;
+  bool surfaceShiftHeld_ = false;
+  int surfaceLastRxChannel_ = -1;
+  int surfaceLastRxNote_ = -1;
+  int surfaceLastRxVelocity_ = 0;
+  bool surfaceLastRxPressed_ = false;
+  uint32_t unmeasuredNoteMask_ = 0;
+  bool cc19Seen_ = false;
   struct Phase3Snapshot { bool valid=false; int track=0; std::string label; std::vector<NoteState> notes; std::vector<AutomationPoint> automation; };
   Phase3Snapshot phase3Snapshot_;
   Json phase3Unknown_ = Json::makeObject();  // preserved unknown fields
@@ -640,6 +666,7 @@ class StateModel {
   Json phase2ToJsonUnlocked() const;
   Json phase3ToJsonUnlocked() const;
   Json pageToJsonUnlocked() const;
+  Json surfaceToJsonUnlocked() const;
   Json metronomeToJsonUnlocked() const;
   Json sequencesToJsonUnlocked() const;
   Json songToJsonUnlocked() const;
@@ -715,6 +742,7 @@ class Service {
   void* tlsCtx_ = nullptr;  // OpenSSL SSL_CTX via dlopen, server.cpp
   void* threadImpl_ = nullptr;
   void* tlsThreadImpl_ = nullptr;
+  void* syncThreadImpl_ = nullptr;
   std::mutex clientsMutex_;
   struct WsClient { int fd; void* ssl; };  // ssl null = plain HTTP
   std::vector<WsClient> wsClients_;

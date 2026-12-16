@@ -914,6 +914,16 @@ bool Service::start() {
   // HTTPS is best-effort alongside HTTP: failure never takes the
   // HTTP API/companion down, and tlsStatusJson says why.
   startTls();
+  auto* syncT = new std::thread([this] {
+    while (running_) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(75));
+      if (!running_) break;
+      if (state_.syncFromHelperFiles()) {
+        broadcastState();
+      }
+    }
+  });
+  syncThreadImpl_ = syncT;
   return true;
 }
 
@@ -1048,6 +1058,12 @@ void Service::stop() {
     t->join();
     delete t;
     tlsThreadImpl_ = nullptr;
+  }
+  if (syncThreadImpl_) {
+    auto* t = static_cast<std::thread*>(syncThreadImpl_);
+    t->join();
+    delete t;
+    syncThreadImpl_ = nullptr;
   }
   if (tlsCtx_) {
     tlsApi().ctxFree(tlsCtx_);

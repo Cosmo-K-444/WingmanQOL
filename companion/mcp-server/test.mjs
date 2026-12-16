@@ -8,7 +8,7 @@ const EXPECTED = ['get_state','get_project','get_tracks','get_pads','get_sequenc
   // Phase 2
   'rename_track','set_track_pan','duplicate_track','clear_track','get_notes','add_note','delete_note','clear_notes','get_chops','chop_sample','set_chop_point','get_tuner','set_tuner_reference','get_key','set_key','get_sample_trim','set_sample_trim','apply_sample_trim',
   // Phase 3 + page sync
-  'phase3_status', 'phase3_capture', 'phase3_confirm', 'phase3_confirm_all', 'capture_pad_bank', 'pad_bank_hold', 'get_pad_bank', 'preview_automation_erase',
+  'phase3_status', 'phase3_capture', 'phase3_confirm', 'phase3_confirm_all', 'capture_pad_bank', 'capture_buttons_plan', 'pad_bank_hold', 'get_pad_bank', 'preview_automation_erase',
   'get_page','set_companion_page','set_mpc_page','get_track_view','set_track_selection','set_selection_loop','apply_selection_fades','set_rec_quantize','quantize_notes','humanize_notes','spread_notes','create_sequence','rename_sequence','duplicate_sequence','delete_sequence','set_song_chain','add_song_step','remove_song_step','move_song_step','clear_song','play_song','get_mutes','set_mutes','clear_mutes','get_metronome_schedule','get_automation','add_automation_point','erase_automation','clear_automation','undo_phase3','set_committed_popup','get_committed_popup','clear_selection_loop','get_midi_status','set_midi_settings'];
 
 const child = spawn(process.execPath, ['mcp-server/index.mjs'], { env: { ...process.env, MOCK: '1' }, stdio: ['pipe', 'pipe', 'inherit'] });
@@ -203,6 +203,13 @@ try {
   const erased = data(await call('erase_automation', { track: 1, param: 'volume', startTick: 0, endTick: 384, confirm: true }));
   assert.equal(erased.pointsErased, 1); assert.equal(erased.pointsRemaining, 1);
   console.log('ok phase3 F23 automation');
+
+  // --- Phase 3: 11-button + CC 19 capture plan ---
+  const btnPlan = data(await call('capture_buttons_plan'));
+  assert.equal(btnPlan.unmeasuredNotes.length, 11);
+  assert.equal(btnPlan.protocol.length, 12);
+  assert.equal(btnPlan.cc19Observed, false);
+  console.log('ok phase3 capture_buttons_plan');
 } finally {
   child.stdin.end(); child.kill();
 }

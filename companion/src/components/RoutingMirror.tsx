@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { getBrowserAudioState, setBrowserAudioEnabled, startDefaultBrowserAudio, subscribeBrowserAudio } from '../audio';
 import { useStore } from '../store';
 import { fetchMirrorFrame, type MirrorBatch } from '../api';
@@ -365,7 +365,18 @@ export function CompactMirror() {
   const remoteTap = useStore((s) => s.remoteTap);
   const remoteControl = useStore((s) => s.remoteControl);
   const remoteEncoder = useStore((s) => s.remoteEncoder);
+  const surface = useStore((s) => s.state.surface);
   const [vals, setVals] = useState<Record<string, number>>({ k1: 0.5, k2: 0.5, k3: 0.5, fader: 0.5 });
+  const hwRef = useRef({ k1: -1, k2: -1, k3: -1, fader: -1 });
+  useEffect(() => {
+    const prev = hwRef.current;
+    const patch: Record<string, number> = {};
+    if (surface.knobs.k1 >= 0 && surface.knobs.k1 !== prev.k1) { prev.k1 = surface.knobs.k1; patch.k1 = surface.knobs.k1 / 127; }
+    if (surface.knobs.k2 >= 0 && surface.knobs.k2 !== prev.k2) { prev.k2 = surface.knobs.k2; patch.k2 = surface.knobs.k2 / 127; }
+    if (surface.knobs.k3 >= 0 && surface.knobs.k3 !== prev.k3) { prev.k3 = surface.knobs.k3; patch.k3 = surface.knobs.k3 / 127; }
+    if (surface.fader >= 0 && surface.fader !== prev.fader) { prev.fader = surface.fader; patch.fader = surface.fader / 127; }
+    if (Object.keys(patch).length > 0) setVals((s) => ({ ...s, ...patch }));
+  }, [surface.knobs.k1, surface.knobs.k2, surface.knobs.k3, surface.fader]);
   const [expanded, setExpanded] = useState(false);
   useEffect(() => {
     if (!expanded) return;
@@ -383,9 +394,9 @@ export function CompactMirror() {
   };
   return <div className="compact-mirror">
     <div className="compact-mirror-row compact-mirror-row-top">
-      <button onClick={b1} aria-label="Remote B1">B1</button>
-      <button onClick={b2} aria-label="Remote B2">B2</button>
-      <button onClick={b3} aria-label="Remote B3">B3</button>
+      <button className={(surface.leds[12] ?? 0) > 0 ? 'led-on' : ''} onClick={b1} aria-label="Remote B1">B1</button>
+      <button className={(surface.leds[13] ?? 0) > 0 ? 'led-on' : ''} onClick={b2} aria-label="Remote B2">B2</button>
+      <button className={(surface.leds[14] ?? 0) > 0 ? 'led-on' : ''} onClick={b3} aria-label="Remote B3">B3</button>
     </div>
     <div className="compact-mirror-screen" role="button" tabIndex={0}
       title="Click to expand mirror to 640 by 480"
@@ -442,15 +453,15 @@ const PADS = [
 
 type Tone = 'dark' | 'blue' | 'orange' | 'record' | 'stop' | 'play';
 
-function PanelButton({ label, subLabel, tone = 'dark', measured = false, shiftActive, onPress, visualNote }: {
-  label: string; subLabel?: string; tone?: Tone; measured?: boolean;
+function PanelButton({ label, subLabel, tone = 'dark', measured = false, lit = false, shiftActive, onPress, visualNote }: {
+  label: string; subLabel?: string; tone?: Tone; measured?: boolean; lit?: boolean;
   shiftActive: boolean; onPress?: () => void; visualNote: (m: string) => void;
 }) {
   const name = label.replace(/\n/g, ' ');
   return (
     <div className="fp-button-wrap">
       <button type="button"
-        className={`fp-button tone-${tone}${shiftActive ? ' shift-light' : ''}${measured ? '' : ' visual-only'}`}
+        className={`fp-button tone-${tone}${shiftActive ? ' shift-light' : ''}${lit ? ' led-on' : ''}${measured ? '' : ' visual-only'}`}
         title={measured
           ? `${name} — measured control`
           : `${name} — visual only, not measured and not claimed working; no command is sent`}
@@ -517,18 +528,30 @@ export function MirrorPanel() {
   const shiftStatus = useStore((s) => s.shiftStatus);
   const setShift = useStore((s) => s.setShift);
   const selectedPad = useStore((s) => s.selectedPad);
+  const surface = useStore((s) => s.state.surface);
   const [shiftLocked, setShiftLocked] = useState(false);
   const [shiftTouch, setShiftTouch] = useState(false);
   const shiftPointers = useRef(new Set<number>());
   const shiftDownAt = useRef(0);
   const shiftComboUsed = useRef(false);
   const [vals, setVals] = useState<Record<string, number>>({ k1: 0.5, k2: 0.5, k3: 0.5, fader: 0.5 });
+  const hwRef = useRef({ k1: -1, k2: -1, k3: -1, fader: -1 });
+  useEffect(() => {
+    const prev = hwRef.current;
+    const patch: Record<string, number> = {};
+    if (surface.knobs.k1 >= 0 && surface.knobs.k1 !== prev.k1) { prev.k1 = surface.knobs.k1; patch.k1 = surface.knobs.k1 / 127; }
+    if (surface.knobs.k2 >= 0 && surface.knobs.k2 !== prev.k2) { prev.k2 = surface.knobs.k2; patch.k2 = surface.knobs.k2 / 127; }
+    if (surface.knobs.k3 >= 0 && surface.knobs.k3 !== prev.k3) { prev.k3 = surface.knobs.k3; patch.k3 = surface.knobs.k3 / 127; }
+    if (surface.fader >= 0 && surface.fader !== prev.fader) { prev.fader = surface.fader; patch.fader = surface.fader / 127; }
+    if (Object.keys(patch).length > 0) setVals((s) => ({ ...s, ...patch }));
+  }, [surface.knobs.k1, surface.knobs.k2, surface.knobs.k3, surface.fader]);
   const bank = /^[A-H]$/.test(padBank.letter) ? padBank.letter : 'A';
   const [bankHeld,setBankHeld]=useState(false); const bankPointers=useRef(new Set<number>()); const bankDownAt=useRef(0);
   const [status, setStatus] = useState(
     'Measured controls send real commands. Dashed controls are visual only — ' +
     'not measured, no command sent, not claimed working.');
   const shiftActive = shiftLocked || shiftTouch;
+  const shiftVisual = shiftActive || surface.shiftHeld;
 
   // True held SHIFT (0.3.19): lock or hold sends SHIFT down
   // once, heartbeat renews the helper lease every second,
@@ -593,13 +616,14 @@ export function MirrorPanel() {
     triggerPad(n);
     setStatus(`Pad ${n} surface press sent; sample should play once and selection should switch. Device bank ${padBank.letter} from stock LED truth.`);
   };
-  const btn = (key: string, label: string, subLabel?: string, tone: Tone = 'dark') => (
+  const btn = (key: string, label: string, subLabel?: string, tone: Tone = 'dark', ledCc?: number) => (
     <PanelButton key={key} label={label} subLabel={subLabel} tone={tone} measured
-      shiftActive={shiftActive} visualNote={visualNote}
+      lit={ledCc !== undefined && (surface.leds[ledCc] ?? 0) > 0}
+      shiftActive={shiftVisual} visualNote={visualNote}
       onPress={() => tap(key, label.replace(/\n/g, ' '))} />);
   const visual = (label: string, subLabel?: string, tone: Tone = 'dark') => (
     <PanelButton key={label} label={label} subLabel={subLabel} tone={tone}
-      shiftActive={shiftActive} visualNote={visualNote} />);
+      shiftActive={shiftVisual} visualNote={visualNote} />);
 
   /* Whole-panel scaling: fit width and height as one unit. */
   const outerRef = useRef<HTMLDivElement | null>(null);
@@ -650,7 +674,7 @@ export function MirrorPanel() {
 
           <div className="fp-screen-block">
             <div className="fp-b-row">
-              {btn('b1', 'B1')}{btn('b2', 'B2')}{btn('b3', 'B3')}
+              {btn('b1', 'B1', undefined, 'dark', 12)}{btn('b2', 'B2', undefined, 'dark', 13)}{btn('b3', 'B3', undefined, 'dark', 14)}
             </div>
             <div className="fp-screen"><MirrorCanvas /></div>
           </div>
@@ -665,15 +689,15 @@ export function MirrorPanel() {
           <aside className="fp-left">
             <div className="fp-section-title"><span />MODE<span /></div>
             <div className="fp-two-col">
-              {btn('sample', 'SAMPLE', 'INPUT CONFIG')}
-              {btn('seq', 'SEQ', 'STEP EDIT')}
-              {btn('pad_fx', 'PAD\nFX', 'FLEX BEAT', 'orange')}
-              {btn('knob_fx', 'KNOB\nFX', 'FX SELECT', 'orange')}
+              {btn('sample', 'SAMPLE', 'INPUT CONFIG', 'dark', 6)}
+              {btn('seq', 'SEQ', 'STEP EDIT', 'dark', 7)}
+              {btn('pad_fx', 'PAD\nFX', 'FLEX BEAT', 'orange', 1)}
+              {btn('knob_fx', 'KNOB\nFX', 'FX SELECT', 'orange', 0)}
             </div>
             <div className="fp-divider" />
             <div className="fp-two-col">
               <div className="fp-button-wrap">
-                <div className={`fp-shift-combined${shiftActive ? ' shift-light' : ''}`}
+                <div className={`fp-shift-combined${shiftVisual ? ' shift-light' : ''}${(surface.leds[49] ?? 0) > 0 ? ' led-on' : ''}`}
                   role="group" aria-label="SHIFT and lock">
                   <button type="button" className="fp-shift-lock" aria-pressed={shiftLocked}
                     aria-label={shiftLocked ? 'Unlock SHIFT' : 'Lock SHIFT held'}
@@ -685,7 +709,7 @@ export function MirrorPanel() {
                         ? 'SHIFT unlock sent; waiting for service confirmation below.'
                         : 'SHIFT lock sent; waiting for service confirmation below.');
                     }}>{shiftLocked ? '🔒' : '🔓'}</button>
-                  <button type="button" className="fp-shift-main" aria-pressed={shiftActive}
+                  <button type="button" className="fp-shift-main" aria-pressed={shiftVisual}
                     aria-label="SHIFT (hold for combinations)"
                     title="Hold SHIFT and tap another control, or use the lock side"
                     onPointerDown={(e) => {
@@ -717,7 +741,7 @@ export function MirrorPanel() {
                 </div>
                 <div className="fp-sub-label">SHIFT</div>
               </div>
-              <div className="fp-button-wrap"><button type="button" className={`fp-button tone-dark${bankHeld?' shift-light':''}`}
+              <div className="fp-button-wrap"><button type="button" className={`fp-button tone-dark${bankHeld ? ' shift-light' : ''}${(surface.leds[35] ?? 0) > 0 ? ' led-on' : ''}`}
                 aria-pressed={bankHeld} aria-label="PAD BANK (hold, then tap pads 1-8 for banks A-H; tap alone cycles)"
                 title="PAD BANK measured ch1 note 35: hold then pads 1-8 choose A-H; tap alone cycles"
                 onPointerDown={(e)=>{e.preventDefault();(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);bankPointers.current.add(e.pointerId);bankDownAt.current=Date.now();setBankHeld(true);setStatus('PAD BANK held. Tap pads 1-8 for banks A-H, or release alone to cycle one bank.');}}
@@ -727,7 +751,7 @@ export function MirrorPanel() {
                 <span>PAD</span><span>BANK</span></button><div className="fp-sub-label fp-sub-empty" aria-hidden="true" /></div>
             </div>
 
-            <PanelFader value={vals.fader} shiftActive={shiftActive} onChange={turn('fader')} />
+            <PanelFader value={vals.fader} shiftActive={shiftVisual} onChange={turn('fader')} />
 
             <div className="fp-two-col">
               {visual('ERASE', 'COPY')}
@@ -748,14 +772,18 @@ export function MirrorPanel() {
                 </div>))}
             </div>
             <div className="fp-pad-grid">
-              {PADS.map(([number, label]) => (
+              {PADS.map(([number, label]) => {
+                const rgb = surface.padColors[number - 1] ?? '';
+                return (
                 <div className="fp-pad-wrap" key={number}>
                   <button type="button"
-                    className={`fp-pad${number === selectedPad ? ' selected' : ''}${shiftActive ? ' shift-light' : ''}`}
+                    className={`fp-pad${number === selectedPad ? ' selected' : ''}${shiftVisual ? ' shift-light' : ''}${rgb ? ' rgb-lit' : ''}`}
+                    style={rgb ? ({ '--pad-rgb': rgb } as CSSProperties) : undefined}
                     onPointerDown={(e) => { e.preventDefault(); pressPad(number); }}
                     aria-label={`Pad ${number}, ${label}`} />
                   <div className="fp-pad-label"><span>{number}</span><strong>{label}</strong></div>
-                </div>))}
+                </div>);
+              })}
             </div>
           </section>
 
@@ -763,7 +791,7 @@ export function MirrorPanel() {
             <div className="fp-section-title"><span />PAD PLAY<span /></div>
             <div className="fp-two-col">
               {visual('CHOP', 'NOTE ON', 'blue')}
-              {btn('mute', 'MUTE', 'UNMUTE ALL', 'blue')}
+              {btn('mute', 'MUTE', 'UNMUTE ALL', 'blue', 43)}
               {visual('LOOP', 'REVERSE', 'blue')}
               {visual('16\nLEVELS', 'TYPE', 'blue')}
             </div>
@@ -775,7 +803,7 @@ export function MirrorPanel() {
 
             <div className="fp-encoder-block">
               <div className="fp-mic" aria-hidden="true">🎙</div>
-              <EndlessEncoder sizePx={86} shiftActive={shiftActive}
+              <EndlessEncoder sizePx={86} shiftActive={shiftVisual}
                 onStep={remoteEncoder}
                 onPush={() => tap('encoder_push', 'encoder push')} />
             </div>
@@ -785,9 +813,9 @@ export function MirrorPanel() {
               {visual('+', 'REDO')}
               {visual('SAMPLE\nRECORD', 'RECALL', 'record')}
               {visual('SEQ\nRECORD', 'RECALL', 'record')}
-              <PanelButton label="■" tone="stop" measured shiftActive={shiftActive}
+              <PanelButton label="■" tone="stop" measured lit={(surface.leds[81] ?? 0) > 0} shiftActive={shiftVisual}
                 visualNote={visualNote} onPress={stopTap} />
-              {btn('play', '▶', 'CONTINUE', 'play')}
+              {btn('play', '▶', 'CONTINUE', 'play', 82)}
             </div>
           </aside>
         </div>

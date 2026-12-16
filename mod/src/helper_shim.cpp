@@ -492,7 +492,7 @@ bool askOnceHide(const char* path, int dirfd) {
   }
 }
 
-// ---- Helper popup-read opt-in route (0.3.30) ----
+// ---- Helper popup-read opt-in route (0.3.31) ----
 // Read-only committed-popup following, claimed popups only.
 // DEFAULT OFF in the supervisor until hardware proof passes:
 // the 0.3.28 armed route crashed stock at startup twice
@@ -511,7 +511,7 @@ bool askOnceHide(const char* path, int dirfd) {
 // sanity. 0.3.29 hardening (safe reads, executable patch
 // window, bti c pads) did not fix the crash: the proof
 // boot still faulted twice (rc=135 vs 0.3.28 rc=139).
-// 0.3.30 removes the two trampoline hazards left: (1) no
+// 0.3.31 removes the two trampoline hazards left: (1) no
 // indirect branch into stock -- exit is through a veneer
 // that direct-branches to the original target, so a
 // BTI-enforced stock entry is never an indirect target;
@@ -557,6 +557,63 @@ void publishPopupState(const char* name) {
   } catch (...) {}
 }
 
+void publishScreenState(const char* claimedPopup,
+                        const std::string& rawPopup,
+                        uint32_t popupId,
+                        const char* modeName,
+                        uint32_t modeId,
+                        const char* modePage,
+                        const char* overlayName,
+                        uint32_t overlayId) {
+  try {
+    const char* env = getenv("WINGMAN_SCREEN_STATE_PATH");
+    std::string path =
+        (env && *env) ? env : "/tmp/wingman-screen-state";
+    std::string tmp = path + ".tmp";
+    struct timespec wall;
+    clock_gettime(CLOCK_REALTIME, &wall);
+    int64_t epochMs =
+        wall.tv_sec * 1000 + wall.tv_nsec / 1000000;
+    char body[512];
+    int len = std::snprintf(
+        body, sizeof(body),
+        "ts=%lld\n"
+        "source=helper-screen-state\n"
+        "claimedPopup=%s\n"
+        "rawPopup=%s\n"
+        "popupId=0x%04x\n"
+        "mode=%s\n"
+        "modeId=0x%04x\n"
+        "modePage=%s\n"
+        "overlay=%s\n"
+        "overlayId=%u\n",
+        static_cast<long long>(epochMs),
+        claimedPopup ? claimedPopup : "unknown",
+        rawPopup.c_str(),
+        popupId,
+        modeName ? modeName : "unknown",
+        modeId,
+        (modePage && *modePage) ? modePage : "",
+        overlayName ? overlayName : "unknown",
+        overlayId);
+    if (len <= 0 || len >= static_cast<int>(sizeof(body))) return;
+    auto realOpen = realFn<OpenFn>("open");
+    auto realWrite = realFn<WriteFn>("write");
+    auto realClose = realFn<CloseFn>("close");
+    int fd = realOpen(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return;
+    size_t off = 0;
+    while (off < static_cast<size_t>(len)) {
+      ssize_t n = realWrite(fd, body + off, len - off);
+      if (n <= 0) break;
+      off += static_cast<size_t>(n);
+    }
+    realClose(fd);
+    if (off == static_cast<size_t>(len))
+      rename(tmp.c_str(), path.c_str());
+  } catch (...) {}
+}
+
 // Safe read of this process's own memory (0.3.29):
 // process_vm_readv reports an error for unmapped or
 // unreadable ranges instead of raising SIGSEGV, so a stale
@@ -580,16 +637,16 @@ bool popupSafeReadValue(uintptr_t addr, T& out) {
 // Exit veneer address storage, set before the redirect word
 // is written. The trampoline tail-exits through this pointer
 // to the exit veneer, which direct-branches to stock.
-extern "C" void* wingman_popup_exit_ptr = nullptr;
-extern "C" void wingman_popup_record(void* object) {
+extern "C" __attribute__((visibility("hidden"))) void* wingman_popup_exit_ptr = nullptr;
+extern "C" __attribute__((visibility("hidden"))) void wingman_popup_record(void* object) {
   // Hook path: pointer store only. No allocation, no I/O, no
   // logging here; the poll thread validates and publishes.
   uintptr_t p = reinterpret_cast<uintptr_t>(object);
   if (p != 0 && (p & 0xf) == 0)
     g_popupObject.store(p, std::memory_order_release);
 }
-extern "C" void wingman_popup_trampoline();
-// 0.3.30: bti c landing pad first (valid indirect-branch
+extern "C" __attribute__((visibility("hidden"))) void wingman_popup_trampoline();
+// 0.3.31: bti c landing pad first (valid indirect-branch
 // target; nop when BTI is not enforced). Record, restore
 // every argument register, restore the frame so SP and x30
 // are exactly as the caller left them, then tail-exit via
@@ -598,6 +655,7 @@ extern "C" void wingman_popup_trampoline();
 __asm__(
     ".text\n"
     ".globl wingman_popup_trampoline\n"
+    ".hidden wingman_popup_trampoline\n"
     ".type wingman_popup_trampoline, %function\n"
     "wingman_popup_trampoline:\n"
     "  bti c\n"
@@ -682,7 +740,7 @@ uintptr_t makePopupVeneer(uintptr_t site, uintptr_t target) {
   return 0;
 }
 
-// Exit veneer near the original target (0.3.30): bti c;
+// Exit veneer near the original target (0.3.31): bti c;
 // b <target>. Allocated within direct-branch range of the
 // target; the branch word is encoded from runtime addresses
 // and verified before the page goes RX. Returns 0 on any
@@ -806,6 +864,7 @@ bool installPopupRedirect(uintptr_t base) {
 void popupPollThread() {
   using namespace wingman::helper;
   std::string lastPublished;
+  std::string lastScreenKey;
   int64_t lastPublishMs = 0;
   int invalidStreak = 0;
   bool captureValidated = false;
@@ -815,13 +874,14 @@ void popupPollThread() {
     uintptr_t object = g_popupObject.load(std::memory_order_acquire);
     if (object == 0) continue;
     const char* name = "unknown";
+    std::string rawPopupName = "unknown";
+    const char* modeName = "unknown";
+    const char* modePage = "";
+    const char* overlayName = "unknown";
     bool sane = false;
     uint32_t popupId = 0;
-    // 0.3.29: safe reads only. A stale, freed, or unmapped
-    // captured pointer fails these reads cleanly and the
-    // capture is rejected below; it can never segfault
-    // stock the way a direct dereference could.
     uint32_t modeId = 0;
+    uint32_t overlayId = 0xffffffffu;
     uintptr_t regBegin = 0, regEnd = 0;
     sane = popupSafeReadValue(object + kPopupCommittedOffset,
                               popupId) &&
@@ -842,6 +902,14 @@ void popupPollThread() {
                  "live, claimed popups only)");
       }
       name = mapPopupIdentity(popupId);
+      rawPopupName = mapRawPopupIdentity(popupId);
+      modeName = mapModeIdentity(modeId);
+      modePage = mapModeToCompanionPage(modeId);
+      uint32_t ov = 0;
+      if (popupSafeReadValue(object + kOverlayCommittedOffset, ov)) {
+        overlayId = ov;
+        overlayName = mapOverlayIdentity(ov);
+      }
     } else {
       // Out-of-range or inconsistent read: publish unknown,
       // and stop trusting the pointer after a short streak
@@ -854,10 +922,17 @@ void popupPollThread() {
                  "failed (state unknown, fail-closed)");
       }
     }
+    std::string screenKey =
+        std::string(name) + "|" + rawPopupName + "|" + modeName + "|" +
+        overlayName;
     int64_t now = nowMs();
-    if (name != lastPublished || now - lastPublishMs >= 1000) {
+    if (name != lastPublished || screenKey != lastScreenKey ||
+        now - lastPublishMs >= 1000) {
       publishPopupState(name);
+      publishScreenState(name, rawPopupName, popupId, modeName, modeId,
+                         modePage, overlayName, overlayId);
       lastPublished = name;
+      lastScreenKey = screenKey;
       lastPublishMs = now;
     }
   }
@@ -893,9 +968,87 @@ __attribute__((constructor)) void popupReadInit() {
   } catch (...) {}
 }
 
-// ---- Reboot B2 observation (0.3.18) ----
-// Serialises power state machine access (read/write threads).
+// ---- Reboot B2 + live surface snapshot (0.3.18 / telemetry) ----
+// Serialises power/surface state machine access (read/write threads).
 std::mutex g_powerMu;
+std::mutex g_surfaceFlushMu;
+int64_t g_lastSurfaceSeq = -1;
+int64_t g_lastSurfaceFlushMs = 0;
+
+void writeSurfaceSnapshot(const wingman::helper::SurfaceSnapshot& snap,
+                          bool force) {
+  try {
+    int64_t now = nowMs();
+    std::lock_guard<std::mutex> flushLock(g_surfaceFlushMu);
+    if (snap.seq == 0 || snap.seq == g_lastSurfaceSeq) return;
+    if (!force && now - g_lastSurfaceFlushMs < 25) return;
+    const char* env = getenv("WINGMAN_SURFACE_STATE_PATH");
+    std::string path = (env && *env) ? env : "/tmp/wingman-surface-state";
+    std::string tmp = path + ".tmp";
+    struct timespec wall;
+    clock_gettime(CLOCK_REALTIME, &wall);
+    int64_t epochMs = wall.tv_sec * 1000 + wall.tv_nsec / 1000000;
+    std::string body;
+    body.reserve(1024);
+    char head[256];
+    std::snprintf(
+        head, sizeof(head),
+        "ts=%lld\nseq=%lld\nselectedPad=%d\nshiftHeld=%d\n"
+        "lastRx=%d,%d,%d,%d\nknobs=%d,%d,%d,%d,%d\n"
+        "unmeasuredMask=%u\ncc19Seen=%d\n",
+        static_cast<long long>(epochMs),
+        static_cast<long long>(snap.seq),
+        snap.selectedPad,
+        snap.shiftHeldSurface ? 1 : 0,
+        snap.lastRxChannel, snap.lastRxNote, snap.lastRxVelocity,
+        snap.lastRxPressed ? 1 : 0,
+        snap.ccValues[16], snap.ccValues[17], snap.ccValues[18],
+        snap.ccValues[19], snap.ccValues[20],
+        snap.unmeasuredNoteMask,
+        snap.cc19Seen ? 1 : 0);
+    body += head;
+    body += "leds=";
+    bool firstLed = true;
+    char buf[32];
+    for (int cc = 0; cc < 128; ++cc) {
+      if (snap.txLeds[cc] >= 0) {
+        std::snprintf(buf, sizeof(buf), "%s%d:%d", firstLed ? "" : ",", cc,
+                      snap.txLeds[cc]);
+        body += buf;
+        firstLed = false;
+      }
+    }
+    body += "\npads=";
+    bool firstPad = true;
+    for (int p = 0; p < 16; ++p) {
+      if (snap.padRgbSeen[p]) {
+        std::snprintf(buf, sizeof(buf), "%s%d:%d:%d:%d",
+                      firstPad ? "" : ",", p + 1,
+                      snap.padRgb[p][0], snap.padRgb[p][1], snap.padRgb[p][2]);
+        body += buf;
+        firstPad = false;
+      }
+    }
+    body += "\n";
+    auto realOpen = realFn<OpenFn>("open");
+    auto realWrite = realFn<WriteFn>("write");
+    auto realClose = realFn<CloseFn>("close");
+    int fd = realOpen(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return;
+    size_t off = 0;
+    while (off < body.size()) {
+      ssize_t n = realWrite(fd, body.data() + off, body.size() - off);
+      if (n <= 0) break;
+      off += static_cast<size_t>(n);
+    }
+    realClose(fd);
+    if (off == body.size() && rename(tmp.c_str(), path.c_str()) == 0) {
+      g_lastSurfaceSeq = snap.seq;
+      g_lastSurfaceFlushMs = now;
+    }
+  } catch (...) {}
+}
+
 void writeBankState(char letter){
   try{auto realOpen=realFn<OpenFn>("open");auto realWrite=realFn<WriteFn>("write");auto realClose=realFn<CloseFn>("close");
   const char* env=getenv("WINGMAN_PAD_BANK_STATE_PATH"); std::string path=(env&&*env)?env:"/tmp/wingman-pad-bank"; std::string tmp=path+".tmp";
@@ -914,22 +1067,32 @@ void feedPowerRx(const uint8_t* data, size_t len) {
   if (g_inHook || !data || len == 0) return;
   try {
     std::string tag;
+    wingman::helper::SurfaceSnapshot snap;
+    bool flushNow = false;
     {
       std::lock_guard<std::mutex> lock(g_powerMu);
+      int prevNote = helper().surface().lastRxNote;
+      bool prevPressed = helper().surface().lastRxPressed;
       tag = helper().feedSurfaceRx(data, len, nowMs());
+      snap = helper().surface();
+      flushNow = (snap.lastRxNote != prevNote || snap.lastRxPressed != prevPressed);
     }
     logPowerTag(tag);
+    writeSurfaceSnapshot(snap, flushNow);
   } catch (...) {}
 }
 void feedPowerTx(const uint8_t* data, size_t len) {
   if (g_inHook || !data || len == 0) return;
   try {
     std::string tag;
+    wingman::helper::SurfaceSnapshot snap;
     {
       std::lock_guard<std::mutex> lock(g_powerMu);
       tag = helper().feedSurfaceTx(data, len, nowMs());
+      snap = helper().surface();
     }
     logPowerTag(tag);
+    writeSurfaceSnapshot(snap, true);
   } catch (...) {}
 }
 
@@ -1293,7 +1456,15 @@ int close(int fd) {
       std::lock_guard<std::mutex> lock(g_mu);
       wasSurface = g_surfaceFds.erase(fd) != 0;
     }
-    if (wasSurface) captureLog("close", fd, nullptr, 0);
+    if (wasSurface) {
+      wingman::helper::SurfaceSnapshot snap;
+      {
+        std::lock_guard<std::mutex> lock(g_powerMu);
+        snap = helper().surface();
+      }
+      writeSurfaceSnapshot(snap, true);
+      captureLog("close", fd, nullptr, 0);
+    }
   } catch (...) {}
   return realFn<CloseFn>("close")(fd);
 }

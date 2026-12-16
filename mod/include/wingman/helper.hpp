@@ -137,6 +137,25 @@ inline int measuredPadNote(int pad) {
                                  48, 47, 45, 43, 49, 55, 51, 53};
   return (pad >= 1 && pad <= 16) ? kNotes[pad] : -1;
 }
+inline int padForMeasuredNote(int note) {
+  for (int p = 1; p <= 16; ++p) {
+    if (measuredPadNote(p) == note) return p;
+  }
+  return 0;
+}
+// Unmeasured Channel-1 panel button notes (identity not pinned to
+// panel button label on hardware yet; never guess).
+inline const std::vector<int>& unmeasuredButtonNotes() {
+  static const std::vector<int> kNotes = {9, 11, 36, 40, 53, 54, 55, 73, 74, 75, 80};
+  return kNotes;
+}
+inline int unmeasuredButtonIndex(int note) {
+  const auto& notes = unmeasuredButtonNotes();
+  for (size_t i = 0; i < notes.size(); ++i) {
+    if (notes[i] == note) return static_cast<int>(i);
+  }
+  return -1;
+}
 
 struct Config {
   bool enabled = false;          // WINGMAN_HELPER_ENABLE=1
@@ -170,7 +189,7 @@ inline bool fingerprintMatches(const Config& cfg) {
 inline bool askOnceArmed(const Config& cfg) {
   return cfg.askOnce && fingerprintMatches(cfg) && !cfg.cardRoot.empty();
 }
-// Helper popup-read (0.3.30 consolidated crash-evidence build,
+// Helper popup-read (0.3.31 consolidated crash-evidence build,
 // opt-in route): read-only
 // committed-popup following for Time Correct / Project Save /
 // Sample Save only. One call-site redirect at a start-up call
@@ -191,7 +210,7 @@ inline bool askOnceArmed(const Config& cfg) {
 // supervisor (explicit true opts in for proof only) and
 // hardened safe reads / patch window / BTI pads, but the
 // 0.3.29 proof boot still crashed stock twice (rc=135),
-// so hardening alone was not the fix. 0.3.30 removes the
+// so hardening alone was not the fix. 0.3.31 removes the
 // two remaining trampoline hazards the crash evidence
 // cannot exclude: (1) no indirect branch into stock --
 // the exit veneer direct-branches to the original target,
@@ -208,9 +227,10 @@ inline bool popupReadArmed(const Config& cfg) {
 inline constexpr uintptr_t kPopupCaptureSiteOffset = 0x1b8b5a4;
 inline constexpr uintptr_t kPopupWrapperOffset = 0x1e05190;
 inline constexpr uintptr_t kPopupCommittedOffset = 0xd8;
+inline constexpr uintptr_t kOverlayCommittedOffset = 0x110;
 inline constexpr uintptr_t kModeCommittedOffset = 0x80;
 inline constexpr uintptr_t kPopupRegistryOffset = 0x130;
-inline constexpr uintptr_t kPopupRegistryStride = 0xa0;
+inline constexpr uintptr_t kPopupRegistryStride = 0x28;
 inline constexpr uint32_t kPopupIdNone = 0x3080;
 inline constexpr uint32_t kPopupIdProjectSave = 0x30fb;
 inline constexpr uint32_t kPopupIdSampleSave = 0x30fc;
@@ -234,7 +254,7 @@ inline constexpr uint32_t blInstructionWord(uintptr_t site,
 }
 inline constexpr uint32_t kPopupCaptureSiteWord =
     blInstructionWord(kPopupCaptureSiteOffset, kPopupWrapperOffset);
-// ARM64 direct B encoding (0.3.30 exit veneer); 0 when out
+// ARM64 direct B encoding (0.3.31 exit veneer); 0 when out
 // of range or unaligned, fail-closed like the BL encoder.
 inline constexpr uint32_t bInstructionWord(uintptr_t site,
                                            uintptr_t target) {
@@ -246,23 +266,39 @@ inline constexpr uint32_t bInstructionWord(uintptr_t site,
   return 0x14000000u |
          (static_cast<uint32_t>(words) & 0x03ffffffu);
 }
-// Exit veneer layout (0.3.30): bti c; b <original target>.
+// Exit veneer layout (0.3.31): bti c; b <original target>.
 // The direct branch is encoded at install time from the two
 // runtime addresses; word 1 is bInstructionWord(veneer+4,
 // target). Reached only by indirect branch from the
 // trampoline, hence the bti c landing pad first.
 inline constexpr uint32_t kPopupExitVeneerBtiWord = 0xd503245fu;
-// Veneer layout (0.3.29): bti c; ldr x16, #16; br x16; nop;
-// .quad trampoline at +16 (8-aligned literal). The bti c
-// landing pad keeps the veneer valid if branch-target
-// identification is ever enforced; it is a nop otherwise.
+// ARM64 LDR Xt, #label (64-bit literal load for x16); 0 when
+// misaligned or out of +/-1 MB range. Decoded offset is
+// insnOffset + sign_extend(imm19) * 4.
+inline constexpr uint32_t ldrLiteralX16Word(int32_t pcRelBytes) {
+  if (pcRelBytes % 4 != 0) return 0;
+  int32_t words = pcRelBytes / 4;
+  if (words < -(1 << 18) || words >= (1 << 18)) return 0;
+  return 0x58000010u |
+         ((static_cast<uint32_t>(words) & 0x7ffffu) << 5);
+}
+inline constexpr int64_t ldrLiteralTargetOffset(uint32_t insn,
+                                                uintptr_t insnOffset) {
+  int32_t imm19 = static_cast<int32_t>(insn << 8) >> 13;
+  return static_cast<int64_t>(insnOffset) +
+         static_cast<int64_t>(imm19) * 4;
+}
+// Veneer layout: bti c; ldr x16, #12 (from +4 -> +16); br x16;
+// nop; .quad trampoline at +16 (8-aligned literal). Note:
+// prior 0x58000090 encoded PC + 16 = +20, reading the upper 32
+// bits + zeros instead of the full 64-bit trampoline pointer.
+inline constexpr uintptr_t kPopupVeneerLiteralOffset = 16;
 inline constexpr uint32_t kPopupVeneerWords[4] = {
     0xd503245fu,  // bti c
-    0x58000090u,  // ldr x16, #16
+    ldrLiteralX16Word(static_cast<int32_t>(kPopupVeneerLiteralOffset) - 4),
     0xd61f0200u,  // br x16
     0xd503201fu,  // nop (literal alignment padding)
 };
-inline constexpr uintptr_t kPopupVeneerLiteralOffset = 16;
 inline bool popupIdentityInRange(uint32_t id) {
   return id >= kPopupIdFirst && id <= kPopupIdLast;
 }
@@ -277,6 +313,55 @@ inline const char* mapPopupIdentity(uint32_t id) {
   if (id == kPopupIdProjectSave) return "project-save";
   if (id == kPopupIdSampleSave) return "sample-save";
   return "unknown";
+}
+// Raw firmware popup identity telemetry (non-claimed IDs formatted
+// honestly as popup-0xXXXX rather than guessed).
+inline std::string mapRawPopupIdentity(uint32_t id) {
+  const char* claimed = mapPopupIdentity(id);
+  if (std::string(claimed) != "unknown") return claimed;
+  if (!popupIdentityInRange(id)) return "unknown";
+  char buf[24];
+  std::snprintf(buf, sizeof(buf), "popup-0x%04x", id);
+  return buf;
+}
+// Stock firmware 1.4.0.8 mode IDs (0x20a4..0x20ae).
+inline const char* mapModeIdentity(uint32_t id) {
+  switch (id) {
+    case 0x20a4: return "compressor";
+    case 0x20a5: return "fx-select";
+    case 0x20a6: return "pad-fx";
+    case 0x20a7: return "file-save";
+    case 0x20a8: return "sample-mode";
+    case 0x20a9: return "sample-record";
+    case 0x20aa: return "file-load";
+    case 0x20ab: return "playing-pads";
+    case 0x20ac: return "sequence-mode";
+    case 0x20ad: return "song";
+    case 0x20ae: return "step-edit";
+    default: return "unknown";
+  }
+}
+inline const char* mapModeToCompanionPage(uint32_t id) {
+  switch (id) {
+    case 0x20a8:
+    case 0x20a9: return "sample";
+    case 0x20ac:
+    case 0x20ab:
+    case 0x20a4:
+    case 0x20a5: return "tracks";
+    case 0x20ae: return "step-edit";
+    case 0x20a7:
+    case 0x20aa: return "browser";
+    default: return "";
+  }
+}
+inline const char* mapOverlayIdentity(uint32_t id) {
+  switch (id) {
+    case 0: return "none";
+    case 1: return "note-repeat";
+    case 2: return "knob-fx";
+    default: return "unknown";
+  }
 }
 // Registration vector sanity: begin <= end, whole entries,
 // count within the identity space. Pointers as integers so
@@ -726,6 +811,80 @@ inline std::vector<SurfaceEvent> parseSurfaceEvents(
   return out;
 }
 
+// Akai Pad RGB SysEx parser: F0 47 7F <ch> 65 04 <pad_0..15> <r7> <g7> <b7> F7
+// Accepts both raw MIDI streams and 32-byte surface frames wrapping SysEx.
+struct PadRgbEvent {
+  int pad = 0;     // 0-based 0..15
+  uint8_t r = 0;   // 8-bit 0..255
+  uint8_t g = 0;
+  uint8_t b = 0;
+};
+inline uint8_t scale7To8Bit(uint8_t v7) {
+  uint8_t v = static_cast<uint8_t>(v7 & 0x7F);
+  return static_cast<uint8_t>((v << 1) | (v >> 6));
+}
+inline std::vector<PadRgbEvent> parseSysExPadRgb(const uint8_t* data,
+                                                 size_t len) {
+  std::vector<PadRgbEvent> out;
+  if (!data || len < 11) return out;
+  auto scanRange = [&](const uint8_t* p, size_t n) {
+    for (size_t i = 0; i + 10 < n; ++i) {
+      if (p[i] == 0xF0 && p[i + 1] == 0x47 && p[i + 2] == 0x7F &&
+          p[i + 4] == 0x65 && p[i + 5] == 0x04 && p[i + 6] < 16 &&
+          p[i + 7] < 0x80 && p[i + 8] < 0x80 && p[i + 9] < 0x80 &&
+          p[i + 10] == 0xF7) {
+        out.push_back({static_cast<int>(p[i + 6]),
+                       scale7To8Bit(p[i + 7]),
+                       scale7To8Bit(p[i + 8]),
+                       scale7To8Bit(p[i + 9])});
+        i += 10;
+      }
+    }
+  };
+  if (len % 32 == 0) {
+    bool has32SysEx = false;
+    for (size_t off = 0; off < len; off += 32) {
+      if (data[off] == 0x00 && data[off + 1] >= 11 &&
+          data[off + 1] <= 16 && data[off + 16] == 0xF0) {
+        has32SysEx = true;
+        scanRange(data + off + 16, static_cast<size_t>(data[off + 1]));
+      }
+    }
+    if (has32SysEx) return out;
+  }
+  scanRange(data, len);
+  return out;
+}
+
+// Pass-through surface telemetry snapshot (panel <-> stock):
+// populated for every boot even when Reboot B2 stays disabled.
+struct SurfaceSnapshot {
+  int txLeds[128];
+  bool padRgbSeen[16];
+  uint8_t padRgb[16][3];
+  int ccValues[128];
+  int selectedPad = 0;  // 1..16 on Ch10 pad press, 0 if unseen
+  bool shiftHeldSurface = false;
+  int lastRxChannel = -1;
+  int lastRxNote = -1;
+  int lastRxVelocity = 0;
+  bool lastRxPressed = false;
+  int64_t lastRxMs = 0;
+  uint32_t unmeasuredNoteMask = 0;
+  bool cc19Seen = false;
+  int64_t seq = 0;
+  SurfaceSnapshot() {
+    for (int i = 0; i < 128; ++i) {
+      txLeds[i] = -1;
+      ccValues[i] = -1;
+    }
+    for (int i = 0; i < 16; ++i) {
+      padRgbSeen[i] = false;
+      padRgb[i][0] = padRgb[i][1] = padRgb[i][2] = 0;
+    }
+  }
+};
+
 // ---- Final poweroff -> reboot rewrite (0.3.18) ----
 // Only recognised poweroff forms are rewritten; anything else
 // (already reboot, unknown command, shell metacharacters or
@@ -1162,16 +1321,51 @@ class Helper {
 
   bool askOnceArmed() const { return helper::askOnceArmed(cfg_); }
   bool rebootB2Armed() const { return helper::rebootB2Armed(cfg_); }
-  // Observe surface bytes for Reboot B2. No-op (and no parsing)
-  // unless armed, so pass-through cost/risk is zero when off.
-  // Returns every transition tag in order, space-joined, for
-  // logging ("" for none): one read may batch B2+B3 together,
-  // and the hardware log must still show each step.
+  // Observe surface bytes passively (TX LEDs, Pad RGB SysEx, RX knobs/fader/
+  // pads/buttons) regardless of Reboot B2 arming, while keeping Reboot B2 logic
+  // and return tags strictly unchanged when disarmed.
+  const SurfaceSnapshot& surface() const { return surface_; }
   std::string feedSurfaceRx(const uint8_t* data, size_t len,
                             int64_t nowMs) {
+    auto events = parseSurfaceEvents(data, len);
+    for (const SurfaceEvent& e : events) {
+      uint8_t kind = e.status & 0xF0;
+      uint8_t ch = e.status & 0x0F;
+      if (kind == 0xB0 && e.data1 < 128) {
+        if (surface_.ccValues[e.data1] != e.data2) {
+          surface_.ccValues[e.data1] = e.data2;
+          ++surface_.seq;
+        }
+        if (ch == 0 && e.data1 == 19 && !surface_.cc19Seen) {
+          surface_.cc19Seen = true;
+          ++surface_.seq;
+        }
+      } else if (kind == 0x90 || kind == 0x80) {
+        bool pressed = (kind == 0x90 && e.data2 > 0);
+        surface_.lastRxChannel = static_cast<int>(ch);
+        surface_.lastRxNote = static_cast<int>(e.data1);
+        surface_.lastRxVelocity = static_cast<int>(e.data2);
+        surface_.lastRxPressed = pressed;
+        surface_.lastRxMs = nowMs;
+        if (ch == 0 && e.data1 == kShiftNote) {
+          surface_.shiftHeldSurface = pressed;
+        }
+        if (ch == 0 && pressed) {
+          int idx = unmeasuredButtonIndex(static_cast<int>(e.data1));
+          if (idx >= 0) {
+            surface_.unmeasuredNoteMask |= (1u << idx);
+          }
+        }
+        if (ch == kPadChannel && pressed) {
+          int pad = padForMeasuredNote(static_cast<int>(e.data1));
+          if (pad >= 1 && pad <= 16) surface_.selectedPad = pad;
+        }
+        ++surface_.seq;
+      }
+    }
     if (!rebootB2Armed()) return "";
     std::string tag;
-    for (const SurfaceEvent& e : parseSurfaceEvents(data, len)) {
+    for (const SurfaceEvent& e : events) {
       std::string t = power_.feedRx(e.status, e.data1, e.data2, nowMs);
       if (!t.empty()) tag += (tag.empty() ? "" : " ") + t;
     }
@@ -1184,15 +1378,45 @@ class Helper {
     // Real bank truth (0.3.24): stock TX bank-letter LEDs
     // b0 39..40 = A..H, value >0 on. Observe only.
     std::string bankTag;
-    for (const SurfaceEvent& e : parseSurfaceEvents(data, len)) {
-      if ((e.status & 0xF0)==0xB0 && (e.status&0x0F)==0 && e.data1>=kBankLetterFirstCc && e.data1<kBankLetterFirstCc+8 && e.data2>0) {
-        char letter=static_cast<char>('A'+(e.data1-kBankLetterFirstCc));
-        if(letter!=bankLetter_){bankLetter_=letter;bankTag=std::string("bank=")+letter;}
+    auto events = parseSurfaceEvents(data, len);
+    for (const SurfaceEvent& e : events) {
+      uint8_t kind = e.status & 0xF0;
+      uint8_t ch = e.status & 0x0F;
+      if (kind == 0xB0 && e.data1 < 128) {
+        int prev = surface_.txLeds[e.data1];
+        surface_.txLeds[e.data1] = static_cast<int>(e.data2);
+        // Ignore recurring heartbeat toggle (ch0 CC 0x35) once seen so
+        // idle traffic never churns surface snapshot writes.
+        if (prev != static_cast<int>(e.data2) &&
+            !(ch == 0 && e.data1 == 0x35 && prev >= 0)) {
+          ++surface_.seq;
+        }
+      }
+      if (kind == 0xB0 && ch == 0 && e.data1 >= kBankLetterFirstCc &&
+          e.data1 < kBankLetterFirstCc + 8 && e.data2 > 0) {
+        char letter = static_cast<char>('A' + (e.data1 - kBankLetterFirstCc));
+        if (letter != bankLetter_) {
+          bankLetter_ = letter;
+          bankTag = std::string("bank=") + letter;
+        }
+      }
+    }
+    for (const PadRgbEvent& rgb : parseSysExPadRgb(data, len)) {
+      if (rgb.pad >= 0 && rgb.pad < 16) {
+        bool changed = !surface_.padRgbSeen[rgb.pad] ||
+                       surface_.padRgb[rgb.pad][0] != rgb.r ||
+                       surface_.padRgb[rgb.pad][1] != rgb.g ||
+                       surface_.padRgb[rgb.pad][2] != rgb.b;
+        surface_.padRgbSeen[rgb.pad] = true;
+        surface_.padRgb[rgb.pad][0] = rgb.r;
+        surface_.padRgb[rgb.pad][1] = rgb.g;
+        surface_.padRgb[rgb.pad][2] = rgb.b;
+        if (changed) ++surface_.seq;
       }
     }
     if (!rebootB2Armed()) return bankTag;
     std::string tag;
-    for (const SurfaceEvent& e : parseSurfaceEvents(data, len)) {
+    for (const SurfaceEvent& e : events) {
       uint8_t kind = e.status & 0xF0;
       bool on;
       if (kind == 0xB0) {
@@ -1235,6 +1459,7 @@ class Helper {
   int64_t shiftLeaseUntilMs_ = -1;
   bool shiftWatchdogReleased_ = false;
   bool padBankHeld_=false; int64_t padBankLeaseUntilMs_=-1; int64_t padBankDownMs_=-1; bool padBankUpPending_=false; bool padBankWatchdogReleased_=false; char bankLetter_='?';
+  SurfaceSnapshot surface_;
   PowerPromptReboot power_;
 };
 

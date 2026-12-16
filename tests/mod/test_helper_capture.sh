@@ -323,6 +323,33 @@ check "reboot-b2 disabled: exec poweroff stays poweroff" \
 check "reboot-b2 off: burst+B2+B3 stays poweroff" \
   "poweroff -w" "$(run_reboot_probe 13,14 1 system 0)"
 
+# Passive surface snapshot publication: TX LEDs, SysEx Pad RGB,
+# RX knobs/fader/pad/SHIFT/unmeasured notes write WINGMAN_SURFACE_STATE_PATH.
+cat > "$TMP/surf_rx" <<'EOF'
+EOF
+python3 -c "
+import sys
+rx = bytes([0xb0,16,77, 0xb0,20,99, 0xb0,19,45, 0x99,40,120, 0x90,49,127, 0x90,36,127])
+open(sys.argv[1],'wb').write(rx)
+" "$TMP/surface-state-bin"
+WINGMAN_HELPER_SURFACE_PATH="$TMP/surface-state-bin" \
+WINGMAN_SURFACE_STATE_PATH="$TMP/surface-state.txt" \
+WINGMAN_HELPER_CAPTURE=0 \
+WINGMAN_HELPER_ENABLE=1 WINGMAN_HELPER_REBOOT_B2=1 \
+WINGMAN_FIRMWARE=1.4.0.8 \
+WINGMAN_STOCK_BINARY_HASH=2b1ce171e951c90bf08cf375d7db9065f1782745b07a436bb2d22fdaabba0af0 \
+LD_PRELOAD="$HELPER" python3 -c "
+import os, sys
+fd = os.open(sys.argv[1], os.O_RDWR)
+os.read(fd, 18)
+os.lseek(fd, 18, os.SEEK_SET)
+os.write(fd, bytes([0xb0,0x06,0x7f, 0xf0,0x47,0x7f,0x00,0x65,0x04,0x04,0x7f,0x10,0x00,0xf7]))
+os.close(fd)
+" "$TMP/surface-state-bin"
+surf=$(cat "$TMP/surface-state.txt" 2>/dev/null)
+case "$surf" in *"selectedPad=5"*"shiftHeld=1"*"knobs=77,-1,-1,45,99"*"cc19Seen=1"*"leds=6:127"*"pads=5:255:32:0"*) r=yes ;; *) r=no ;; esac
+check "helper publishes surface state (LEDs, SysEx RGB, knobs, pad, SHIFT, CC19)" yes "$r"
+
 if [ "$failures" -gt 0 ]; then
   echo "$failures helper capture test failures"
   exit 1

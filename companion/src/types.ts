@@ -191,6 +191,36 @@ export function defaultMidi(): MidiState {
   };
 }
 
+export interface SurfaceState {
+  seq: number;
+  shiftHeld: boolean;
+  selectedPad: number;
+  leds: Record<number, number>;
+  padColors: string[];
+  knobs: { k1: number; k2: number; k3: number; cc19: number };
+  fader: number;
+  lastRx: { channel: number; note: number; velocity: number; pressed: boolean };
+  unmeasuredObserved: { notes: number[]; missingNotes: number[]; cc19Seen: boolean };
+}
+
+export function defaultSurface(): SurfaceState {
+  return {
+    seq: 0,
+    shiftHeld: false,
+    selectedPad: 1,
+    leds: {},
+    padColors: Array(16).fill(''),
+    knobs: { k1: -1, k2: -1, k3: -1, cc19: -1 },
+    fader: -1,
+    lastRx: { channel: -1, note: -1, velocity: 0, pressed: false },
+    unmeasuredObserved: {
+      notes: [],
+      missingNotes: [9, 11, 36, 40, 53, 54, 55, 73, 74, 75, 80],
+      cc19Seen: false,
+    },
+  };
+}
+
 export interface UnitState {
   unit: { firmware: string; modVersion: string; connected: boolean };
   transport: { playing: boolean; bpm: number; sequence: number; bars: number };
@@ -199,8 +229,14 @@ export interface UnitState {
   metronome: MetronomeState;
   companionPage: PageId;
   mpcPage: PageId;
+  mpcMode: string;
+  mpcModeId: string;
+  mpcOverlay: string;
+  detectedPopup: string;
+  detectedPopupId: string;
   pageSyncApplied: boolean;
   pageSyncReason: string;
+  surface: SurfaceState;
   sequences: SequenceInfo[];
   song: SongStep[];
   songPlaying: boolean;
@@ -234,7 +270,7 @@ export interface FileNode { name: string; path: string; kind: 'folder' | 'file';
 export const MCP_TOOLS = ['get_state','get_project','get_tracks','get_pads','get_sequences','get_parameters','screenshot','play','stop','trigger_pad','set_bpm','select_sequence','select_track','select_pad','set_parameter','set_track_volume','set_pad_volume','set_mute','set_solo','set_knob_fx','set_metronome','list_files','upload_sample','download_file','load_project','save_project','assign_sample_to_pad','get_routing','set_routing_preset','set_direction','set_buffer','start_job','job_status','cancel_job',
   'rename_track','set_track_pan','duplicate_track','clear_track','get_notes','add_note','delete_note','clear_notes','get_chops','chop_sample','set_chop_point','get_tuner','set_tuner_reference','get_key','set_key','get_sample_trim','set_sample_trim','apply_sample_trim',
   // Phase 3 + page sync
-  'phase3_status','phase3_capture','phase3_confirm','phase3_confirm_all','capture_pad_bank','pad_bank_hold','get_pad_bank','preview_automation_erase','get_page','set_companion_page','set_mpc_page','get_track_view','set_track_selection','set_selection_loop','apply_selection_fades','set_rec_quantize','quantize_notes','humanize_notes','spread_notes','create_sequence','rename_sequence','duplicate_sequence','delete_sequence','set_song_chain','add_song_step','remove_song_step','move_song_step','clear_song','play_song','get_mutes','set_mutes','clear_mutes','get_metronome_schedule','get_automation','add_automation_point','erase_automation','clear_automation','undo_phase3','set_committed_popup','get_committed_popup','clear_selection_loop','get_midi_status','set_midi_settings'] as const;
+  'phase3_status','phase3_capture','phase3_confirm','phase3_confirm_all','capture_pad_bank','capture_buttons_plan','pad_bank_hold','get_pad_bank','preview_automation_erase','get_page','set_companion_page','set_mpc_page','get_track_view','set_track_selection','set_selection_loop','apply_selection_fades','set_rec_quantize','quantize_notes','humanize_notes','spread_notes','create_sequence','rename_sequence','duplicate_sequence','delete_sequence','set_song_chain','add_song_step','remove_song_step','move_song_step','clear_song','play_song','get_mutes','set_mutes','clear_mutes','get_metronome_schedule','get_automation','add_automation_point','erase_automation','clear_automation','undo_phase3','set_committed_popup','get_committed_popup','clear_selection_loop','get_midi_status','set_midi_settings'] as const;
 
 /** Default MIDI pitch per pad (GM-ish drum map, pads 1-16). */
 export const PAD_PITCH = [36, 38, 42, 46, 39, 37, 43, 48, 49, 51, 70, 63, 56, 60, 62, 64];
@@ -542,9 +578,62 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
     mpcPage: isPageId(s.mpcPage) ? s.mpcPage
       : isPageId(rec(s.page).mpcPage) ? (rec(s.page).mpcPage as PageId)
       : fallback?.mpcPage ?? 'tracks',
+    mpcMode: str(rec(s.page).mpcMode, fallback?.mpcMode ?? 'unknown'),
+    mpcModeId: str(rec(s.page).mpcModeId, fallback?.mpcModeId ?? '0x0000'),
+    mpcOverlay: str(rec(s.page).mpcOverlay, fallback?.mpcOverlay ?? 'unknown'),
+    detectedPopup: str(rec(s.page).detectedPopup, fallback?.detectedPopup ?? 'unknown'),
+    detectedPopupId: str(rec(s.page).detectedPopupId, fallback?.detectedPopupId ?? '0x0000'),
     pageSyncApplied: bool(rec(s.page).syncApplied, fallback?.pageSyncApplied ?? false),
     pageSyncReason: str(rec(s.page).syncReason, fallback?.pageSyncReason
       ?? 'Page sync model only: MPC screen dispatch hook unpinned; not applied to unit.'),
+    surface: (() => {
+      const base = fallback?.surface ?? defaultSurface();
+      const sf = rec(s.surface);
+      if (!s.surface) return structuredClone(base);
+      const rawLeds = rec(sf.leds);
+      const leds: Record<number, number> = {};
+      for (const [k, v] of Object.entries(rawLeds)) {
+        const cc = Number(k);
+        if (Number.isInteger(cc) && cc >= 0 && cc < 128 && typeof v === 'number') {
+          leds[cc] = clamp(Math.round(v), 0, 127);
+        }
+      }
+      const rawColors = arr(sf.padColors);
+      const padColors = Array.from({ length: 16 }, (_, idx) =>
+        typeof rawColors[idx] === 'string' ? (rawColors[idx] as string) : (base.padColors[idx] ?? ''));
+      const kn = rec(sf.knobs);
+      const lr = rec(sf.lastRx);
+      const un = rec(sf.unmeasuredObserved);
+      return {
+        seq: Math.max(0, Math.round(num(sf.seq, base.seq))),
+        shiftHeld: bool(sf.shiftHeld, base.shiftHeld),
+        selectedPad: clamp(Math.round(num(sf.selectedPad, base.selectedPad)), 1, 16),
+        leds,
+        padColors,
+        knobs: {
+          k1: Math.round(num(kn.k1, base.knobs.k1)),
+          k2: Math.round(num(kn.k2, base.knobs.k2)),
+          k3: Math.round(num(kn.k3, base.knobs.k3)),
+          cc19: Math.round(num(kn.cc19, base.knobs.cc19)),
+        },
+        fader: Math.round(num(sf.fader, base.fader)),
+        lastRx: {
+          channel: Math.round(num(lr.channel, base.lastRx.channel)),
+          note: Math.round(num(lr.note, base.lastRx.note)),
+          velocity: Math.round(num(lr.velocity, base.lastRx.velocity)),
+          pressed: bool(lr.pressed, base.lastRx.pressed),
+        },
+        unmeasuredObserved: {
+          notes: Array.isArray(un.notes)
+            ? arr(un.notes).filter((x): x is number => typeof x === 'number' && Number.isInteger(x))
+            : [...base.unmeasuredObserved.notes],
+          missingNotes: Array.isArray(un.missingNotes)
+            ? arr(un.missingNotes).filter((x): x is number => typeof x === 'number' && Number.isInteger(x))
+            : [...base.unmeasuredObserved.missingNotes],
+          cc19Seen: bool(un.cc19Seen, base.unmeasuredObserved.cc19Seen),
+        },
+      };
+    })(),
     sequences: Array.isArray(s.sequences) && s.sequences.length > 0
       ? arr(s.sequences).map((rawSeq, i) => {
           const q = rec(rawSeq);

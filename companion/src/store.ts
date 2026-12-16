@@ -15,7 +15,7 @@ export type Mode = 'mock' | 'connected';
 /** This companion build. Shown right of "Companion" in the
  * header and compared with the unit mod version: a mismatch
  * means this tab is stale and must be hard-reloaded. */
-export const COMPANION_VERSION = '0.3.30';
+export const COMPANION_VERSION = '0.3.31';
 
 /** Last command verdict, shown in the applied/model-only banner. */
 export interface LastResult extends CommandResult { at: number; mock: boolean; }
@@ -26,8 +26,8 @@ interface Store {
   files: FileNode[];
   helperStatus: string; log: string[]; lastResult: LastResult | null;
   shiftHeld: boolean; shiftStatus: string; padBankStatus: string; sequenceFlash: string | null;
-  lastSeenAt: number | null; manualMock: boolean;
-  setShift: (v: boolean) => void; shiftHold: (action: 'down' | 'up' | 'heartbeat') => void; padBankHold: (action: 'down' | 'up' | 'heartbeat') => void; remoteTap: (key: string) => void;
+  lastSeenAt: number | null; manualMock: boolean; autoFollowMpc: boolean;
+  setShift: (v: boolean) => void; setAutoFollowMpc: (v: boolean) => void; shiftHold: (action: 'down' | 'up' | 'heartbeat') => void; padBankHold: (action: 'down' | 'up' | 'heartbeat') => void; remoteTap: (key: string) => void;
   remoteControl: (key: string, value: number) => void;
   remoteEncoder: (steps: number) => void;
   setUnitUrl: (v: string) => void;
@@ -113,7 +113,21 @@ export const useStore = create<Store>((set, get) => ({
   lastResult: null, shiftHeld: false,
   shiftStatus: 'SHIFT status not confirmed yet', padBankStatus: 'PAD BANK status not confirmed yet', sequenceFlash: null,
   lastSeenAt: null, manualMock: false,
+  autoFollowMpc: (() => {
+    try { return typeof window !== 'undefined' && window.localStorage.getItem('wingman-auto-follow-mpc') !== '0'; }
+    catch { return true; }
+  })(),
   setShift: (shiftHeld) => set({ shiftHeld }),
+  setAutoFollowMpc: (autoFollowMpc) => {
+    try { window.localStorage.setItem('wingman-auto-follow-mpc', autoFollowMpc ? '1' : '0'); }
+    catch { /* companion-only preference */ }
+    set((s) => ({
+      autoFollowMpc,
+      state: autoFollowMpc && s.state.mpcPage !== s.state.companionPage
+        ? { ...s.state, companionPage: s.state.mpcPage }
+        : s.state,
+    }));
+  },
   // True held SHIFT (0.3.19): down/up/heartbeat lease to the
   // helper. While held, taps go as themselves; stock applies
   // its own SHIFT meaning. No short wrap is sent any more.
@@ -168,6 +182,9 @@ export const useStore = create<Store>((set, get) => ({
   // not report (chop settings, tuner) keep their local values.
   applyState: (raw) => set((s) => {
     const state = normalizeState(raw, s.state);
+    if (s.autoFollowMpc && state.mpcPage !== s.state.mpcPage && state.companionPage !== state.mpcPage) {
+      state.companionPage = state.mpcPage;
+    }
     const hasSelection = Boolean(raw && typeof raw === 'object' && 'selection' in (raw as object));
     return {
       state,
@@ -200,6 +217,9 @@ export const useStore = create<Store>((set, get) => ({
           // the local model values (see normalizeState).
           let state = result.state !== undefined ? normalizeState(result.state, s.state) : s.state;
           if (onResult) state = onResult(result, structuredClone(state));
+          if (s.autoFollowMpc && state.mpcPage !== s.state.mpcPage && state.companionPage !== state.mpcPage) {
+            state.companionPage = state.mpcPage;
+          }
           const hasSelection = Boolean(result.state && typeof result.state === 'object'
             && 'selection' in (result.state as object));
           return {

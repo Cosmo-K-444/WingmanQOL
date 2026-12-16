@@ -60,6 +60,10 @@ function Transport() {
     <span className="badge" title={s.state.pageSyncReason}>
       Page sync applied: {String(s.state.pageSyncApplied)}
     </span>
+    {s.state.mpcMode !== 'unknown' && (
+      <span className="badge" title={`Mode ID ${s.state.mpcModeId} · overlay ${s.state.mpcOverlay} · popup ${s.state.detectedPopup} (${s.state.detectedPopupId})`}>
+        Unit: {s.state.mpcMode}{s.state.mpcOverlay !== 'none' && s.state.mpcOverlay !== 'unknown' ? ` + ${s.state.mpcOverlay}` : ''}{s.state.detectedPopup !== 'none' && s.state.detectedPopup !== 'unknown' ? ` [${s.state.detectedPopup}]` : ''}
+      </span>)}
     <span className="muted transport-status" aria-live="polite">{s.status}</span>
   </header>;
 }
@@ -68,6 +72,9 @@ function Sidebar() {
   const page = useStore((s) => s.state.companionPage);
   const mpcPage = useStore((s) => s.state.mpcPage);
   const setPage = useStore((s) => s.setPage);
+  const autoFollow = useStore((s) => s.autoFollowMpc);
+  const setAutoFollow = useStore((s) => s.setAutoFollowMpc);
+  const note = useStore((s) => s.note);
   return <nav className="sidebar" aria-label="Pages">
     <div className="sidebar-brand">
       <img src={logoMark} alt="WingmanQOL two-wings mark, no text" />
@@ -80,14 +87,30 @@ function Sidebar() {
         title={p.id === mpcPage && p.id !== page
           ? `${p.label} (unit is on this page)`
           : p.label}
-        onClick={() => { if (!useStore.getState().shiftHeld) setPage(p.id); else useStore.getState().remoteTap(`page_${p.id}`); }}>
+        onClick={() => {
+          if (useStore.getState().shiftHeld && p.id === 'step-edit') {
+            useStore.getState().remoteTap('seq');
+            setPage(p.id);
+            note('SHIFT + Sequence sent measured SEQ surface button with SHIFT held for STEP EDIT.');
+          } else {
+            setPage(p.id);
+          }
+        }}>
         <span>{p.label}</span>
         {p.id === mpcPage && <small className="mpc-dot" aria-label="unit page">●</small>}
       </button>
     ))}
+    <button type="button"
+      className={`sidebar-page${autoFollow ? ' active' : ''}`}
+      aria-pressed={autoFollow}
+      onClick={() => setAutoFollow(!autoFollow)}
+      title="Automatically follow unit mode/screen changes in the companion">
+      <span>Follow unit</span>
+      <small>{autoFollow ? 'on' : 'off'}</small>
+    </button>
     <p className="muted sidebar-note">
-      ● = unit page. Selecting a page updates the shared model; the
-      unit screen follows once page sync is pinned (applied: false).
+      ● = unit page. Follow unit switches companion pages when the MPC
+      screen changes; Sample and Sequence also trigger the MPC button.
     </p>
   </nav>;
 }

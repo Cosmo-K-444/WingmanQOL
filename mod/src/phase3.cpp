@@ -6,11 +6,14 @@
 // a precise per-feature unpinned reason until hardware evidence pins
 // the matching hook. No stock addresses anywhere.
 #include "wingman/wingman.hpp"
+#include "wingman/helper.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <set>
 
 namespace wingman {
 namespace {
@@ -244,6 +247,11 @@ Json StateModel::pageToJsonUnlocked() const {
   page.set("popupFailClosed", Json::makeBool(true));
   page.set("popupSource", Json::makeString(committedPopupSource_));
   page.set("popupPublishedMs", Json::makeNumber(static_cast<double>(committedPopupPublishedMs_)));
+  page.set("mpcMode", Json::makeString(mpcMode_));
+  page.set("mpcModeId", Json::makeString(mpcModeId_));
+  page.set("mpcOverlay", Json::makeString(mpcOverlay_));
+  page.set("detectedPopup", Json::makeString(detectedPopup_));
+  page.set("detectedPopupId", Json::makeString(detectedPopupId_));
   page.set("popupRouteProven", Json::makeBool(false));
   page.set("syncApplied", Json::makeBool(false));
   page.set("syncReason", Json::makeString(kPageReason));
@@ -749,7 +757,7 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
   // malformed or unclaimed publication maps to unknown.
   // set_committed_popup remains the model test route.
   if (name == "set_committed_popup" || name == "get_committed_popup") {
-    reason = "0.3.30 helper popup-read opt-in route (default off until hardware proof) fail-closed; hardware following unproven, applied:false";
+    reason = "0.3.31 helper popup-read opt-in route (default off until hardware proof) fail-closed; hardware following unproven, applied:false";
     if (name == "set_committed_popup") {
       committedPopup_ = mapCommittedPopup(cmd.getString("popup", "unknown"));
       committedPopupSource_ = "model";
@@ -831,7 +839,7 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
         "partial-route", false,
         "companion Sample/Sequence pages send measured SAMPLE/SEQ; "
         "Kramer hardware-proved Sample and Sequence screens follow; "
-        "0.3.30 helper popup-read opt-in only (default off after "
+        "0.3.31 helper popup-read opt-in only (default off after "
         "0.3.28 startup crash) for Time Correct/Project Save/"
         "Sample Save only, fail-closed unknown, hardware unproven",
         "claimed popup open/cancel: fresh Mirror frame + API agreement each"));
@@ -937,6 +945,148 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
     result.set("identityMeasured", Json::makeBool(true)); result.set("identity", Json::makeString("channel 1 note 35 press 90 23 7f release 80 23 00"));
     result.set("instruction", Json::makeString(
         "PAD BANK identity measured. For proof: companion hold PAD BANK, tap pad 5, report bank/screen/indicator."));
+    hasResult = true;
+    return true;
+  }
+
+  if (name == "capture_buttons_plan") {
+    bool wrote = writeHelperTriggerForPhase3("capture_marker buttons_plan_start");
+    const auto& unNotes = wingman::helper::unmeasuredButtonNotes();
+    std::set<int> surfaceNotes;
+    std::set<int> logNotes;
+    bool logCc19Seen = false;
+    std::map<int, std::set<int>> correlatedTxLeds;
+
+    for (size_t i = 0; i < unNotes.size(); ++i) {
+      if (unmeasuredNoteMask_ & (1u << i)) surfaceNotes.insert(unNotes[i]);
+    }
+
+    // Parse WINGMAN_HELPER_CAPTURE_LOG (fallback /tmp/wingman-capture.log)
+    // to detect already-captured Ch1 notes from {9,11,36,40,53,54,55,73,74,75,80}
+    // and CC 19 along with TX LED CCs within +/-250ms.
+    const char* logEnv = std::getenv("WINGMAN_HELPER_CAPTURE_LOG");
+    std::string logPath = (logEnv && *logEnv) ? logEnv : "/tmp/wingman-capture.log";
+    if (FILE* f = std::fopen(logPath.c_str(), "r")) {
+      struct TxLedHit { long long t; int cc; };
+      struct RxNoteHit { long long t; int note; };
+      std::vector<TxLedHit> txHits;
+      std::vector<RxNoteHit> rxHits;
+      char line[2048];
+      while (std::fgets(line, sizeof(line), f)) {
+        long long tMs = 0;
+        char dir[16] = {0};
+        const char* hexPos = std::strstr(line, "hex=");
+        if (!hexPos) continue;
+        if (std::sscanf(line, "t=%lld dir=%15s", &tMs, dir) < 2) continue;
+        std::string dirStr(dir);
+        if (dirStr != "rx" && dirStr != "tx") continue;
+        std::vector<uint8_t> bytes;
+        const char* p = hexPos + 4;
+        while (*p) {
+          while (*p == ' ') ++p;
+          if (!*p || *p == '\n' || *p == '\r') break;
+          if (std::strncmp(p, "truncated", 9) == 0) break;
+          unsigned int b = 0;
+          if (std::sscanf(p, "%2x", &b) == 1) {
+            bytes.push_back(static_cast<uint8_t>(b));
+            p += 2;
+            while (*p && *p != ' ' && *p != '\n' && *p != '\r') ++p;
+          } else {
+            break;
+          }
+        }
+        auto evs = wingman::helper::parseSurfaceEvents(bytes.data(), bytes.size());
+        for (const auto& ev : evs) {
+          uint8_t kind = ev.status & 0xF0;
+          uint8_t ch = ev.status & 0x0F;
+          if (dirStr == "rx" && ch == 0) {
+            if (kind == 0x90 && ev.data2 > 0 &&
+                wingman::helper::unmeasuredButtonIndex(ev.data1) >= 0) {
+              logNotes.insert(ev.data1);
+              rxHits.push_back({tMs, ev.data1});
+            } else if (kind == 0xB0 && ev.data1 == 19) {
+              logCc19Seen = true;
+            }
+          } else if (dirStr == "tx" && kind == 0xB0 && ch == 0 && ev.data1 != 0x35) {
+            txHits.push_back({tMs, ev.data1});
+          }
+        }
+      }
+      std::fclose(f);
+      for (const auto& rx : rxHits) {
+        for (const auto& tx : txHits) {
+          if (std::llabs(tx.t - rx.t) <= 250) {
+            correlatedTxLeds[rx.note].insert(tx.cc);
+          }
+        }
+      }
+    }
+
+    Json arrUnmeasured = Json::makeArray();
+    Json arrSurface = Json::makeArray();
+    Json arrLog = Json::makeArray();
+    Json arrObserved = Json::makeArray();
+    Json arrMissing = Json::makeArray();
+    for (int n : unNotes) {
+      arrUnmeasured.arr.push_back(Json::makeNumber(n));
+      bool inSurf = surfaceNotes.count(n) != 0;
+      bool inLog = logNotes.count(n) != 0;
+      if (inSurf) arrSurface.arr.push_back(Json::makeNumber(n));
+      if (inLog) arrLog.arr.push_back(Json::makeNumber(n));
+      if (inSurf || inLog) arrObserved.arr.push_back(Json::makeNumber(n));
+      else arrMissing.arr.push_back(Json::makeNumber(n));
+    }
+
+    Json correlated = Json::makeObject();
+    for (const auto& kv : correlatedTxLeds) {
+      Json ccs = Json::makeArray();
+      for (int cc : kv.second) ccs.arr.push_back(Json::makeNumber(cc));
+      correlated.set(std::to_string(kv.first), ccs);
+    }
+
+    struct Step { const char* button; const char* safety; const char* action; };
+    static const Step kSteps[] = {
+      {"MINUS (-)", "safe", "With playback stopped in a throwaway sequence, tap physical MINUS (-) once cleanly."},
+      {"PLUS (+)", "safe", "Tap physical PLUS (+) once cleanly."},
+      {"CHOP", "safe", "Tap physical CHOP once cleanly and note the screen change."},
+      {"LOOP", "safe", "Tap physical LOOP once cleanly and note the screen change."},
+      {"16 LEVELS", "safe", "Tap physical 16 LEVELS once cleanly and note LED/screen state."},
+      {"SAMPLE SELECT", "safe", "Tap physical SAMPLE SELECT once cleanly and note LED/screen state."},
+      {"NOTE REPEAT", "safe", "Press and release physical NOTE REPEAT once cleanly and note overlay/LED."},
+      {"TAP TEMPO", "safe", "Tap physical TAP TEMPO once cleanly (avoid tempo confusion in active project)."},
+      {"ERASE", "guarded", "In THROWAWAY empty sequence only, tap physical ERASE once and cancel if prompt opens."},
+      {"SAMPLE RECORD", "guarded", "Stopped in THROWAWAY project with mic/input muted, tap SAMPLE RECORD once then back out."},
+      {"SEQ RECORD", "guarded", "Stopped in THROWAWAY project, tap SEQ RECORD once to inspect note/LED then tap again to disarm."},
+      {"CC 19 (unmeasured knob/control)", "safe", "Turn any unmeasured knob/jog control slowly after buttons so CC 19 identity is separated cleanly."}
+    };
+    Json protocol = Json::makeArray();
+    for (size_t i = 0; i < sizeof(kSteps) / sizeof(kSteps[0]); ++i) {
+      Json st = Json::makeObject();
+      st.set("step", Json::makeNumber(static_cast<double>(i + 1)));
+      st.set("label", Json::makeString(kSteps[i].button));
+      st.set("safety", Json::makeString(kSteps[i].safety));
+      st.set("instruction", Json::makeString(kSteps[i].action));
+      protocol.arr.push_back(st);
+    }
+
+    reason = wrote
+        ? "11-button + CC 19 capture plan ready; marker queued, no button guesses sent (hardware capture required on unit)"
+        : "11-button + CC 19 capture plan ready (trigger marker queue unavailable in this host environment); no button guesses sent";
+    result = Json::makeObject();
+    result.set("marker", Json::makeString("buttons_plan_start"));
+    result.set("markerSent", Json::makeBool(wrote));
+    result.set("logPath", Json::makeString(logPath));
+    result.set("unmeasuredNotes", arrUnmeasured);
+    result.set("observedSurfaceNotes", arrSurface);
+    result.set("observedLogNotes", arrLog);
+    result.set("observedNotes", arrObserved);
+    result.set("missingNotes", arrMissing);
+    result.set("cc19Observed", Json::makeBool(cc19Seen_ || logCc19Seen));
+    result.set("correlatedTxLeds", correlated);
+    result.set("protocol", protocol);
+    result.set("safety", Json::makeString(
+        "Stop playback in a throwaway project before pressing buttons; execute one step at a time with 1s pause so RX note matches the exact panel label."));
+    result.set("appliedRoute", Json::makeBool(false));
     hasResult = true;
     return true;
   }

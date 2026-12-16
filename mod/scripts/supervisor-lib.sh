@@ -601,7 +601,7 @@ wm_splash_ctl_once() {
   fi
   [ -n "$_full" ] || _full="(none)"
   if [ -n "$_logdir" ]; then
-    wm_log "$_logdir" "splash 0.3.30 ctl label=$_label mode=$_flag wait=$_wflag frame=$(basename "$_png") rc=$_rc output=[$_full]"
+    wm_log "$_logdir" "splash 0.3.31 ctl label=$_label mode=$_flag wait=$_wflag frame=$(basename "$_png") rc=$_rc output=[$_full]"
   fi
   return "$_rc"
 }
@@ -611,13 +611,13 @@ wm_splash_ctl_once() {
 # (1 when the PNG is missing).
 wm_splash_static() {
   if [ ! -f "$3" ]; then
-    wm_log "$1" "splash 0.3.30 result=not-shown reason=png-missing label=$4 png=$3"
+    wm_log "$1" "splash 0.3.31 result=not-shown reason=png-missing label=$4 png=$3"
     return 1
   fi
   wm_splash_ctl_once "$2" "$3" "${WINGMAN_SPLASH_TIMEOUT_SECONDS:-2}" \
     drop "$1" "$4"
   _ss_rc=$?
-  wm_log "$1" "splash 0.3.30 result=static label=$4 rc=$_ss_rc png=$3"
+  wm_log "$1" "splash 0.3.31 result=static label=$4 rc=$_ss_rc png=$3"
   return "$_ss_rc"
 }
 wm_show_splash() {
@@ -633,9 +633,9 @@ wm_show_splash() {
   [ "${WINGMAN_SPLASH_FORCE:-0}" = "1" ] && _sp_sock=forced
   _sp_mark=absent
   [ -e "$_sp_marker" ] && _sp_mark=present
-  wm_log "$_sp_dir" "splash 0.3.30 attempt socket=$_sp_sock path=$_sp_socket ctl=$_sp_ctl png=$_sp_png frames=$_sp_frames marker=$_sp_mark"
+  wm_log "$_sp_dir" "splash 0.3.31 attempt socket=$_sp_sock path=$_sp_socket ctl=$_sp_ctl png=$_sp_png frames=$_sp_frames marker=$_sp_mark"
   if [ ! -x "$_sp_ctl" ]; then
-    wm_log "$_sp_dir" "splash 0.3.30 result=not-shown reason=ctl-not-executable ctl=$_sp_ctl"
+    wm_log "$_sp_dir" "splash 0.3.31 result=not-shown reason=ctl-not-executable ctl=$_sp_ctl"
     return 1
   fi
   if [ "$_sp_sock" = "absent" ]; then
@@ -650,7 +650,7 @@ wm_show_splash() {
     else
       # Marker deliberately not consumed: a later call this
       # boot (stock restart) may find the socket present.
-      wm_log "$_sp_dir" "splash 0.3.30 result=not-shown reason=socket-absent waited=$(( $(date +%s) - _sp_start ))s path=$_sp_socket"
+      wm_log "$_sp_dir" "splash 0.3.31 result=not-shown reason=socket-absent waited=$(( $(date +%s) - _sp_start ))s path=$_sp_socket"
       return 1
     fi
   fi
@@ -681,7 +681,7 @@ wm_show_splash() {
         # b. --keep --nowait
         # c. --drop --wait (releases ownership; later frames
         #    re-acquire with --keep if this succeeds)
-        wm_log "$_sp_dir" "splash 0.3.30 frame-probe frame=$_sp_frame rc=$_sp_last_rc sent=$_sp_sent/$_sp_total ladder=delay-wait,keep-nowait,drop-wait"
+        wm_log "$_sp_dir" "splash 0.3.31 frame-probe frame=$_sp_frame rc=$_sp_last_rc sent=$_sp_sent/$_sp_total ladder=delay-wait,keep-nowait,drop-wait"
         sleep 0.5 2>/dev/null || sleep 1
         if [ "$(date +%s)" -lt "$_sp_deadline" ]; then
           wm_splash_ctl_once "$_sp_ctl" "$_sp_frame" 2 "$_sp_mode" \
@@ -726,10 +726,10 @@ wm_show_splash() {
           [ "$_sp_hold" -gt 0 ] && { sleep "$_sp_hold" 2>/dev/null || true; }
         fi
       fi
-      wm_log "$_sp_dir" "splash 0.3.30 result=animated frames_sent=$_sp_sent/$_sp_total first_rc=$_sp_first_rc last_rc=$_sp_last_rc socket=$_sp_sock elapsed=$(( $(date +%s) - _sp_start ))s budget=${_sp_budget}s"
+      wm_log "$_sp_dir" "splash 0.3.31 result=animated frames_sent=$_sp_sent/$_sp_total first_rc=$_sp_first_rc last_rc=$_sp_last_rc socket=$_sp_sock elapsed=$(( $(date +%s) - _sp_start ))s budget=${_sp_budget}s"
       return 0
     fi
-    wm_log "$_sp_dir" "splash 0.3.30 result=animated-failed frames_sent=0/$_sp_total first_rc=$_sp_first_rc last_rc=$_sp_last_rc socket=$_sp_sock elapsed=$(( $(date +%s) - _sp_start ))s"
+    wm_log "$_sp_dir" "splash 0.3.31 result=animated-failed frames_sent=0/$_sp_total first_rc=$_sp_first_rc last_rc=$_sp_last_rc socket=$_sp_sock elapsed=$(( $(date +%s) - _sp_start ))s"
     wm_splash_static "$_sp_dir" "$_sp_ctl" "$_sp_png" animated-failed-fallback
     return $?
   fi
@@ -809,16 +809,16 @@ wm_default_on_mode() {
     *) echo invalid ;;
   esac
 }
-# Ask-once (0.3.30): relaunched stock does not re-ask the
+# Ask-once (0.3.31): relaunched stock does not re-ask the
 # autorun question; helper.ask_once=false turns it off and
 # the second prompt returns (answer No, duplicate guard).
 # autorun.sh itself is never renamed/hidden/touched.
 wm_ask_once_mode() { wm_default_on_mode "$1" 'helper\.ask_once'; }
-# Reboot B2 (0.3.30): shutdown prompt B1 No / B2 Reboot /
+# Reboot B2 (0.3.31): shutdown prompt B1 No / B2 Reboot /
 # B3 Yes; helper.reboot_b2=false turns it off and B2 in the
 # prompt stays ignored by stock, exactly as stock ships.
 wm_reboot_b2_mode() { echo disabled; } # 0.3.25 hold: any helper.reboot_b2 value is ignored
-# Helper popup-read (0.3.30 crash fix): read-only committed-
+# Helper popup-read (0.3.31 crash fix): read-only committed-
 # popup following, claimed popups only, fail-closed unknown.
 # DEFAULT OFF until hardware proof passes: the 0.3.28 armed
 # route crashed stock at startup (double prompt via plain-
@@ -873,7 +873,7 @@ wm_launch_stock_direct() {
   _surface=$(wm_resolve_surface_path || echo auto)
   wm_log "$_dir" "helper capture surface resolved by name: $_surface"
   wm_stock_env_synth "$_dir"
-  # Ask-once + Reboot B2 (0.3.30): default on when the keys are
+  # Ask-once + Reboot B2 (0.3.31): default on when the keys are
   # absent (preserved settings.conf predates them); false or an
   # invalid value is off. Only this relaunched stock process
   # gets the flags -- the boot stock that asked first, and the

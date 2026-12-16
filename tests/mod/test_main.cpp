@@ -1186,18 +1186,20 @@ int main() {
       CHECK(!popupReadArmed(pcfg), "0.3.29 popup-read off switch");
       pcfg.popupRead = true; pcfg.stockHash = "wrong";
       CHECK(!popupReadArmed(pcfg), "0.3.29 popup-read fingerprint gate");
-      // 0.3.29 crash fix: veneer starts with a bti c landing
-      // pad, loads the trampoline literal at +16 (8-aligned),
-      // and branches through x16. Default-off itself is a
-      // supervisor setting rule, tested in test_supervisor.sh.
+      // Veneer starts with a bti c landing pad, loads the trampoline
+      // literal at +16 (8-aligned: from +4 PC+12 = +16), and branches
+      // through x16. Regression: legacy 0x58000090 read +20 (half-ptr).
       CHECK(kPopupVeneerWords[0] == 0xd503245fu &&
-            kPopupVeneerWords[1] == 0x58000090u &&
+            kPopupVeneerWords[1] == 0x58000070u &&
             kPopupVeneerWords[2] == 0xd61f0200u &&
             kPopupVeneerWords[3] == 0xd503201fu &&
             kPopupVeneerLiteralOffset == 16 &&
-            kPopupVeneerLiteralOffset % 8 == 0,
-            "0.3.29 veneer bti pad + aligned literal layout");
-      // 0.3.30 crash-evidence build: exit veneer direct-B
+            kPopupVeneerLiteralOffset % 8 == 0 &&
+            ldrLiteralTargetOffset(kPopupVeneerWords[1], 4) ==
+                static_cast<int64_t>(kPopupVeneerLiteralOffset) &&
+            ldrLiteralTargetOffset(0x58000090u, 4) == 20,
+            "veneer bti pad + aligned +16 literal load (PC+12)");
+      // 0.3.31 crash-evidence build: exit veneer direct-B
       // encoding (no indirect branch into stock, no stack
       // shift in the trampoline tail-exit).
       CHECK(bInstructionWord(0x1000, 0x1000) == 0x14000000u &&
@@ -1206,8 +1208,8 @@ int main() {
             bInstructionWord(0, 0x8000000) == 0 &&
             bInstructionWord(0x8000000, 0) != 0 &&
             kPopupExitVeneerBtiWord == 0xd503245fu,
-            "0.3.30 exit veneer direct-B encoding fail-closed");
-      // 0.3.30 VM crash simulation (Kramer: test crash in VM
+            "0.3.31 exit veneer direct-B encoding fail-closed");
+      // 0.3.31 VM crash simulation (Kramer: test crash in VM
       // first). Abstract execution of the two trampoline
       // shapes against the crash-evidence hazards. This is a
       // simulation, not ARM64 execution and not hardware
@@ -1223,7 +1225,7 @@ int main() {
         return std::pair<uint64_t, bool>(stackArg, indirectFault);
       };
       auto simNew = [](SimStack& st, uintptr_t sp, bool entryHasBti) {
-        // 0.3.30 shape: push frame, record, restore frame so
+        // 0.3.31 shape: push frame, record, restore frame so
         // SP/x30 are original, tail-exit via veneer direct B.
         (void)entryHasBti;  // direct B needs no landing pad
         uint64_t stackArg = st.word[(sp - 0x10000) / 8];
@@ -1234,13 +1236,13 @@ int main() {
       const uintptr_t simSp = 0x10000 + 16 * 8;
       auto oldRun = simOld(sim, simSp, false);
       CHECK(oldRun.first != 0x57acc0deULL && oldRun.second,
-            "0.3.30 VM sim: 0.3.29 shape reproduces stack-shift + indirect-entry hazards");
+            "0.3.31 VM sim: 0.3.29 shape reproduces stack-shift + indirect-entry hazards");
       auto newRun = simNew(sim, simSp, false);
       CHECK(newRun.first == 0x57acc0deULL && !newRun.second,
-            "0.3.30 VM sim: exit-veneer shape removes both hazards");
+            "0.3.31 VM sim: exit-veneer shape removes both hazards");
       auto newBti = simNew(sim, simSp, true);
       CHECK(newBti.first == 0x57acc0deULL && !newBti.second,
-            "0.3.30 VM sim: new shape safe with or without BTI entry");
+            "0.3.31 VM sim: new shape safe with or without BTI entry");
     }
   }
 
@@ -2585,12 +2587,12 @@ int main() {
 
   // 0.3.16 version + HTTPS companion transport.
   {
-    CHECK(std::string(kModVersion) == "0.3.30",
-          "version is 0.3.30");
+    CHECK(std::string(kModVersion) == "0.3.31",
+          "version is 0.3.31");
     StateModel versionState;
     CHECK(versionState.toJson().find("unit")->getString("modVersion") ==
-              "0.3.30",
-          "state reports modVersion 0.3.30");
+              "0.3.31",
+          "state reports modVersion 0.3.31");
     fs::path root = fs::temp_directory_path() / "wingman-https-test-card";
     fs::remove_all(root);
     fs::create_directories(root / "WingmanQOL" / "companion");
@@ -2777,6 +2779,156 @@ int main() {
   }
   unsetenv("WINGMAN_CARD_ROOT");
   unsetenv("WINGMAN_MOD_DIR");
+
+  // ---- Bidirectional device-to-service sync & 11-button capture plan
+  {
+    using namespace wingman::helper;
+    CHECK(kPopupRegistryStride == 0x28,
+          "popup registry stride fixed at 0x28");
+    CHECK(std::string(mapModeIdentity(0x20ac)) == "sequence-mode" &&
+          std::string(mapModeToCompanionPage(0x20ac)) == "tracks" &&
+          std::string(mapModeIdentity(0x20a8)) == "sample-mode" &&
+          std::string(mapModeToCompanionPage(0x20a8)) == "sample" &&
+          std::string(mapModeIdentity(0x20ae)) == "step-edit" &&
+          std::string(mapModeToCompanionPage(0x20ae)) == "step-edit" &&
+          std::string(mapModeIdentity(0x9999)) == "unknown" &&
+          std::string(mapModeToCompanionPage(0x9999)).empty(),
+          "mode identity & companion page mapping fail-closed");
+    CHECK(std::string(mapOverlayIdentity(1)) == "note-repeat" &&
+          std::string(mapOverlayIdentity(2)) == "knob-fx" &&
+          std::string(mapOverlayIdentity(0)) == "none" &&
+          std::string(mapOverlayIdentity(0x9999)) == "unknown",
+          "overlay identity mapping fail-closed");
+    CHECK(std::string(mapRawPopupIdentity(kPopupIdTimeCorrect)) == "time-correct" &&
+          std::string(mapRawPopupIdentity(kPopupIdNone)) == "none" &&
+          std::string(mapRawPopupIdentity(0x30a1)) == "popup-0x30a1" &&
+          std::string(mapRawPopupIdentity(0x9999)) == "unknown",
+          "raw popup identity mapping fail-closed");
+
+    uint8_t sysexRgb[] = {0xf0, 0x47, 0x7f, 0x00, 0x65, 0x04, 4, 0x7f, 0x20, 0x00, 0xf7};
+    auto padEvs = parseSysExPadRgb(sysexRgb, sizeof(sysexRgb));
+    CHECK(padEvs.size() == 1 &&
+          padEvs[0].pad == 4 && padEvs[0].r == 255 &&
+          padEvs[0].g == 64 && padEvs[0].b == 0,
+          "SysEx Pad RGB parses pad 0-15 and scales 7-bit RGB");
+    uint8_t badSysex[] = {0xf0, 0x47, 0x7f, 0x00, 0x65, 0x04, 16, 0x7f, 0x00, 0x00, 0xf7};
+    CHECK(parseSysExPadRgb(badSysex, sizeof(badSysex)).empty(),
+          "SysEx Pad RGB rejects out-of-range pad index");
+
+    Config hcfg = configFromEnv();
+    hcfg.enabled = true;
+    hcfg.rebootB2 = true;
+    hcfg.firmware = kExpectedFirmware;
+    hcfg.stockHash = kExpectedStockHashPrefix;
+    Helper h(hcfg);
+    CHECK(!h.rebootB2Armed(), "Reboot B2 stays strictly disabled in Helper");
+
+    uint8_t txLed[] = {0xb0, 0x06, 0x7f, 0xb0, 0x35, 0x01};
+    h.feedSurfaceTx(txLed, sizeof(txLed), 1000);
+    h.feedSurfaceTx(sysexRgb, sizeof(sysexRgb), 1005);
+    uint8_t rxSurf[] = {
+      0xb0, 16, 90,   // K1 = 90
+      0xb0, 20, 100,  // Fader = 100
+      0xb0, 19, 64,   // CC19 = 64
+      0x99, 40, 110,  // Ch10 Note 40 -> Pad 5
+      0x90, 49, 127,  // Ch1 SHIFT down
+      0x90, 9, 127,   // Unmeasured button note 9
+    };
+    h.feedSurfaceRx(rxSurf, sizeof(rxSurf), 1010);
+    const SurfaceSnapshot& snap = h.surface();
+    CHECK(snap.txLeds[6] == 127 && snap.txLeds[0x35] == 1 &&
+          snap.padRgbSeen[4] && snap.padRgb[4][0] == 255 &&
+          snap.padRgb[4][1] == 64 && snap.padRgb[4][2] == 0 &&
+          snap.ccValues[16] == 90 && snap.ccValues[20] == 100 &&
+          snap.ccValues[19] == 64 &&
+          snap.selectedPad == 5 && snap.shiftHeldSurface && snap.cc19Seen &&
+          (snap.unmeasuredNoteMask & 1u) != 0,
+          "Helper passive RX/TX feeds complete SurfaceSnapshot");
+
+    fs::path syncTmp = fs::temp_directory_path() / "wingman-sync-helper-test";
+    fs::remove_all(syncTmp);
+    fs::create_directories(syncTmp);
+    std::string bankPath = (syncTmp / "bank").string();
+    std::string popupPath = (syncTmp / "popup").string();
+    std::string screenPath = (syncTmp / "screen").string();
+    std::string surfPath = (syncTmp / "surface").string();
+    std::string logPath = (syncTmp / "capture.log").string();
+    ::setenv("WINGMAN_PAD_BANK_STATE_PATH", bankPath.c_str(), 1);
+    ::setenv("WINGMAN_POPUP_STATE_PATH", popupPath.c_str(), 1);
+    ::setenv("WINGMAN_SCREEN_STATE_PATH", screenPath.c_str(), 1);
+    ::setenv("WINGMAN_SURFACE_STATE_PATH", surfPath.c_str(), 1);
+    ::setenv("WINGMAN_HELPER_CAPTURE_LOG", logPath.c_str(), 1);
+
+    auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    {
+      std::ofstream out(bankPath); out << "C\n";
+    }
+    {
+      std::ofstream out(popupPath);
+      out << nowMs << " time-correct helper-committed-popup\n";
+    }
+    {
+      std::ofstream out(screenPath);
+      out << "ts=" << nowMs << "\nsource=helper-screen-state\n"
+          << "mode=sample-edit\nmodeId=0x20ae\nmodePage=sample\n"
+          << "overlay=pad-mute\nrawPopup=time-correct\npopupId=0x3100\n";
+    }
+    {
+      std::ofstream out(surfPath);
+      out << "seq=7\nselectedPad=5\nshiftHeld=1\nlastRx=0,9,127,1\n"
+          << "knobs=90,40,20,64,100\nunmeasuredMask=1\ncc19Seen=1\n"
+          << "leds=6:127,49:127\npads=5:254:64:0\n";
+    }
+
+    StateModel synced;
+    CHECK(synced.syncFromHelperFiles(), "syncFromHelperFiles detects new helper state");
+    CHECK(!synced.syncFromHelperFiles(), "syncFromHelperFiles idempotent when unchanged");
+    Json sj = synced.toJson();
+    CHECK(sj.find("padBank")->getString("letter") == "C" &&
+          sj.getString("mpcPage") == "sample" &&
+          sj.find("page")->getString("mpcMode") == "sample-edit" &&
+          sj.find("page")->getString("mpcOverlay") == "pad-mute" &&
+          sj.find("page")->getString("committedPopup") == "time-correct" &&
+          sj.find("surface")->getBool("shiftHeld") &&
+          sj.find("surface")->getNumber("selectedPad") == 5 &&
+          sj.find("surface")->find("knobs")->getNumber("k1") == 90 &&
+          sj.find("surface")->find("leds")->getNumber("6") == 127 &&
+          sj.find("surface")->find("padColors")->arr[4].str == "#fe4000",
+          "StateModel exposes synchronized screen, popup, LEDs, pad RGB, and knobs");
+
+    // 11-button + CC19 capture log scan & TX LED correlation
+    {
+      std::ofstream clog(logPath);
+      long long t = 1000;
+      const auto& unNotes = unmeasuredButtonNotes();
+      for (size_t i = 0; i < unNotes.size(); ++i) {
+        char hexbuf[16];
+        std::snprintf(hexbuf, sizeof(hexbuf), "90 %02x 7f", unNotes[i]);
+        clog << "t=" << t << " dir=rx len=3 hex=" << hexbuf << "\n";
+        std::snprintf(hexbuf, sizeof(hexbuf), "b0 %02x 7f", 20 + static_cast<int>(i));
+        clog << "t=" << (t + 40) << " dir=tx len=3 hex=" << hexbuf << "\n";
+        t += 500;
+      }
+      clog << "t=" << t << " dir=rx len=3 hex=b0 13 40\n";
+    }
+    Json planResp = runCmd(synced, "{\"command\":\"capture_buttons_plan\"}");
+    const Json* planRes = planResp.find("result");
+    CHECK(planResp.getBool("ok") && planRes &&
+          planRes->find("observedNotes")->arr.size() == 11 &&
+          planRes->find("missingNotes")->arr.empty() &&
+          planRes->getBool("cc19Observed") &&
+          planRes->find("correlatedTxLeds")->find("9")->arr.size() == 1 &&
+          planRes->find("protocol")->arr.size() == 12,
+          "capture_buttons_plan detects all 11 unmeasured notes + CC19 + TX LED correlation");
+
+    ::unsetenv("WINGMAN_PAD_BANK_STATE_PATH");
+    ::unsetenv("WINGMAN_POPUP_STATE_PATH");
+    ::unsetenv("WINGMAN_SCREEN_STATE_PATH");
+    ::unsetenv("WINGMAN_SURFACE_STATE_PATH");
+    ::unsetenv("WINGMAN_HELPER_CAPTURE_LOG");
+    fs::remove_all(syncTmp);
+  }
 
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;

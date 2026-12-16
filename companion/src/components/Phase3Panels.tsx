@@ -12,12 +12,25 @@ import Knob from './Knob';
 
 const stepOf = (tick: number) => Math.floor(tick / 24);
 
+interface ButtonsCapturePlan {
+  markerSent?: boolean;
+  logPath?: string;
+  observedNotes?: number[];
+  missingNotes?: number[];
+  cc19Observed?: boolean;
+  correlatedTxLeds?: Record<string, number[]>;
+  protocol?: { step: number; label: string; safety: string; instruction: string }[];
+  safety?: string;
+}
+
 export function Phase3StatusPanel() {
   const command = useStore((s) => s.command);
   const note = useStore((s) => s.note);
   const padBank = useStore((s) => s.state.padBank);
+  const unmeasured = useStore((s) => s.state.surface.unmeasuredObserved);
   const [capture, setCapture] = useState('');
   const [confirmText, setConfirmText] = useState('');
+  const [buttonsPlan, setButtonsPlan] = useState<ButtonsCapturePlan | null>(null);
   const items: [number, string, string, string][] = [
     [1,'Track View selection/loop/fades','model-only','Throwaway: SEQ, select small range, loop it, fade only if labelled, save/reload throwaway, report screen each step.'],
     [2,'Rec Quantize/Humanize/Spread','model-only','Throwaway: record PAD1 off-grid, open stock Time Correct/quantize as labelled, apply 1/16, play back, report timing.'],
@@ -39,9 +52,36 @@ export function Phase3StatusPanel() {
     </ol>
     <div className="row wrap"><button type="button" onClick={()=>{void command({type:'phase3_status'},(s)=>s);note('Phase 3 status requested; nothing sent to unit.');}}>Check Phase 3 status</button>
     <button type="button" onClick={()=>{setConfirmText('Confirm all groups 1-8: manual-first consolidated confirmation. Documented stock behaviour and prior proof are not retested. Only unknown Wingman claims need evidence; verdict unknown until evidence. Model-only stays not applied until unit evidence proves change.');void command({type:'phase3_confirm_all'},(s)=>s);note('Phase 3 confirmation for all groups requested; verdicts unknown until evidence.');}}>Confirm all 1–8</button>
-    <button type="button" onClick={()=>{void command({type:'get_pad_bank'},(s)=>s);note('Device bank requested from stock LED truth.');}}>Check device bank</button></div>
+    <button type="button" onClick={()=>{void command({type:'get_pad_bank'},(s)=>s);note('Device bank requested from stock LED truth.');}}>Check device bank</button>
+    <button type="button" onClick={()=>{void command({type:'capture_buttons_plan'},(s)=>s).then((res)=>{if(res?.result)setButtonsPlan(res.result as ButtonsCapturePlan);});note('11-button + CC 19 capture plan requested; no button guesses sent.');}}>Run 11-Button Capture Plan</button></div>
     {capture && <p role="status">{capture}</p>}
     {confirmText && <p role="status">{confirmText}</p>}
+    <div className="callout" aria-label="11-button capture status">
+      <strong>11-Button &amp; CC 19 Hardware Capture</strong>
+      <p className="muted">
+        Live observed Ch1 notes: {unmeasured.notes.length ? unmeasured.notes.join(', ') : 'none yet'} ·
+        Missing: {unmeasured.missingNotes.length ? unmeasured.missingNotes.join(', ') : 'none'} ·
+        CC 19: {unmeasured.cc19Seen ? 'seen' : 'not yet seen'}
+      </p>
+      {buttonsPlan && (
+        <div>
+          <p className="muted">{buttonsPlan.safety}</p>
+          <p className="muted">
+            Log scan ({buttonsPlan.logPath ?? 'none'}): observed [{buttonsPlan.observedNotes?.join(', ') || 'none'}],
+            missing [{buttonsPlan.missingNotes?.join(', ') || 'none'}],
+            CC 19: {buttonsPlan.cc19Observed ? 'seen' : 'missing'}
+            {buttonsPlan.correlatedTxLeds && Object.keys(buttonsPlan.correlatedTxLeds).length > 0
+              ? ` · TX LED CCs: ${JSON.stringify(buttonsPlan.correlatedTxLeds)}`
+              : ''}
+          </p>
+          {buttonsPlan.protocol && (
+            <ol className="song-list">{buttonsPlan.protocol.map((st) => (
+              <li key={st.step} className="song-row">
+                <span><strong>{st.step}. {st.label}</strong> <small className="badge">{st.safety}</small><br /><small className="muted">{st.instruction}</small></span>
+              </li>))}
+            </ol>)}
+        </div>)}
+    </div>
     <p className="muted">Capture and confirmation markers send no control and are queued so rapid markers are not lost. Manuals and prior proof are checked first; documented stock behaviour is not retested. Confirmation verdict is pass, fail, or unknown only after evidence for the unknown Wingman claim. Model-only stays model-only until throwaway hardware proof.</p>
   </section>;
 }

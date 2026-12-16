@@ -1,4 +1,4 @@
-import { PAD_PITCH, defaultMidi, defaultQuantize, defaultSequences, defaultSong, defaultTrackView, type ChopSlice, type FileNode, type Note, type PadSample, type UnitState } from './types';
+import { PAD_PITCH, defaultMidi, defaultQuantize, defaultSequences, defaultSong, defaultSurface, defaultTrackView, type ChopSlice, type FileNode, type Note, type PadSample, type UnitState } from './types';
 
 const trackNames = ['Kick', 'Snare', 'Hats', 'Perc', 'Bass', 'Keys', 'Chords', 'Sample', 'Vox Chop', 'FX', 'Strings', 'Lead', 'Sub', 'Claps', 'Ride', 'Master Bus'];
 const padNames = ['Kick', 'Snare', 'Closed Hat', 'Open Hat', 'Clap', 'Rim', 'Low Tom', 'Hi Tom', 'Crash', 'Ride', 'Shaker', 'Conga', 'Cowbell', 'Chop 1', 'Chop 2', 'Chop 3'];
@@ -76,7 +76,7 @@ function mockSlices(): ChopSlice[] {
 export function mockState(): UnitState {
   noteSeq = 0;
   return {
-    unit: { firmware: '1.4.0.8 (mock)', modVersion: '0.3.30 (mock)', connected: false },
+    unit: { firmware: '1.4.0.8 (mock)', modVersion: '0.3.31 (mock)', connected: false },
     transport: { playing: false, bpm: 92, sequence: 1, bars: 4 },
     tracks: trackNames.map((name, i) => ({
       id: i + 1, name,
@@ -95,8 +95,17 @@ export function mockState(): UnitState {
     metronome: { on: true, volume: 0.6, countInBars: 1, global: true,
       sources: { pads: true, sequence: true, song: true },
       routing: 'monitor-only', excludeFromRecordings: true },
-    companionPage: 'tracks', mpcPage: 'tracks', pageSyncApplied: false,
+    companionPage: 'tracks', mpcPage: 'tracks',
+    mpcMode: 'main', mpcModeId: '0x20a8', mpcOverlay: 'none',
+    detectedPopup: 'none', detectedPopupId: '0x3090',
+    pageSyncApplied: false,
     pageSyncReason: 'Page sync model only: MPC screen dispatch hook unpinned; not applied to unit.',
+    surface: {
+      ...defaultSurface(),
+      leds: { 7: 127 },
+      knobs: { k1: 64, k2: 64, k3: 64, cc19: -1 },
+      fader: 64,
+    },
     sequences: defaultSequences(), song: defaultSong(), songPlaying: false,
     trackView: defaultTrackView(), quantize: defaultQuantize(),
     routing: { direction: 'mpc_to_pc', buffer: 128, preset: 'MPC → Scarlett', helperPresent: false },

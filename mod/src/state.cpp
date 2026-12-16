@@ -11,6 +11,7 @@
 // hook evidence, so stock-facing responses carry applied:false with a
 // precise per-feature unpinned reason. No stock addresses anywhere.
 #include "wingman/wingman.hpp"
+#include "wingman/helper.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -442,6 +443,7 @@ Json StateModel::toJson() const {
   state.set("companionPage", Json::makeString(companionPage_));
   state.set("mpcPage", Json::makeString(mpcPage_));
   state.set("page", pageToJsonUnlocked());
+  state.set("surface", surfaceToJsonUnlocked());
   state.set("sequences", sequencesToJsonUnlocked());
   state.set("song", songToJsonUnlocked());
   state.set("trackView", trackViewToJsonUnlocked());
@@ -450,6 +452,236 @@ Json StateModel::toJson() const {
   state.set("mod", mod);
   state.set("jobs", Json::makeArray());
   return state;
+}
+
+Json StateModel::surfaceToJsonUnlocked() const {
+  Json s = Json::makeObject();
+  s.set("seq", Json::makeNumber(static_cast<double>(lastSurfaceSeq_ < 0 ? 0 : lastSurfaceSeq_)));
+  s.set("shiftHeld", Json::makeBool(surfaceShiftHeld_));
+  s.set("selectedPad", Json::makeNumber(lastSurfaceSelectedPad_));
+  Json leds = Json::makeObject();
+  for (const auto& kv : surfaceLeds_) {
+    leds.set(std::to_string(kv.first), Json::makeNumber(kv.second));
+  }
+  s.set("leds", leds);
+  Json padColors = Json::makeArray();
+  for (int i = 0; i < 16; ++i) {
+    padColors.arr.push_back(Json::makeString(surfacePadColors_[i]));
+  }
+  s.set("padColors", padColors);
+  Json knobs = Json::makeObject();
+  knobs.set("k1", Json::makeNumber(surfaceKnobK1_));
+  knobs.set("k2", Json::makeNumber(surfaceKnobK2_));
+  knobs.set("k3", Json::makeNumber(surfaceKnobK3_));
+  knobs.set("cc19", Json::makeNumber(surfaceCc19_));
+  s.set("knobs", knobs);
+  s.set("fader", Json::makeNumber(surfaceFader_));
+  Json lastRx = Json::makeObject();
+  lastRx.set("channel", Json::makeNumber(surfaceLastRxChannel_));
+  lastRx.set("note", Json::makeNumber(surfaceLastRxNote_));
+  lastRx.set("velocity", Json::makeNumber(surfaceLastRxVelocity_));
+  lastRx.set("pressed", Json::makeBool(surfaceLastRxPressed_));
+  s.set("lastRx", lastRx);
+  Json unmeasured = Json::makeObject();
+  Json seen = Json::makeArray();
+  Json missing = Json::makeArray();
+  const auto& unNotes = wingman::helper::unmeasuredButtonNotes();
+  for (size_t i = 0; i < unNotes.size(); ++i) {
+    if (unmeasuredNoteMask_ & (1u << i)) {
+      seen.arr.push_back(Json::makeNumber(unNotes[i]));
+    } else {
+      missing.arr.push_back(Json::makeNumber(unNotes[i]));
+    }
+  }
+  unmeasured.set("notes", seen);
+  unmeasured.set("missingNotes", missing);
+  unmeasured.set("cc19Seen", Json::makeBool(cc19Seen_));
+  s.set("unmeasuredObserved", unmeasured);
+  return s;
+}
+
+bool StateModel::syncFromHelperFiles() {
+  bool changed = false;
+  auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count();
+  std::lock_guard<std::mutex> lock(mutex_);
+
+  // 1. Live pad bank letter (/tmp/wingman-pad-bank).
+  std::string bank = readPadBankLetter();
+  if (bank != cachedBankLetter_) {
+    cachedBankLetter_ = bank;
+    changed = true;
+  }
+
+  // 2. Claimed committed popup (/tmp/wingman-committed-popup).
+  {
+    const char* env = std::getenv("WINGMAN_POPUP_STATE_PATH");
+    std::string path = (env && *env) ? env : "/tmp/wingman-committed-popup";
+    if (FILE* f = std::fopen(path.c_str(), "r")) {
+      long long published = 0;
+      char popup[64] = {0};
+      char source[64] = {0};
+      int got = std::fscanf(f, "%lld %63s %63s", &published, popup, source);
+      std::fclose(f);
+      if (got == 3 && std::string(source) == "helper-committed-popup" &&
+          committedPopupFresh(published, now)) {
+        std::string mapped = mapCommittedPopup(popup);
+        if (committedPopup_ != mapped ||
+            committedPopupSource_ != "helper-committed-popup" ||
+            committedPopupPublishedMs_ != published) {
+          committedPopup_ = mapped;
+          committedPopupSource_ = "helper-committed-popup";
+          committedPopupPublishedMs_ = published;
+          changed = true;
+        }
+      } else if (committedPopupSource_ == "helper-committed-popup" &&
+                 committedPopup_ != "unknown") {
+        committedPopup_ = "unknown";
+        changed = true;
+      }
+    }
+  }
+
+  // 3. Extended helper screen state (/tmp/wingman-screen-state).
+  {
+    const char* env = std::getenv("WINGMAN_SCREEN_STATE_PATH");
+    std::string path = (env && *env) ? env : "/tmp/wingman-screen-state";
+    if (FILE* f = std::fopen(path.c_str(), "r")) {
+      char line[256];
+      long long ts = 0;
+      std::string src, mode, modeId = "0x0000", modePage, overlay = "unknown";
+      std::string rawPopup = "unknown", popupId = "0x0000";
+      while (std::fgets(line, sizeof(line), f)) {
+        std::string s(line);
+        while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+        size_t eq = s.find('=');
+        if (eq == std::string::npos) continue;
+        std::string k = s.substr(0, eq);
+        std::string v = s.substr(eq + 1);
+        if (k == "ts") ts = std::strtoll(v.c_str(), nullptr, 10);
+        else if (k == "source") src = v;
+        else if (k == "mode") mode = v;
+        else if (k == "modeId") modeId = v;
+        else if (k == "modePage") modePage = v;
+        else if (k == "overlay") overlay = v;
+        else if (k == "rawPopup") rawPopup = v;
+        else if (k == "popupId") popupId = v;
+      }
+      std::fclose(f);
+      if (src == "helper-screen-state" && ts > 0 && now >= ts &&
+          now - ts <= 5000) {
+        if (!mode.empty() && mpcMode_ != mode) { mpcMode_ = mode; changed = true; }
+        if (mpcModeId_ != modeId) { mpcModeId_ = modeId; changed = true; }
+        if (mpcOverlay_ != overlay) { mpcOverlay_ = overlay; changed = true; }
+        if (detectedPopup_ != rawPopup) { detectedPopup_ = rawPopup; changed = true; }
+        if (detectedPopupId_ != popupId) { detectedPopupId_ = popupId; changed = true; }
+        if (!modePage.empty() && isCompanionPage(modePage) &&
+            modePage != lastHelperModePage_) {
+          lastHelperModePage_ = modePage;
+          if (mpcPage_ != modePage) {
+            mpcPage_ = modePage;
+            changed = true;
+          }
+        }
+      } else if (mpcMode_ != "unknown" || mpcOverlay_ != "unknown" ||
+                 detectedPopup_ != "unknown") {
+        mpcMode_ = "unknown";
+        mpcModeId_ = "0x0000";
+        mpcOverlay_ = "unknown";
+        detectedPopup_ = "unknown";
+        detectedPopupId_ = "0x0000";
+        lastHelperModePage_.clear();
+        changed = true;
+      }
+    }
+  }
+
+  // 4. Live helper surface state (/tmp/wingman-surface-state).
+  {
+    const char* env = std::getenv("WINGMAN_SURFACE_STATE_PATH");
+    std::string path = (env && *env) ? env : "/tmp/wingman-surface-state";
+    if (FILE* f = std::fopen(path.c_str(), "r")) {
+      char line[2048];
+      int64_t seq = -1;
+      int selPad = 0;
+      bool shiftHeld = false;
+      int rxCh = -1, rxNote = -1, rxVel = 0, rxPressed = 0;
+      int k1 = -1, k2 = -1, k3 = -1, cc19 = -1, fader = -1;
+      uint32_t unmeasuredMask = 0;
+      bool cc19Seen = false;
+      std::string ledsVal, padsVal;
+      while (std::fgets(line, sizeof(line), f)) {
+        std::string s(line);
+        while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+        size_t eq = s.find('=');
+        if (eq == std::string::npos) continue;
+        std::string k = s.substr(0, eq);
+        std::string v = s.substr(eq + 1);
+        if (k == "seq") seq = std::strtoll(v.c_str(), nullptr, 10);
+        else if (k == "selectedPad") selPad = std::atoi(v.c_str());
+        else if (k == "shiftHeld") shiftHeld = (std::atoi(v.c_str()) != 0);
+        else if (k == "lastRx") std::sscanf(v.c_str(), "%d,%d,%d,%d", &rxCh, &rxNote, &rxVel, &rxPressed);
+        else if (k == "knobs") std::sscanf(v.c_str(), "%d,%d,%d,%d,%d", &k1, &k2, &k3, &cc19, &fader);
+        else if (k == "unmeasuredMask") unmeasuredMask = static_cast<uint32_t>(std::strtoul(v.c_str(), nullptr, 10));
+        else if (k == "cc19Seen") cc19Seen = (std::atoi(v.c_str()) != 0);
+        else if (k == "leds") ledsVal = v;
+        else if (k == "pads") padsVal = v;
+      }
+      std::fclose(f);
+      if (seq > 0 && seq != lastSurfaceSeq_) {
+        lastSurfaceSeq_ = seq;
+        surfaceShiftHeld_ = shiftHeld;
+        surfaceLastRxChannel_ = rxCh;
+        surfaceLastRxNote_ = rxNote;
+        surfaceLastRxVelocity_ = rxVel;
+        surfaceLastRxPressed_ = (rxPressed != 0);
+        surfaceKnobK1_ = k1;
+        surfaceKnobK2_ = k2;
+        surfaceKnobK3_ = k3;
+        surfaceCc19_ = cc19;
+        surfaceFader_ = fader;
+        unmeasuredNoteMask_ = unmeasuredMask;
+        cc19Seen_ = cc19Seen;
+        surfaceLeds_.clear();
+        size_t pos = 0;
+        while (pos < ledsVal.size()) {
+          size_t comma = ledsVal.find(',', pos);
+          if (comma == std::string::npos) comma = ledsVal.size();
+          int cc = -1, val = -1;
+          if (std::sscanf(ledsVal.substr(pos, comma - pos).c_str(), "%d:%d",
+                          &cc, &val) == 2 &&
+              cc >= 0 && cc < 128 && val >= 0 && val <= 127) {
+            surfaceLeds_[cc] = val;
+          }
+          pos = comma + 1;
+        }
+        pos = 0;
+        while (pos < padsVal.size()) {
+          size_t comma = padsVal.find(',', pos);
+          if (comma == std::string::npos) comma = padsVal.size();
+          int p = 0, r = 0, g = 0, b = 0;
+          if (std::sscanf(padsVal.substr(pos, comma - pos).c_str(),
+                          "%d:%d:%d:%d", &p, &r, &g, &b) == 4 &&
+              p >= 1 && p <= 16) {
+            char hex[10];
+            std::snprintf(hex, sizeof(hex), "#%02x%02x%02x",
+                          std::max(0, std::min(255, r)),
+                          std::max(0, std::min(255, g)),
+                          std::max(0, std::min(255, b)));
+            surfacePadColors_[p - 1] = hex;
+          }
+          pos = comma + 1;
+        }
+        if (selPad >= 1 && selPad <= 16 && selPad != lastSurfaceSelectedPad_) {
+          lastSurfaceSelectedPad_ = selPad;
+          selectedPad_ = selPad;
+        }
+        changed = true;
+      }
+    }
+  }
+
+  return changed;
 }
 
 // ------------------------------------------------------------ sidecar
