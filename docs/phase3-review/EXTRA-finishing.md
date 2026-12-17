@@ -1,4 +1,5 @@
 # Phase 3 review - EXTRA finishing (all EXTRA items, prompt 9a-p / WORK EXTRA)
+> 0.3.34 note: historical 0.3.32 review record. The capture/confirm proof harness and mock mode referenced here were removed in 0.3.34; commands cited (phase3_capture, phase3_confirm, phase3_confirm_all, capture_pad_bank, capture_buttons_plan) no longer exist.
 
 Branch: opencode-phase3-review-20261217. Review only in this piece: no code changes,
 no commit, no version bump. Method: repo evidence only.

@@ -1,53 +1,13 @@
-import { useState } from 'react';
 import { useStore } from '../store';
-import type { FileNode } from '../types';
-import { uploadFile } from '../api';
 import Knob from './Knob';
 import { CompactMirror } from './RoutingMirror';
 import { PAGES, padsInDisplayOrder } from '../types';
-
-function Tree({ nodes, depth }: { nodes: FileNode[]; depth: number }) {
-  const [open, setOpen] = useState<Record<string, boolean>>({ '/Projects': true, '/Samples': true });
-  const note = useStore((s) => s.note);
-  return <ul className="tree">{nodes.map((n) => (
-    <li key={n.path}>
-      <button className="tree-row" style={{ paddingLeft: `${8 + depth * 16}px` }}
-        onClick={() => n.kind === 'folder' ? setOpen((o) => ({ ...o, [n.path]: !o[n.path] })) : note(`Selected ${n.path}${n.size ? ` (${Math.round(n.size / 1024)} KB)` : ''}`)}>
-        <span aria-hidden>{n.kind === 'folder' ? (open[n.path] ? '▾' : '▸') : '♪'}</span> {n.name}
-      </button>
-      {n.kind === 'folder' && open[n.path] && n.children && <Tree nodes={n.children} depth={depth + 1} />}
-    </li>))}</ul>;
-}
-
-export function BrowserPanel() {
-  const files = useStore((s) => s.files); const mode = useStore((s) => s.mode);
-  const unitUrl = useStore((s) => s.unitUrl);
-  const addMockFile = useStore((s) => s.addMockFile); const note = useStore((s) => s.note);
-  const log = useStore((s) => s.log);
-  const [chosen, setChosen] = useState('');
-  return <section className="panel browser-panel" aria-label="Browser">
-    <div className="panel-head"><h2>Browser</h2><span className="muted">{mode === 'mock' ? 'mock files' : 'unit files'}</span></div>
-    <Tree nodes={files} depth={0} />
-    <div className="upload">
-      <label htmlFor="sample-upload">Upload sample</label>
-      <input id="sample-upload" className="file-input" type="file" accept="audio/*,.wav,.mp3,.aif,.aiff,.flac" onChange={(e) => {
-        const f = e.target.files?.[0]; if (!f) return;
-        setChosen(f.name);
-        if (mode === 'mock') { addMockFile(f.name); note(`Mock upload added ${f.name} to /Samples`); }
-        else uploadFile(unitUrl, '/Samples', f).then(() => note(`Uploaded ${f.name}`)).catch((err: Error) => note(err.message));
-        e.target.value = '';
-      }} />
-      {chosen && <span className="chosen-file" title={chosen}>{chosen}</span>}
-    </div>
-    <div className="log" aria-live="polite">{log.map((l, i) => <p key={i}>{l}</p>)}</div>
-  </section>;
-}
 
 export function PadsPanel() {
   const pads = useStore((s) => s.state.pads); const activePad = useStore((s) => s.activePad);
   const selectedPad = useStore((s) => s.selectedPad); const triggerPad = useStore((s) => s.triggerPad);
   return <section className="panel" aria-label="Pads">
-    <div className="panel-head"><h2>Pads</h2><span className="muted">click to trigger{useStore.getState().mode === 'mock' ? ' (browser preview sound)' : ''}</span></div>
+    <div className="panel-head"><h2>Pads</h2><span className="muted">click to trigger</span></div>
     <div className="pads">{padsInDisplayOrder(pads).map((p) => (
       <button key={p.id} className={`pad${p.id === activePad ? ' active' : ''}${p.id === selectedPad ? ' selected' : ''}`}
         onPointerDown={() => triggerPad(p.id)} aria-label={`Trigger pad ${p.id} ${p.name}`}>
@@ -126,17 +86,11 @@ export function InspectorPanel({ onHide }: { onHide?: () => void }) {
         ? <p className="muted">{pad.sample.name} · trim {Math.round(pad.sample.trimStart * 100)}–{Math.round(pad.sample.trimEnd * 100)}%{pad.sample.loop ? ' · loop' : ''}{pad.sample.reverse ? ' · reverse' : ''}</p>
         : <p className="muted">No sample on this pad in the model.</p>}
     </div>}
-    {page === 'metronome' && <div className="inspector">
-      <p>Click {state.metronome.on ? 'on' : 'off'} · {Math.round(state.metronome.volume * 100)}%
-        · count-in {state.metronome.countInBars} bar{state.metronome.countInBars === 1 ? '' : 's'}</p>
-      <p className="muted">Kick on odd beats, snare on even. Monitor-only:
-        the click stays out of recordings.</p>
-    </div>}
     {page === 'settings' && <div className="inspector">
       <p className="muted">Connection and MCP setup live on the Settings
         page. Unit firmware {state.unit.firmware}, mod {state.unit.modVersion}.</p>
     </div>}
-    {['browser', 'routing', 'mirror'].includes(page) && track && pad && (
+    {['file', 'routing', 'mirror'].includes(page) && track && pad && (
       <div className="inspector">
         <p className="muted">Selected track {track.id} {track.name} ·
           pad {pad.id} {pad.name} · sequence {state.transport.sequence}

@@ -37,23 +37,12 @@
 //      basename is not exactly "autorun.sh" forwards untouched.
 //      Gated by env flag + fingerprint + known card root
 //      (helper.hpp askOnceArmed); any doubt = real call.
-//   7. Reboot B2 (0.3.18, CC LED fix 0.3.19): surface bytes
-//      are observed (never
-//      altered/delayed/swallowed) by the combined-evidence
-//      state machine in helper.hpp: LED-off burst candidate,
-//      B2 with no LED repaint, then B3 Yes arms a one-shot
-//      60 s window in which a recognised final poweroff
-//      exec/system/popen call is converted to reboot. B1 No,
-//      LED restore burst, or any other surface activity clears
-//      it; normal B2 Tune is untouched. If stock powers off by
-//      a route not intercepted here (D-Bus, exit + systemd),
-//      the result is a plain stock shutdown -- fail-safe.
-//      Transitions are plain-logged to the capture log because
-//      the LED signature is inferred and needs hardware proof.
-//      0.3.20: every reboot transition/conversion line is
-//      written and fsynced immediately, bypassing the capture
-//      size cap, so poweroff cannot lose the prompt-window
-//      evidence on the exFAT card.
+//   7. Surface telemetry (observation only): surface bytes are
+//      observed (never altered/delayed/swallowed) and published
+//      to the wingman state files (bank letter, surface snapshot,
+//      committed popup). The bank-letter LED truth drives the
+//      pad-bank indicator; a stale/missing surface fails the
+//      watchdog so held controls release on disconnect.
 #define _GNU_SOURCE
 #include "wingman/helper.hpp"
 #include <dlfcn.h>
@@ -180,7 +169,7 @@ int64_t nowNs() {
 // Trigger queue state (0.3.25): append-only lines, consumed once
 // in order. Rapid confirmation markers can no longer overwrite
 // each other in a single-slot file before the helper polls.
-void plainLog(const std::string& msg, bool durable = false);
+void plainLog(const std::string& msg);
 void logPowerTag(const std::string& tag);
 int64_t g_lastTriggerSeq = 0;
 off_t g_triggerOffset = 0;
@@ -311,7 +300,6 @@ bool syntheticReady() {
     bool shiftWas = h.shiftHeld(); bool bankWas=h.padBankHeld();
     h.tick(nowMs(), nowNs());
     if(bankWas && !h.padBankHeld() && h.padBankWatchdogReleased()) plainLog("pad-bank watchdog released PAD BANK (lease/heartbeat expiry; disconnect safety)");
-    logPowerTag(h.powerTick(nowMs()));
     if (shiftWas && !h.shiftHeld() && h.shiftWatchdogReleased())
       plainLog("shift watchdog released SHIFT (lease/heartbeat "
                "expiry; disconnect safety)");
@@ -346,23 +334,19 @@ bool openCaptureLocked(const wingman::helper::Config& cfg,
   return true;
 }
 // Plain diagnostic line in the capture log (ask-once hides,
-// Reboot B2 transitions/conversions): readable on the card
-// without hex decoding, same size cap as capture lines.
-void plainLog(const std::string& msg, bool durable) {
+// pad-bank telemetry): readable on the card without hex
+// decoding, same size cap as capture lines.
+void plainLog(const std::string& msg) {
   try {
     static const wingman::helper::Config cfg =
         wingman::helper::configFromEnv();
     std::lock_guard<std::mutex> lock(g_captureMu);
-    // Durable reboot evidence bypasses the capture cap/stop:
-    // a full heartbeat log must never swallow the transition
-    // lines that explain a shutdown or reboot.
-    if (!openCaptureLocked(cfg, durable)) return;
+    if (!openCaptureLocked(cfg)) return;
     char head[64];
     std::snprintf(head, sizeof(head), "t=%lld dir=wingman msg=",
                   static_cast<long long>(nowMs()));
     std::string line = std::string(head) + msg + "\n";
-    if (!durable &&
-        g_captureWritten + line.size() > cfg.captureMaxBytes) {
+    if (g_captureWritten + line.size() > cfg.captureMaxBytes) {
       g_captureStopped = true;
       return;
     }
@@ -375,7 +359,6 @@ void plainLog(const std::string& msg, bool durable) {
       off += static_cast<size_t>(n);
     }
     g_captureWritten += line.size();
-    if (durable) fsync(g_captureFd);
   } catch (...) {
     g_captureStopped = true;
   }
@@ -968,8 +951,8 @@ __attribute__((constructor)) void popupReadInit() {
   } catch (...) {}
 }
 
-// ---- Reboot B2 + live surface snapshot (0.3.18 / telemetry) ----
-// Serialises power/surface state machine access (read/write threads).
+// ---- Live surface snapshot telemetry ----
+// Serialises surface state access (read/write threads).
 std::mutex g_powerMu;
 std::mutex g_surfaceFlushMu;
 int64_t g_lastSurfaceSeq = -1;
@@ -1060,11 +1043,6 @@ void writeBankState(char letter){
 void logPowerTag(const std::string& tag) {
   if (tag.empty()) return;
   if(tag.rfind("bank=",0)==0 && tag.size()>=6){writeBankState(tag[5]);plainLog("pad-bank "+tag+" (stock bank-letter LED truth)");return;}
-  // Every B2/B3 press is evidence, including normal Tune and
-  // plain shutdown presses, so press tags are never capped.
-  // Durable: fsync before returning, so the line survives the
-  // poweroff it may be explaining.
-  plainLog("reboot-b2 " + tag, true);
 }
 void feedPowerRx(const uint8_t* data, size_t len) {
   if (g_inHook || !data || len == 0) return;
@@ -1099,96 +1077,6 @@ void feedPowerTx(const uint8_t* data, size_t len) {
   } catch (...) {}
 }
 
-// ---- Reboot B2 final-call conversion (0.3.18) ----
-// Only while the one-shot arm is live, and only for a
-// recognised poweroff form. The arm is consumed by the
-// conversion attempt; a failed converted exec falls back to
-// the original poweroff call (plain stock shutdown).
-using ExecveFn = int (*)(const char*, char* const*, char* const*);
-using ExecvFn = int (*)(const char*, char* const*);
-using SystemFn = int (*)(const char*);
-using PopenFn = FILE* (*)(const char*, const char*);
-
-// Returns true when a converted exec was attempted and failed
-// (caller then runs the original), false when not applicable.
-// A successful converted exec never returns.
-bool tryConvertExec(const char* program,
-                    const std::vector<std::string>& argv,
-                    char* const* envp, bool usePath) {
-  if (g_inHook || !program) return false;
-  try {
-    std::vector<std::string> rewritten;
-    std::string newProgram;
-    {
-      std::lock_guard<std::mutex> lock(g_powerMu);
-      if (!helper().rebootArmLive(nowMs())) return false;
-      if (!wingman::helper::rewritePowerArgv(argv, rewritten))
-        return false;
-      if (!helper().consumeRebootArm(nowMs())) return false;
-      newProgram = wingman::helper::rewrittenProgramPath(
-          program, argv, rewritten);
-    }
-    std::string joined;
-    for (const std::string& a : rewritten)
-      joined += (joined.empty() ? "" : " ") + a;
-    plainLog("reboot-b2 converting final poweroff exec " +
-             std::string(program) + " -> " + newProgram +
-             " argv=[" + joined + "]", true);
-    std::vector<char*> cargv;
-    for (std::string& a : rewritten)
-      cargv.push_back(const_cast<char*>(a.c_str()));
-    cargv.push_back(nullptr);
-    g_inHook = true;
-    int rc;
-    if (envp && usePath)
-      rc = realFn<ExecveFn>("execvpe")(newProgram.c_str(),
-                                       cargv.data(), envp);
-    else if (envp)
-      rc = realFn<ExecveFn>("execve")(newProgram.c_str(),
-                                      cargv.data(), envp);
-    else if (usePath)
-      rc = realFn<ExecvFn>("execvp")(newProgram.c_str(), cargv.data());
-    else
-      rc = realFn<ExecvFn>("execv")(newProgram.c_str(), cargv.data());
-    int savedErrno = errno;
-    g_inHook = false;
-    plainLog("reboot-b2 converted exec failed rc=" +
-             std::to_string(rc) + " errno=" +
-             std::to_string(savedErrno) +
-             "; falling back to original poweroff", true);
-    errno = savedErrno;
-    return true;
-  } catch (...) {
-    g_inHook = false;
-    return false;
-  }
-}
-// Rewritten system()/popen() command, or "" when not applicable.
-std::string tryConvertCommand(const char* command) {
-  if (g_inHook || !command) return "";
-  try {
-    std::string rewritten;
-    {
-      std::lock_guard<std::mutex> lock(g_powerMu);
-      if (!helper().rebootArmLive(nowMs())) return "";
-      if (!wingman::helper::rewritePowerCommandString(command,
-                                                      rewritten))
-        return "";
-      if (!helper().consumeRebootArm(nowMs())) return "";
-    }
-    plainLog("reboot-b2 converting final poweroff command [" +
-             std::string(command) + "] -> [" + rewritten + "]", true);
-    return rewritten;
-  } catch (...) {
-    return "";
-  }
-}
-std::vector<std::string> argvVector(char* const* argv) {
-  std::vector<std::string> out;
-  if (argv)
-    for (size_t i = 0; argv[i]; ++i) out.push_back(argv[i]);
-  return out;
-}
 }  // namespace
 
 extern "C" {
@@ -1376,82 +1264,6 @@ FILE* fopen64(const char* path, const char* mode) {
                                                                  mode);
 }
 
-// Reboot B2 final-call conversion (0.3.18): exec/system/popen
-// forward unchanged unless the one-shot arm is live and the
-// call is a recognised poweroff form (see helper.hpp).
-int execve(const char* path, char* const* argv, char* const* envp) {
-  tryConvertExec(path, argvVector(argv), envp, false);
-  return realFn<ExecveFn>("execve")(path, argv, envp);
-}
-int execv(const char* path, char* const* argv) {
-  tryConvertExec(path, argvVector(argv), nullptr, false);
-  return realFn<ExecvFn>("execv")(path, argv);
-}
-int execvp(const char* file, char* const* argv) {
-  tryConvertExec(file, argvVector(argv), nullptr, true);
-  return realFn<ExecvFn>("execvp")(file, argv);
-}
-int execvpe(const char* file, char* const* argv, char* const* envp) {
-  tryConvertExec(file, argvVector(argv), envp, true);
-  return realFn<ExecveFn>("execvpe")(file, argv, envp);
-}
-int execl(const char* path, const char* arg, ...) {
-  std::vector<std::string> argv;
-  va_list ap;
-  va_start(ap, arg);
-  for (const char* a = arg; a; a = va_arg(ap, const char*))
-    argv.push_back(a);
-  va_end(ap);
-  tryConvertExec(path, argv, nullptr, false);
-  std::vector<char*> cargv;
-  for (std::string& a : argv) cargv.push_back(const_cast<char*>(a.c_str()));
-  cargv.push_back(nullptr);
-  return realFn<ExecvFn>("execv")(path, cargv.data());
-}
-int execlp(const char* file, const char* arg, ...) {
-  std::vector<std::string> argv;
-  va_list ap;
-  va_start(ap, arg);
-  for (const char* a = arg; a; a = va_arg(ap, const char*))
-    argv.push_back(a);
-  va_end(ap);
-  tryConvertExec(file, argv, nullptr, true);
-  std::vector<char*> cargv;
-  for (std::string& a : argv) cargv.push_back(const_cast<char*>(a.c_str()));
-  cargv.push_back(nullptr);
-  return realFn<ExecvFn>("execvp")(file, cargv.data());
-}
-int execle(const char* path, const char* arg, ...) {
-  std::vector<std::string> argv;
-  va_list ap;
-  va_start(ap, arg);
-  const char* a = arg;
-  for (; a; a = va_arg(ap, const char*)) argv.push_back(a);
-  char* const* envp = va_arg(ap, char* const*);
-  va_end(ap);
-  tryConvertExec(path, argv, envp, false);
-  std::vector<char*> cargv;
-  for (std::string& s : argv) cargv.push_back(const_cast<char*>(s.c_str()));
-  cargv.push_back(nullptr);
-  return realFn<ExecveFn>("execve")(path, cargv.data(), envp);
-}
-int system(const char* command) {
-  std::string rewritten = tryConvertCommand(command);
-  if (!rewritten.empty())
-    return realFn<SystemFn>("system")(rewritten.c_str());
-  return realFn<SystemFn>("system")(command);
-}
-FILE* popen(const char* command, const char* type) {
-  std::string rewritten = tryConvertCommand(command);
-  if (!rewritten.empty()) {
-    FILE* f = realFn<PopenFn>("popen")(rewritten.c_str(), type);
-    if (f) return f;
-    plainLog("reboot-b2 converted popen failed; falling back to "
-             "original poweroff", true);
-  }
-  return realFn<PopenFn>("popen")(command, type);
-}
-
 int close(int fd) {
   try {
     bool wasSurface = false;
@@ -1486,8 +1298,8 @@ ssize_t read(int fd, void* buf, size_t count) {
       if (!bytes.empty()) {
         memcpy(buf, bytes.data(), bytes.size());
         captureLog("synthetic", fd, bytes.data(), bytes.size());
-        // Synthetic Mirror press counts as the user's finger
-        // for Reboot B2 (B2/B3 clicks in the prompt).
+        // Synthetic Mirror press updates the surface telemetry
+        // snapshot like a physical press would.
         feedPowerRx(bytes.data(), bytes.size());
         return static_cast<ssize_t>(bytes.size());
       }

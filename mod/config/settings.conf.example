@@ -1,4 +1,4 @@
-# WingmanQOL settings (0.3.32). Copy to WingmanQOL/settings.conf on the card.
+# WingmanQOL settings (0.3.34). Copy to WingmanQOL/settings.conf on the card.
 # Unknown keys are preserved. Bad lines are ignored, not fatal.
 
 # The one harmless Phase 0 toggle: overlay badge on/off.
@@ -53,11 +53,11 @@ helper.synthetic_surface=false
 helper.synthetic_b2=false
 helper.b2_note=13
 
-# Ask-once + Reboot B2. Both default ON when the key is
-# absent or true, because installs preserve your existing
-# settings.conf (which predates these keys) -- same rule as
-# capture preload and usb.fixed_mac below. Set false to turn
-# either off, then reboot; any other value is treated as off.
+# Ask-once. Defaults ON when the key is absent or true,
+# because installs preserve your existing settings.conf
+# (which predates this key) -- same rule as capture preload
+# and usb.fixed_mac below. Set false to turn it off, then
+# reboot; any other value is treated as off.
 # Ask-once: the stock app relaunched by WingmanQOL no longer
 # asks the autorun question a second time. Only that
 # relaunched process is told the card-root autorun.sh does
@@ -66,9 +66,6 @@ helper.b2_note=13
 # boot still asks as usual. Off = second prompt returns
 # (answer No; the duplicate guard refuses a second launch).
 helper.ask_once=true
-# Reboot B2 held until after all phases complete (0.3.32):
-# code disabled, any value ignored, stock prompt only.
-helper.reboot_b2=false
 
 # Helper popup-read (0.3.32 crash fix): companion follows
 # Time Correct, Project Save and Sample Save popups read-

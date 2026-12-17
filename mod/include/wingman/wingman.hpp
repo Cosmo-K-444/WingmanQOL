@@ -17,7 +17,7 @@
 
 namespace wingman {
 
-inline const char* kModVersion = "0.3.32";
+inline const char* kModVersion = "0.3.34";
 inline const char* kTargetFirmware = "1.4.0.8";
 inline const char* kModFolderName = "WingmanQOL";
 inline const char* kSidecarExtension = ".wmqol";
@@ -549,21 +549,14 @@ class StateModel {
   bool badge() const { return badge_; }
   void setConnected(bool c) { connected_ = c; }
   void setMidiBackend(std::shared_ptr<MidiBackend> b) { midi_ = std::move(b); }
-  Json midiStatusJson();  // detection + required settings + confirmed
-  // Standalone persistence: confirmed checklist survives service
-  // restart / companion absence via settings.conf on the card.
-  void setMidiConfirmed(bool portUsb, bool padIn, bool syncIn, bool pc) {
-    midiConfirmPortUsb_ = portUsb; midiConfirmPadIn_ = padIn;
-    midiConfirmSyncIn_ = syncIn; midiConfirmProgramChange_ = pc;
-  }
-  void midiConfirmed(bool& a, bool& b, bool& c, bool& d) const {
-    a = midiConfirmPortUsb_; b = midiConfirmPadIn_;
-    c = midiConfirmSyncIn_; d = midiConfirmProgramChange_;
-  }
-  std::function<void()> onMidiSettingsChanged;
+  Json midiStatusJson();  // detection of the ALSA route to stock input
   ~StateModel();
 
   SaveProjectAssessment assessStockSave() const;
+  // 0.3.34 item 31: directory for the automatic pre-save safety
+  // snapshot (model state JSON). Empty = no snapshot possible; a
+  // multi-track save then fails closed with "safety snapshot failed".
+  void setSnapshotDir(std::string d) { snapshotDir_ = std::move(d); }
 
   // .wmqol sidecar persistence of the Phase 2 model. Writing touches
   // only doc["phase2"], so unknown sidecar fields survive verbatim;
@@ -659,13 +652,6 @@ class StateModel {
   std::vector<TrackState> tracks_;
   std::vector<PadState> pads_;
   std::shared_ptr<MidiBackend> midi_;
-  // User-confirmed stock MIDI settings (cannot be read from stock;
-  // detection covers backend + stock seq client, the rest is an
-  // honest checklist the user confirms in Settings).
-  bool midiConfirmPortUsb_ = false;
-  bool midiConfirmPadIn_ = false;
-  bool midiConfirmSyncIn_ = false;
-  bool midiConfirmProgramChange_ = false;
   std::atomic<bool> clockRun_{false};
   std::atomic<double> clockBpm_{120};
   void* clockThread_ = nullptr;
@@ -682,6 +668,11 @@ class StateModel {
   const TrackState* findTrack(int id) const;
   bool trackHasSample(const TrackState& track) const;
   SaveProjectAssessment assessStockSaveUnlocked() const;
+  // 0.3.34 item 31: write the current model state as a snapshot file
+  // before a multi-track stock save. Returns false when the snapshot
+  // cannot be written (no snapshot dir or write failure).
+  bool writeSaveSnapshot(Logger* logger) const;
+  std::string snapshotDir_;
   Json phase2ToJsonUnlocked() const;
   Json phase3ToJsonUnlocked() const;
   Json pageToJsonUnlocked() const;

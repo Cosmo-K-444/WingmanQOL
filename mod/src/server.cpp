@@ -405,6 +405,9 @@ Service::Service(ServiceConfig config, Logger* logger)
     : config_(std::move(config)), logger_(logger),
       guard_(config_.cardRoot, config_.modDir),
       mirror_(logger) {
+  // 0.3.34 item 31: automatic safety snapshot directory for
+  // multi-track project saves (<mod-dir>/snapshots).
+  state_.setSnapshotDir(guard_.modDir() + "/snapshots");
   // Unit-side MIDI to stock's own input (pads/transport/sequence).
   // WINGMAN_MIDI=off disables; otherwise the ALSA backend reports
   // unavailable honestly when no stock port is found.
@@ -416,7 +419,10 @@ Service::Service(ServiceConfig config, Logger* logger)
   {
     Settings settings;
     std::string path = guard_.modDir() + "/settings.conf";
-    settings.load(path);
+    // 0.3.34 item 36: unreadable settings file keeps the defaults
+    // (service on, HTTPS on) and logs a warning.
+    if (!settings.load(path) && logger_)
+      logger_->warn("settings.conf unreadable; service/https defaults kept on");
     // HTTPS companion settings. Defaults: on, port 7443.
     if (settings.has("service.https_enabled"))
       config_.httpsEnabled =
@@ -426,21 +432,6 @@ Service::Service(ServiceConfig config, Logger* logger)
       if (httpsPort > 0 && httpsPort < 65536)
         config_.httpsPort = httpsPort;
     }
-    state_.setMidiConfirmed(settings.getBool("midi.confirm.portUsb"),
-                            settings.getBool("midi.confirm.padMidiIn"),
-                            settings.getBool("midi.confirm.syncIn"),
-                            settings.getBool("midi.confirm.programChange"));
-    state_.onMidiSettingsChanged = [this, path]() {
-      bool a, b, c, d;
-      state_.midiConfirmed(a, b, c, d);
-      Settings out;
-      out.load(path);
-      out.setBool("midi.confirm.portUsb", a);
-      out.setBool("midi.confirm.padMidiIn", b);
-      out.setBool("midi.confirm.syncIn", c);
-      out.setBool("midi.confirm.programChange", d);
-      out.save(path);
-    };
   }
 }
 

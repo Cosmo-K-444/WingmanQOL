@@ -82,32 +82,25 @@ Mapping to the unit: in unit mode each Phase 2/3 tool posts a
 same-named service command to `POST /api/command`
 (`{"command": "<tool>", ...}`) and returns the full service
 envelope — `ok`, `applied`, `modelUpdated`, `reason`, `state` —
-so a model-only change (`applied: false`) is never presented
-as applied on the unit. Until a Phase 2/3 service is installed
-on the unit (separate go-ahead; built on the VM only), the unit
-refuses these as unknown commands and the MCP server surfaces
-that error instead of faking success. Mock mode exercises all
-of them against in-memory state.
+so the full service envelope is returned; a model-side change is
+never presented as applied on the unit. Until a Phase 2/3 service
+is installed on the unit (separate go-ahead; built on the VM
+only), the unit refuses these as unknown commands and the MCP
+server surfaces that error instead of faking success.
 
 ## Run it
 
-Mock mode (no unit needed, in-memory state):
+Against a real unit (UNIT_URL is required):
 
 ```sh
-MOCK=1 node index.mjs            # stdio
-MOCK=1 node index.mjs --http     # http://127.0.0.1:47822/mcp
-```
-
-Against a real unit:
-
-```sh
-UNIT_URL=http://192.168.155.1:7411 node index.mjs --http
+UNIT_URL=http://192.168.155.1:7411 node index.mjs            # stdio
+UNIT_URL=http://192.168.155.1:7411 node index.mjs --http     # http://127.0.0.1:47822/mcp
 ```
 
 Environment:
 
-- `MOCK=1` — force mock state (also the default when `UNIT_URL` is unset)
 - `UNIT_URL` — unit base URL, e.g. `http://192.168.155.1:7411`
+  (required; the server exits with an error when it is unset)
   - `192.168.155.1` is the USB-network fallback IP and the
     reliable address. `wingman.local` (mDNS) is planned / in
     the service-side code path but untested on the unit;
@@ -120,7 +113,7 @@ Environment:
 
 ## Connect Muse (example)
 
-Stdio, mock mode — adjust the path to where this folder lives on your
+Stdio — adjust the path to where this folder lives on your
 computer.
 
 ```json
@@ -129,17 +122,9 @@ computer.
     "wingman-qol": {
       "command": "node",
       "args": ["/path/to/wingman-qol/companion/mcp-server/index.mjs"],
-      "env": { "MOCK": "1" }
+      "env": { "UNIT_URL": "http://192.168.155.1:7411" }
     }
   }
-}
-```
-
-Against a unit, replace the env with:
-
-```json
-"env": {
-  "UNIT_URL": "http://192.168.155.1:7411"
 }
 ```
 
@@ -152,9 +137,8 @@ HTTP mode: start the server with `--http`, then point the client at
 npm run test:mcp   # from companion/
 ```
 
-Covers `tools/list` (exact v1 + Phase 2 + Phase 3 + MIDI list, 83
-tools), `get_state`, `trigger_pad`, `set_bpm`, destructive-call
-refusal (including Phase 2/3 confirm gates), the routing
-loopback guard, jobs, all Phase 2 tool groups, Phase 3 page
-sync / F04 / F05 / F17 / F18 / F19 / F23, and the HTTP
-transport — all against mock state.
+Covers `tools/list` (exact v1 + Phase 2 + Phase 3 + MIDI list),
+`initialize`, destructive-call refusal (including Phase 2/3
+confirm gates), the routing loopback guard, one envelope
+round-trip against a local stub unit, and the HTTP transport —
+no real unit needed.

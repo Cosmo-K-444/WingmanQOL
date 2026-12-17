@@ -196,14 +196,17 @@ function MirrorCanvas({ expanded = false }: { expanded?: boolean }) {
       setLive(false);
       setOverlay(message);
     };
-    if (mode === 'mock') {
-      clear('Disconnected — mock mode, no unit connected. ' +
+    if (mode !== 'connected') {
+      clear('Disconnected — no unit connected. ' +
         'The screen stays blank; no stale frame is shown.');
       return;
     }
     let hasFrame = false;
     const describe = () => {
       const { state, diag } = hub.current;
+      // 0.3.34 item 35: Remote Screen password missing on the unit ->
+      // blank Mirror and the exact message "Disconnected".
+      if (state === 'credential-unavailable') return 'Disconnected';
       if (state === 'live')
         return 'Mirror starting — waiting for the first live frame. ' +
           'Remote Screen must be on in Dev Enhancements.';
@@ -454,8 +457,8 @@ export function CompactMirror() {
 }
 
 /* ------------------------------------------------------------------ */
-/* Mirror page: production front panel from the locked mockup         */
-/* (companion/src/mockup, NEXT-BUILD items 5, 8–13). The panel is     */
+/* Mirror page: production front panel from the locked design mockup */
+/* (NEXT-BUILD items 5, 8–13). The panel is                             */
 /* drawn once at a fixed design size and scaled as one unit to fit    */
 /* the available width AND height, so proportions and printed labels  */
 /* never distort and a phone gets no horizontal overflow.             */
@@ -862,7 +865,7 @@ export function MirrorPanel() {
 export function RoutingPanel() {
   const routing = useStore((s) => s.state.routing); const helperStatus = useStore((s) => s.helperStatus);
   const setHelperStatus = useStore((s) => s.setHelperStatus); const setRouting = useStore((s) => s.setRouting);
-  const note = useStore((s) => s.note); const mode = useStore((s) => s.mode);
+  const note = useStore((s) => s.note);
   const [code, setCode] = useState(''); const [paired, setPaired] = useState(false);
   const ready = routing.helperPresent && paired;
   const browserAudio = useSyncExternalStore(subscribeBrowserAudio, getBrowserAudioState);
@@ -885,7 +888,6 @@ export function RoutingPanel() {
     <div className="row wrap">
       <button onClick={detect}>Check for helper</button>
       <span className={routing.helperPresent ? 'badge ok' : 'badge'}>{routing.helperPresent ? 'Helper present' : 'Helper not detected'}</span>
-      {mode === 'mock' && <button onClick={() => { setHelperStatus('Simulated helper (mock mode only).', true); }}>Simulate helper (mock)</button>}
     </div>
     <p aria-live="polite">{helperStatus}</p>
     {!routing.helperPresent && <div className="callout">
@@ -905,12 +907,15 @@ export function RoutingPanel() {
     </div>
     <div className="row wrap routing-controls">
       <label>Direction <select disabled={!ready} value={routing.direction} onChange={(e) => {
-        if (e.target.value === 'both') { note('Refused: routing both ways at once can feed the output straight back into the input (feedback loop). Pick one direction.'); return; }
+        // 0.3.34 item 34: both-ways allowed; the unit asks confirm:true
+        // for loopback, the companion notes the feedback warning.
+        if (e.target.value === 'both')
+          note('Both ways can feed the output back into the input (feedback risk); the unit requires confirm:true for loopback.');
         setRouting({ direction: e.target.value });
       }}>
         <option value="mpc_to_pc">MPC → Computer</option>
         <option value="pc_to_mpc">Computer → MPC</option>
-        <option value="both">Both ways (refused — feedback risk)</option>
+        <option value="both">Both ways (feedback risk — unit confirm)</option>
       </select></label>
       <label>Buffer <select disabled={!ready} value={routing.buffer} onChange={(e) => setRouting({ buffer: Number(e.target.value) })}>
         {[64,128,256,512,1024].map((b) => <option key={b} value={b}>{b} samples</option>)}

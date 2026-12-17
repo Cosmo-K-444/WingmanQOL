@@ -3,12 +3,13 @@ import { useStore } from '../store';
 import { MCP_TOOLS } from '../types';
 import { previewMetronomeSchedule } from '../audio';
 import Knob from './Knob';
+import { TunerPanel } from './Phase2Panels';
+import { DebugBlackBoxPanel } from './Pages';
 
 /* Phase 3 panels: F04 Track View selection/loop/fades, F05 rec
  * quantize/humanize/spread, F17 sequences/song, F18 mutes, F19
  * global metronome, F23 erasing automation, plus Settings with MCP
- * discoverability. Stock-facing changes are model-only until the
- * unit hooks are pinned; the banner reports applied:false. */
+ * discoverability. Status reports real / model / partial plainly. */
 
 const stepOf = (tick: number) => Math.floor(tick / 24);
 
@@ -40,15 +41,15 @@ export function Phase3StatusPanel() {
           };
         }));
       }
-      note('Phase 3 status requested; nothing sent to unit.');
+      note('Phase 3 status requested from the unit.');
     });
   };
   return <section className="panel" aria-label="Phase 3 status">
     <div className="panel-head"><h2>Phase 3 items 1–8</h2>
-      <span className="muted">real / model / placeholder status · Reboot B2 disabled</span></div>
+      <span className="muted">real / model / partial status</span></div>
     <p className="muted">Device bank: <strong>{padBank.letter}</strong> · {padBank.source} ·
-      watchdog {padBank.watchdog}{padBank.disconnected ? ' (fail-closed)' : ''}.
-      PAD BANK measured ch1 note 35; held pads 1–8 choose A–H.</p>
+      {padBank.disconnected ? 'surface stale — last known bank kept until a fresh LED returns' : `watchdog ${padBank.watchdog}`}.
+      PAD BANK measured ch1 note 35; pads while held choose A–H.</p>
     <ol className="song-list">{items.map((it) => (
       <li key={it.item} className="song-row">
         <span>{it.item}. {it.title}</span>
@@ -281,11 +282,8 @@ export function SequencesSongPanel() {
               <button type="button" onClick={() => addSongStep(seq.id)}>Add to song</button>
               <button type="button" className="danger"
                 disabled={state.sequences.length <= 1}
-                onClick={() => {
-                  if (window.confirm(`Delete sequence ${seq.id} (${seq.name})? Song steps using it are removed too.`)) {
-                    deleteSequence(seq.id);
-                  }
-                }}>Delete</button>
+                onClick={() => { deleteSequence(seq.id); }}>
+                Delete</button>
             </span>
           </div>
         ))}
@@ -506,6 +504,32 @@ export function AutomationPanel() {
             {['volume', 'pan', 'filter', 'resonance'].map((p) => (
               <option key={p} value={p}>{p}</option>))}
           </select></label>
+        {/* 0.3.34 item 37: selecting a parameter selects its lane when
+            the lane exists; the lane is auto-created by the first
+            added point. */}
+        <span className="muted" aria-live="polite">
+          {points.length > 0
+            ? `${param} lane selected (${points.length} point${points.length === 1 ? '' : 's'}).`
+            : `No ${param} lane yet — the first added point creates it.`}
+        </span>
+        {/* Click-to-add lane strip: click adds a point at that tick. */}
+        <div className="automation-lane-strip" role="group"
+          aria-label={`${param} lane — click to add a point`}
+          onClick={(e) => {
+            const el = e.currentTarget;
+            const r = el.getBoundingClientRect();
+            const frac = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+            const tick = Math.min(1536, Math.round(frac * 1536 / 24) * 24);
+            addAutomationPoint(track.id, param, tick, value,
+              name.trim() || undefined, type.trim() || undefined,
+              owner.trim() || undefined);
+          }}>
+          {points.map((a) => (
+            <span key={a.id} className="automation-lane-point"
+              style={{ left: `${Math.min(100, Math.max(0, a.tick / 1536 * 100))}%` }}
+              title={`step ${stepOf(a.tick) + 1} · ${Math.round(a.value * 100)}%`} />
+          ))}
+        </div>
         <label className="inline">Name
           <input value={name} maxLength={64} placeholder={param}
             onChange={(e) => setName(e.target.value)} /></label>
@@ -546,18 +570,13 @@ export function AutomationPanel() {
         </button>
         <button type="button" className="danger" disabled={points.length === 0}
           onClick={() => {
-            if (window.confirm(
-              `Erase ${param} automation on track ${track.id} between steps ${stepOf(view.startTick) + 1} and ${stepOf(view.endTick)}?`)) {
-              eraseAutomation(track.id, param, view.startTick, view.endTick);
-            }
+            eraseAutomation(track.id, param, view.startTick, view.endTick);
           }}>
           Erase {param} in selection
         </button>
         <button type="button" className="danger" disabled={points.length === 0}
           onClick={() => {
-            if (window.confirm(`Clear the whole ${param} lane on track ${track.id}?`)) {
-              clearAutomationLane(track.id, param);
-            }
+            clearAutomationLane(track.id, param);
           }}>
           Clear {param} lane
         </button>
@@ -578,11 +597,9 @@ export function SettingsPanel() {
   const unitUrl = useStore((s) => s.unitUrl);
   const setUnitUrl = useStore((s) => s.setUnitUrl);
   const connect = useStore((s) => s.connect);
-  const useMock = useStore((s) => s.useMock);
   const status = useStore((s) => s.status);
   const state = useStore((s) => s.state);
   const note = useStore((s) => s.note);
-  const setMidiSetting = useStore((s) => s.setMidiSetting);
   const [mcpStatus, setMcpStatus] = useState(
     'Not checked yet. The MCP server runs on this computer, so the unit cannot see MCP clients; press Check.');
   const unitBase = unitUrl.replace(/\/+$/, '');
@@ -629,7 +646,7 @@ export function SettingsPanel() {
         parts.push('Unit MCP status endpoint unreachable.');
       }
     } else {
-      parts.push('Unit not connected (mock mode), so unit-side MCP status is unavailable.');
+      parts.push('Unit not connected, so unit-side MCP status is unavailable.');
     }
     setMcpStatus(parts.join(' '));
   };
@@ -642,11 +659,10 @@ export function SettingsPanel() {
       <form className="row wrap" onSubmit={(e) => { e.preventDefault(); void connect(); }}>
         <label className="inline">Unit
           <input value={unitUrl} onChange={(e) => setUnitUrl(e.target.value)}
-            placeholder="http://192.168.155.1:7411" /></label>
+            placeholder="https://192.168.155.1:7443" /></label>
         <button type="submit">Connect</button>
-        <button type="button" onClick={useMock}>Use mock</button>
-        <span className={mode === 'connected' ? 'badge ok' : 'badge'}>
-          {mode === 'connected' ? 'Unit connected' : 'Mock mode'}</span>
+        <span className={mode === 'connected' ? 'badge ok' : 'badge warn-badge'}>
+          {mode === 'connected' ? 'Unit connected' : 'Disconnected — auto-retrying every 4 s'}</span>
       </form>
       <p className="muted" aria-live="polite">{status} · firmware {state.unit.firmware}
         {' '}· mod {state.unit.modVersion}. No auth: the API is reachable only
@@ -659,9 +675,10 @@ export function SettingsPanel() {
       <p>
         WingmanQOL triggers pads, transport and sequence select through
         the unit's own MIDI input — no internal hooks. Pads are channel 1
-        notes 36–51. This needs four stock settings, set <strong>on the
-        unit itself</strong> (Settings → MIDI); they stay in effect
-        standalone, with or without this companion:
+        notes 36–51. Stock MIDI settings (MIDI Port: USB, Pad MIDI In,
+        MIDI Sync In, Receive Program Change) are set once on the unit
+        itself (Settings → MIDI) and stay in effect standalone, with or
+        without this companion. The route to stock is auto-detected:
       </p>
       <div className="row wrap">
         <span className={state.midi.backendAvailable ? 'badge ok' : 'badge'}>
@@ -671,26 +688,11 @@ export function SettingsPanel() {
         <span className={state.midi.ready ? 'badge ok' : 'badge'}>
           {state.midi.ready ? 'MIDI control ready' : 'MIDI control not ready'}</span>
       </div>
-      <p className="muted">{state.midi.backendDetail}. Stock settings
-        cannot be read back by WingmanQOL, so confirm each one here after
-        setting it on the unit:</p>
-      <ul className="settings-steps">
-        {state.midi.requiredSettings.map((r) => (
-          <li key={r.key}>
-            <label className="inline">
-              <input type="checkbox" checked={r.confirmed}
-                onChange={(e) => setMidiSetting(r.key, e.target.checked)} />
-              {' '}{r.label}
-            </label>
-          </li>
-        ))}
-      </ul>
       <p className="muted">
         Standalone note: companion Play starts the unit following MIDI
         clock from the WingmanQOL service on the unit; press Stop here
-        (or in MCP) to end it. Everything else — pads, sequences, the
-        settings above — is plain stock behaviour and keeps working
-        without the companion.
+        (or in MCP) to end it. Everything else — pads, sequences — is
+        plain stock behaviour and keeps working without the companion.
       </p>
 
       <h3>MCP — control the unit from an AI client</h3>
@@ -701,8 +703,8 @@ export function SettingsPanel() {
         computer</strong> and talks to the unit over the USB network link at{' '}
         <code>{unitBase}</code>. Destructive tools need <code>confirm: true</code>;
         pads/transport/sequence report <code>applied: true</code> when the
-        MIDI route above is ready; other stock-facing changes report
-        <code>applied: false</code> until their hooks are pinned.
+        MIDI route above is ready; model-side changes report their status
+        plainly.
       </p>
       <div className="row wrap">
         <button type="button" onClick={() => void checkMcp()}>Check MCP connection status</button>
@@ -713,7 +715,7 @@ export function SettingsPanel() {
         <li>Download the installer package from the unit:
           {' '}<a href={installerUrl} download>wingman-mcp-pc.zip</a>
           {' '}(also on the card under <code>WingmanQOL/mcp-pc/</code>;
-          in mock mode the link only works once a unit is connected).</li>
+          the link only works once a unit is connected).</li>
         <li>Unzip it, keeping the folder layout, and read its README.</li>
         <li>Prerequisite: <strong>Node.js 18 or newer</strong> on this computer
           for the MCP server. If Node is missing, the installer offers a
@@ -746,6 +748,14 @@ export function SettingsPanel() {
         <summary>{MCP_TOOLS.length} MCP tools</summary>
         <ul className="tool-list">{MCP_TOOLS.map((t) => <li key={t}><code>{t}</code></li>)}</ul>
       </details>
+
+      <h3>Grouped settings</h3>
+      <p className="muted">Tuner, key detection, metronome, count-in and
+        FX lists moved here in 0.3.34; they no longer have their own
+        sidebar pages.</p>
+      <TunerPanel />
+      <MetronomePanel />
+      <DebugBlackBoxPanel />
     </section>
   );
 }

@@ -16,6 +16,45 @@ Read this fully before the first card test.
   `tools/mcp-pc/README.md` and the redesign/Phase 3 section
   near the end of this file.
 
+## 0.3.34 — gate removal, sidebar rebuild, Song view, safety changes
+
+- All proving gates removed (no confirm gates on helper-trigger
+  commands, no SHIFT+PAD/pads 9-16 refusals, no Reboot B2, no
+  capture/confirm harness, no model chop slices).
+- Companion sidebar order: Follow Unit, Song, Tracks, Sample,
+  Sequence, Mixer, Pad FX, Chop, Sample Select, Sample Record,
+  Seq Record, File, Routing, Mirror, Phase 3, Settings. Tuner
+  and Metronome moved into Settings. Mock mode removed.
+- Disconnect: disabled screen with Connect at top, auto-retry
+  every 4 s; timers, event stream and held leases torn down.
+- Project save: no confirm gate; an automatic safety snapshot of
+  the model state is written before a multi-track stock save;
+  the save fails closed only when the snapshot fails.
+- Companion default unit address is now HTTPS only
+  (https://192.168.155.1:7443); no HTTP fallback port 7411 in
+  the companion.
+
+### Remote Screen password — device Settings step-by-step
+
+The service logs in to Remote Screen automatically from the
+device's own stock settings. The companion never asks for a
+password. Facts proven on hardware (read-only probe, 14 Dec
+2026): the stock settings file is
+`/data/Settings/MPC Sample/MPC Sample.settings` and the password
+is stored under the key `Enhancements.RemoteScreenPassword`;
+Remote Screen is toggled by `Enhancements.RemoteScreen` with
+`Enhancements.Enabled`.
+
+1. On the MPC, open the device Settings page for Dev
+   Enhancements (the exact stock menu path is not captured in
+   repo evidence — decision needed if it must be spelled out).
+2. Turn Remote Screen on.
+3. Set the Remote Screen password in the device Settings. The
+   value is never shown or logged by the service.
+4. Open the Companion Mirror page. With a password set, the
+   mirror goes live. With the password missing, the Mirror stays
+   blank and shows the exact message "Disconnected".
+
 ## 0.3.20 — Reboot evidence, square pads, stale-tab warning
 
 - Reboot B2 evidence: every reboot transition and conversion

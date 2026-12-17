@@ -1,5 +1,5 @@
 #!/bin/sh
-# WingmanQOL card entry point (0.3.32). autorun.sh lives at the
+# WingmanQOL card entry point (0.3.34). autorun.sh lives at the
 # card root in both supported layouts:
 #   root layout:    <card>/WingmanQOL/
 #   autorun layout: <card>/autorun/WingmanQOL/  (Kramer's new card)
@@ -60,7 +60,7 @@ fi
 export WINGMAN_CARD_ROOT="$CARD_ROOT"
 export WINGMAN_MOD_DIR="$MOD_DIR"
 mkdir -p "$MOD_DIR/logs"
-printf '%s autorun: Developer Mode Yes path taken version=0.3.32 card_root=%s mod_dir=%s (ask-once should skip second prompt; if it appears answer No, duplicate guard refuses a second launch)\n' \
+printf '%s autorun: Developer Mode Yes path taken version=0.3.34 card_root=%s mod_dir=%s (ask-once should skip second prompt; if it appears answer No, duplicate guard refuses a second launch)\n' \
   "$(date '+%Y-%m-%dT%H:%M:%S' 2>/dev/null)" "$CARD_ROOT" "$MOD_DIR" \
   >> "$MOD_DIR/logs/supervisor.log"
 if [ "$MOD_DIR" = "$AUTO_MOD" ] && [ -d "$ROOT_MOD" ] && \

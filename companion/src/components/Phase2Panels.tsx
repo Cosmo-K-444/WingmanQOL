@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { useStore } from '../store';
-import { auditionSlicePlaceholder, previewPitch } from '../audio';
+import { auditionSample, previewPitch } from '../audio';
 import { NOTE_NAMES, PAD_PITCH, pitchName, type Note } from '../types';
 import Knob from './Knob';
 
@@ -14,22 +14,16 @@ function useSequenceSteps() {
 }
 
 /* ------------------------------------------------------------------ */
-/* Applied / model-only banner (honest applied:false reporting)        */
+/* Command result banner (plain sent status)                          */
 /* ------------------------------------------------------------------ */
 
 export function AppliedBanner() {
   const result = useStore((s) => s.lastResult);
   const dismiss = useStore((s) => s.dismissResult);
   if (!result) return null;
-  const kind = result.applied ? 'ok' : result.ok ? 'warn' : 'error';
-  const headline = result.applied
-    ? `Applied to unit: ${result.command}`
-    : result.ok
-      ? `Model only — not applied to the unit (applied: false): ${result.command}`
-      : `Not applied (applied: false): ${result.command}`;
-  const detail = [result.error ?? result.reason
-    ?? (result.applied ? '' : 'The change is in the companion model only until the unit confirms it.'),
-    result.warning].filter(Boolean).join(' ');
+  const kind = result.ok ? 'ok' : 'error';
+  const headline = result.ok ? `Sent: ${result.command}` : `Failed: ${result.command}`;
+  const detail = [result.error ?? result.reason, result.warning].filter(Boolean).join(' ');
   return (
     <div className={`applied-banner ${kind}`} role="status" aria-live="polite">
       <span><strong>{headline}.</strong>{detail ? ` ${detail}` : ''}</span>
@@ -144,7 +138,7 @@ export function TrackViewPanel() {
         </form>
         <button type="button" onClick={() => duplicateTrack(track.id)}>Duplicate track</button>
         <button type="button" className="danger" onClick={() => {
-          if (window.confirm(`Clear all ${track.notes.length} notes on track ${track.id} (${track.name})?`)) clearTrack(track.id);
+          clearTrack(track.id);
         }}>Clear track</button>
       </div>
 
@@ -379,7 +373,6 @@ export function SamplePanel() {
   const setPadSample = useStore((s) => s.setPadSample);
   const setPadVolume = useStore((s) => s.setPadVolume);
   const triggerPad = useStore((s) => s.triggerPad);
-  const mode = useStore((s) => s.mode);
 
   const pad = pads.find((p) => p.id === selectedPad) ?? pads[0];
   if (!pad) return null;
@@ -402,7 +395,7 @@ export function SamplePanel() {
         </label>
         <button type="button" onClick={() => selectPad((pad.id % 16) + 1)} aria-label="Next pad">→</button>
         <button type="button" onClick={() => triggerPad(pad.id)}>
-          Audition pad{mode === 'mock' ? ' (browser preview)' : ''}
+          Audition pad
         </button>
       </div>
 
@@ -479,11 +472,11 @@ export function chopAssignmentPlan(
   const occupiedA = new Set(pads.filter((x) => x.sample.name).map((x) => x.id));
   const cand: { bank: string; pad: number; occupied: boolean }[] = [];
   for (let pad = firstPad; pad <= 16; pad++) if (!occupiedA.has(pad)) cand.push({ bank: 'A', pad, occupied: false });
-  for (const bank of ['B', 'C', 'D']) for (let pad = 1; pad <= 16; pad++) cand.push({ bank, pad, occupied: false });
+  for (const bank of ['B', 'C', 'D', 'E', 'F', 'G', 'H']) for (let pad = 1; pad <= 16; pad++) cand.push({ bank, pad, occupied: false });
   for (let pad = 1; pad < firstPad; pad++) if (!occupiedA.has(pad)) cand.push({ bank: 'A', pad, occupied: false });
   for (let pad = firstPad; pad <= 16; pad++) if (occupiedA.has(pad)) cand.push({ bank: 'A', pad, occupied: true });
   for (let pad = 1; pad < firstPad; pad++) if (occupiedA.has(pad)) cand.push({ bank: 'A', pad, occupied: true });
-  return slices.map((s, i) => ({ sliceId: s.id, ...(cand[i] ?? { bank: 'A', pad: 16, occupied: true }) }));
+  return slices.map((s, i) => ({ sliceId: s.id, ...(cand[i] ?? { bank: 'H', pad: 16, occupied: true }) }));
 }
 
 export function ChopPanel() {
@@ -495,6 +488,13 @@ export function ChopPanel() {
   const assignSlice = useStore((s) => s.assignSlice);
   const autoAssignChop = useStore((s) => s.autoAssignChop);
   const selectPad = useStore((s) => s.selectPad);
+  const unitUrl = useStore((s) => s.unitUrl);
+  const note = useStore((s) => s.note);
+  const [detectError, setDetectError] = useState<string | null>(null);
+  const runDetect = () => {
+    setDetectError(null);
+    void detectChop().then((err) => setDetectError(err));
+  };
   const [overrides, setOverrides] = useState<Record<string, string>>({});
   const plan = chopAssignmentPlan(chop.slices, pads, chop.autoAssignStartPad).map((a) => {
     const o = overrides[a.sliceId];
@@ -504,6 +504,13 @@ export function ChopPanel() {
 
   const source = pads.find((p) => p.id === chop.sourcePad);
   const dur = source?.sample.durationSec || 0;
+  // 0.3.34 item 28: real slice audition from the fetched sample.
+  const auditionSlice = (s: { index: number; start: number; end: number; name: string }) => {
+    if (!chop.sourcePath) { note('No chop source loaded — nothing to audition.'); return; }
+    if (!dur) { note('Sample fetch failed. Duration unknown, slice cannot be auditioned.'); return; }
+    void auditionSample(unitUrl, chop.sourcePath, s.start * dur, s.end * dur)
+      .then((err) => { if (err) note(err); });
+  };
 
   return (
     <section className="panel" aria-label="Chop">
@@ -526,9 +533,15 @@ export function ChopPanel() {
               ))}
             </select>
           </label>
-          <button type="button" className="primary" onClick={() => void detectChop()}>
+          <button type="button" className="primary" onClick={runDetect}>
             Detect slices{chop.sourceName ? ` in ${chop.sourceName}` : ''}
           </button>
+          {detectError && (
+            <span className="row wrap">
+              <span className="muted">{detectError}</span>
+              <button type="button" onClick={runDetect}>Retry</button>
+            </span>
+          )}
         </span>
         <Knob label="Sensitivity" value={chop.sensitivity} min={0} max={1}
           step={0.01} defaultValue={0.6}
@@ -539,10 +552,7 @@ export function ChopPanel() {
           onChange={(v) => setChop({ minSliceMs: Math.round(v) })} />
         <span className="row wrap">
           <button type="button" disabled={chop.slices.length === 0} onClick={() => {
-            const warn = plan.some((a) => a.occupied) ? ' Some target pads are occupied and will be overwritten (model).' : '';
-            if (window.confirm(`Auto-assign ${chop.slices.length} slices: ${plan.map((a, i) => `${i + 1}→${a.bank}${a.pad}`).join(', ')}?${warn}`)) {
-              autoAssignChop(plan);
-            }
+            autoAssignChop(plan);
           }}>Auto-assign to pads</button>
           <label>Auto-assign to pad (first pad)
             <select value={chop.autoAssignStartPad}
@@ -559,23 +569,23 @@ export function ChopPanel() {
               <span>Slice {i + 1} →</span>
               <select aria-label={`Slice ${i + 1} assignment`} value={`${a.bank}${a.pad}`}
                 onChange={(e) => setOverrides((o) => ({ ...o, [a.sliceId]: e.target.value }))}>
-                {['A', 'B', 'C', 'D'].map((bank) => (
+                {['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'].map((bank) => (
                   <optgroup key={bank} label={`Bank ${bank}`}>
                     {pads.map((p) => <option key={p.id} value={`${bank}${p.id}`}>{bank}{p.id}</option>)}
                   </optgroup>))}
               </select>
               {a.occupied && <span className="badge warn-badge">occupied — will overwrite</span>}
-              {a.bank !== 'A' && <span className="muted">bank overflow (model-only until bank dispatch pinned)</span>}
             </li>))}
         </ol>
       )}
       <p className="muted">
         Detect sends <code>chop_analyze</code> (sensitivity + minimum slice). Connected,
         it downloads the source sample and sends its audio for measured transient
-        detection; in mock mode, or if the sample cannot be fetched, the list is a
-        local model estimate and says so. Assign/auto-assign send
+        detection. A fetch failure says plainly that chop detect did not run and
+        offers Retry; previous real slices stay unchanged; no model slices.
+        Assign/auto-assign send
         <code>chop_assign</code>; nudging an assigned slice sends <code>nudge_slice</code>.
-        Audition plays a WebAudio click/tone placeholder, not the sample audio.
+        Audition plays the real sample audio fetched from the unit.
       </p>
 
       {chop.slices.length > 0 && (
@@ -584,7 +594,7 @@ export function ChopPanel() {
             <button key={s.id} type="button" className="slice-seg"
               style={{ left: `${s.start * 100}%`, width: `${Math.max(1.5, (s.end - s.start) * 100)}%` }}
               title={`${s.name}: ${pct(s.start)}–${pct(s.end)}${s.assignedPad ? ` → pad ${s.assignedPad}` : ''}`}
-              onClick={() => auditionSlicePlaceholder(s.index, s.start, s.end)}>
+              onClick={() => auditionSlice(s)}>
               {s.index}
             </button>
           ))}
@@ -607,9 +617,9 @@ export function ChopPanel() {
                 </span>
                 <span className="row wrap small">
                   <button type="button"
-                    onClick={() => auditionSlicePlaceholder(s.index, s.start, s.end)}
-                    aria-label={`Audition ${s.name} (placeholder tone)`}>
-                    ▶ Audition (placeholder)
+                    onClick={() => auditionSlice(s)}
+                    aria-label={`Audition ${s.name}`}>
+                    ▶ Audition
                   </button>
                   <span className="nudge" role="group" aria-label={`Nudge ${s.name} start`}>
                     {[-10, -1, 1, 10].map((d) => (

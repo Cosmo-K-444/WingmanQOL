@@ -155,7 +155,14 @@ static bool parseSettingLine(const std::string& raw, std::string& key, std::stri
 bool Settings::load(const std::string& path) {
   lines_.clear();
   std::string data;
-  if (!readFile(path, data)) return true;  // missing = defaults
+  if (!readFile(path, data)) {
+    // Missing file = defaults (ok). Existing-but-unreadable = report
+    // false so the caller can default-on and log a warning (0.3.34
+    // item 36).
+    std::error_code ec;
+    if (fs::exists(path, ec)) return false;
+    return true;
+  }
   size_t i = 0;
   while (i < data.size()) {
     size_t j = data.find('\n', i);

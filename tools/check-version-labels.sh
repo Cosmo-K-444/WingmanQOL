@@ -1,5 +1,5 @@
 #!/bin/sh
-# One version source gate (0.3.32): kModVersion is the source.
+# One version source gate (0.3.34): kModVersion is the source.
 # Every current-version label must match it, in source tree and,
 # when a staging folder is given, in the packaged files too.
 # Historical comments naming old versions are allowed; current

@@ -62,12 +62,6 @@ extern "C" void wingman_init() {
   }
   g_logger->info("build identity ok");
 
-  FeatureRegistry registry;
-  for (auto& hook : defaultHookTable()) registry.addHook(hook);
-  // No hook sites are read or patched in Phase 0: every point is
-  // unpinned, so verification is never attempted against stock memory.
-  g_logger->info("features: " + jsonSerialize(registry.toJson()));
-
   if (!settings.getBool("service.enabled", false)) {
     g_logger->info("service disabled in settings");
     return;

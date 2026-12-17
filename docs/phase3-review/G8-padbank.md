@@ -1,4 +1,5 @@
 # Phase 3 review - G8 PAD BANK (disconnect-during-hold watchdog, every-page bank choice, release/watchdog timing tests)
+> 0.3.34 note: historical 0.3.32 review record. The capture/confirm proof harness and mock mode referenced here were removed in 0.3.34; commands cited (phase3_capture, phase3_confirm, phase3_confirm_all, capture_pad_bank, capture_buttons_plan) no longer exist.
 
 Branch: opencode-phase3-review-20261217. Review only in this piece: no code changes, no
 commit. Method: repo evidence only.

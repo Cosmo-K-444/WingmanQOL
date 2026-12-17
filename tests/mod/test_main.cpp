@@ -530,7 +530,9 @@ int main() {
           "chop_assign empty slice refused");
   }
 
-  // ---- Phase 2: multi-track stock-save warning logic
+  // ---- Phase 2: multi-track stock-save auto-snapshot logic
+  // (0.3.34 item 31: no confirm gate; snapshot automatic; block only
+  // when the snapshot fails)
   {
     StateModel state;
     CHECK(!state.assessStockSave().warning, "no samples: no save warning");
@@ -539,28 +541,31 @@ int main() {
     runCmd(state, "{\"command\":\"add_note\",\"track\":1,\"pad\":1,\"step\":0}");
     CHECK(!state.assessStockSave().warning,
           "one track with samples: no warning");
-    Json resp = runCmd(state, "{\"command\":\"save_project\",\"confirm\":true}");
-    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
-              !resp.find("result")->getBool("warning"),
-          "single-track save: confirm only, model-only");
+    Json resp = runCmd(state, "{\"command\":\"save_project\"}");
+    CHECK(resp.getBool("ok") && !resp.find("result")->getBool("warning"),
+          "single-track save: no confirm needed");
     runCmd(state, "{\"command\":\"assign_sample_to_pad\",\"pad\":2,"
                   "\"sample\":\"snare.wav\",\"confirm\":true}");
     runCmd(state, "{\"command\":\"add_note\",\"track\":2,\"pad\":2,\"step\":4}");
     SaveProjectAssessment a = state.assessStockSave();
-    CHECK(a.warning && a.tracksWithSamples == 2 && a.requiresConfirm &&
+    CHECK(a.warning && a.tracksWithSamples == 2 && !a.requiresConfirm &&
               a.requiresSafetySnapshot && a.trackIds.size() == 2,
-          "two tracks with samples: warning + confirm + snapshot required");
-    resp = runCmd(state, "{\"command\":\"save_project\",\"confirm\":true}");
+          "two tracks with samples: warning + auto snapshot, no confirm");
+    // No snapshot dir set: the snapshot fails, save fails closed.
+    resp = runCmd(state, "{\"command\":\"save_project\"}");
     CHECK(!resp.getBool("ok") && resp.has("warning") &&
-              resp.find("result")->getBool("requiresSafetySnapshot") &&
               resp.getString("error").find("safety snapshot") != std::string::npos,
-          "multi-track save without snapshot flag refused with warning");
-    resp = runCmd(state, "{\"command\":\"save_project\",\"safetySnapshot\":true}");
-    CHECK(!resp.getBool("ok"), "multi-track save without confirm refused");
-    resp = runCmd(state, "{\"command\":\"save_project\",\"confirm\":true,"
-                         "\"safetySnapshot\":true}");
-    CHECK(resp.getBool("ok") && !resp.getBool("applied") && resp.has("warning"),
-          "multi-track save with confirm+snapshot ok, still applied:false");
+          "multi-track save blocked when snapshot fails");
+    // With a snapshot dir: save proceeds without confirm, snapshot written.
+    state.setSnapshotDir("test-snapshot-tmp");
+    resp = runCmd(state, "{\"command\":\"save_project\"}");
+    CHECK(resp.getBool("ok") && resp.find("result")->getBool("safetySnapshot"),
+          "multi-track save with auto snapshot ok, no confirm");
+    int snaps = 0;
+    for (const auto& e : fs::directory_iterator("test-snapshot-tmp"))
+      if (e.path().extension() == ".wmqol") snaps++;
+    CHECK(snaps == 1, "snapshot file written before multi-track save");
+    fs::remove_all("test-snapshot-tmp");
     Json s = state.toJson();
     CHECK(s.find("mod")->find("stockSave")->getBool("warning"),
           "stock-save warning visible in state");
@@ -1003,39 +1008,15 @@ int main() {
     CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
               resp.find("result")->find("items")->arr.size() == 8 &&
               resp.find("result")->find("items")->arr[7]
-                      .getString("status") == "partial-route",
-          "0.3.25 phase3_status lists items 1-8 honestly");
-    resp = runCmd(state, "{\"command\":\"capture_pad_bank\"}");
-    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
-              resp.find("result")->getBool("identityMeasured"),
-          "0.3.25 capture_pad_bank identity measured ch1 note35");
-    resp = runCmd(state, "{\"command\":\"phase3_capture\",\"item\":6}");
-    CHECK(resp.getBool("ok") && !resp.getBool("applied") && resp.find("result")->getString("marker")=="phase3_item6" && resp.find("result")->getString("actions").find("Hold stock ERASE")==std::string::npos && resp.find("result")->getString("evidenceNeeded").find("ERASE identity")==std::string::npos,
-          "0.3.32 phase3_capture item6 marker, no ERASE+K1 procedure, evidence kept");
-    CHECK(!runCmd(state, "{\"command\":\"phase3_capture\",\"item\":9}").getBool("ok"),"phase3_capture item9 refused");
-    resp = runCmd(state, "{\"command\":\"phase3_confirm\",\"item\":6}");
-    CHECK(resp.getBool("ok") && !resp.getBool("applied") && resp.find("result")->getString("verdict")=="unknown" && resp.find("result")->getString("automatedChecks").find("project")!=std::string::npos && resp.find("result")->getString("manualPrompts").find("screen")!=std::string::npos,"0.3.25 phase3_confirm item6 automated/manual unknown");
-    {
-      auto queuePath = std::filesystem::temp_directory_path() / "wingman-trigger-queue-test";
-      std::filesystem::remove(queuePath);
-      ::setenv("WINGMAN_HELPER_TRIGGER_PATH", queuePath.string().c_str(), 1);
-      resp = runCmd(state, "{\"command\":\"phase3_confirm_all\"}");
-      std::ifstream queue(queuePath);
-      std::string queueText((std::istreambuf_iterator<char>(queue)), std::istreambuf_iterator<char>());
-      int markerLines = 0;
-      for (int n = 1; n <= 8; ++n)
-        if (queueText.find("capture_marker phase3_confirm_item" + std::to_string(n)) != std::string::npos) ++markerLines;
-      CHECK(resp.getBool("ok") && !resp.getBool("applied") && resp.find("result")->find("items")->arr.size()==8 && resp.find("result")->getString("verdict")=="unknown" && resp.find("result")->getNumber("markersQueued")==9 && markerLines==8 && resp.find("result")->getBool("manualFirst"),"0.3.25 phase3_confirm_all manual-first nine queued markers eight unknown verdicts");
-      CHECK(resp.find("result")->find("items")->arr[4].getString("knownDocumented").find("SHIFT+PAD4")!=std::string::npos && resp.find("result")->find("items")->arr[4].getBool("doNotRetestDocumented"),"0.3.25 group5 documented metronome/count-in not retested");
-      ::unsetenv("WINGMAN_HELPER_TRIGGER_PATH");
-      std::filesystem::remove(queuePath);
-    }
-    CHECK(!runCmd(state, "{\"command\":\"phase3_confirm\",\"item\":9}").getBool("ok"),"phase3_confirm item9 refused");
+                      .getString("status") == "partial",
+          "0.3.34 phase3_status lists items 1-8 real/model/partial");
+
     resp = runCmd(state, "{\"command\":\"pad_bank_hold\",\"action\":\"down\"}");
     CHECK(resp.getBool("ok") && resp.find("result")->getBool("confirmed"),"pad_bank_hold down confirmed trigger");
     resp = runCmd(state, "{\"command\":\"trigger_pad\",\"pad\":5,\"bankChoice\":true}");
     CHECK(resp.getBool("ok") && resp.find("result")->getBool("bankChoice") && resp.find("result")->getString("bank")=="E","bankChoice pad5=E selection unchanged route");
-    CHECK(!runCmd(state, "{\"command\":\"trigger_pad\",\"pad\":9,\"bankChoice\":true}").find("result")->getBool("bankChoice"),"bankChoice pad9 refused");
+    resp = runCmd(state, "{\"command\":\"trigger_pad\",\"pad\":9,\"bankChoice\":true}");
+    CHECK(resp.getBool("ok") && resp.find("result")->getBool("bankChoice") && resp.find("result")->getString("bank")=="I","0.3.34 bankChoice pad9 sent as-is, no block");
     resp = runCmd(state, "{\"command\":\"set_companion_page\","
                           "\"page\":\"sample\"}");
     CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
@@ -1482,23 +1463,23 @@ int main() {
     auto backend = std::make_shared<RecordingMidiBackend>();
     state.setMidiBackend(backend);
     Json resp = runCmd(state, "{\"command\":\"trigger_pad\",\"pad\":1,\"velocity\":1}");
-    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
+    CHECK(resp.getBool("ok") && resp.getBool("applied") &&
               backend->events.empty() &&
               resp.find("result") &&
               resp.find("result")->getString("trigger") == "pad 1 127",
-          "pad 1 surface trigger, no MIDI note, verify pending");
+          "0.3.34 pad 1 surface trigger sent, no MIDI note");
     resp = runCmd(state, "{\"command\":\"trigger_pad\",\"pad\":16}");
-    CHECK(!resp.getBool("applied") && backend->events.empty() &&
+    CHECK(resp.getBool("applied") && backend->events.empty() &&
               resp.find("result")->getString("trigger") == "pad 16 100",
           "pad 16 surface trigger, no double MIDI");
     resp = runCmd(state, "{\"command\":\"trigger_pad\",\"pad\":1,\"shift\":true}");
-    CHECK(!resp.getBool("applied") && backend->events.empty(),
-          "SHIFT+PAD refused, nothing sent");
+    CHECK(resp.getBool("applied") && backend->events.empty(),
+          "0.3.34 SHIFT+PAD sent as-is, no block");
     resp = runCmd(state, "{\"command\":\"shift_hold\",\"action\":\"down\"}");
     CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
               resp.find("result")->getString("trigger") == "shift_down" &&
               resp.find("result")->getBool("confirmed"),
-          "shift_hold down trigger confirmed, verify pending");
+          "shift_hold down trigger confirmed, trigger sent");
     resp = runCmd(state, "{\"command\":\"shift_hold\",\"action\":\"bogus\"}");
     CHECK(!resp.getBool("applied") &&
               !resp.find("result")->getBool("confirmed"),
@@ -1539,22 +1520,15 @@ int main() {
     CHECK(resp.getBool("applied") &&
               backend->events.back().kind == MidiEvent::Kind::Stop,
           "MIDI stop sends Stop applied");
-    resp = runCmd(state, "{\"command\":\"set_midi_settings\","
-                         "\"midiPortUsb\":true,\"padMidiIn\":true,"
-                         "\"midiSyncIn\":true,\"receiveProgramChange\":true}");
-    CHECK(resp.getBool("applied") &&
-              resp.find("result")->getBool("settingsConfirmed") &&
+    resp = runCmd(state, "{\"command\":\"set_midi_settings\"}");
+    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
               resp.find("result")->getBool("ready"),
-          "MIDI settings checklist confirmed + ready with backend");
-    Json st = state.toJson();
-    CHECK(st.find("midi") && st.find("midi")->find("requiredSettings") &&
-              st.find("midi")->find("requiredSettings")->arr.size() == 4,
-          "state exposes midi required settings");
-    // No backend: fail closed applied:false.
+          "0.3.34 MIDI settings auto-detected: route status reported");
+    // No backend: surface trigger still goes to the helper queue.
     StateModel bare;
     resp = runCmd(bare, "{\"command\":\"trigger_pad\",\"pad\":1}");
-    CHECK(resp.getBool("ok") && !resp.getBool("applied"),
-          "pad surface route stays applied:false verify pending");
+    CHECK(resp.getBool("ok") && resp.getBool("applied"),
+          "pad surface trigger sent via helper queue without MIDI backend");
     resp = runCmd(bare, "{\"command\":\"play\"}");
     CHECK(!resp.getBool("applied"), "no backend play applied:false");
     runCmd(bare, "{\"command\":\"stop\"}");
@@ -1808,20 +1782,19 @@ int main() {
     cfg.firmware = kExpectedFirmware;
     cfg.stockHash = kExpectedStockHashPrefix;
     cfg.cardRoot = "/card";
-    CHECK(!askOnceArmed(cfg) && !rebootB2Armed(cfg),
-          "ask-once/reboot-b2 off without supervisor env flags");
+    CHECK(!askOnceArmed(cfg),
+          "ask-once off without supervisor env flag");
     cfg.askOnce = true;
-    cfg.rebootB2 = true;
-    CHECK(askOnceArmed(cfg) && !rebootB2Armed(cfg),
-          "ask-once arms; reboot-b2 disabled in code despite env+fingerprint");
+    CHECK(askOnceArmed(cfg),
+          "ask-once arms with env+fingerprint");
     Config badFw = cfg;
     badFw.firmware = "1.3.0.12";
-    CHECK(!askOnceArmed(badFw) && !rebootB2Armed(badFw),
-          "fingerprint mismatch disarms ask-once and reboot-b2");
+    CHECK(!askOnceArmed(badFw),
+          "fingerprint mismatch disarms ask-once");
     Config noRoot = cfg;
     noRoot.cardRoot.clear();
-    CHECK(!askOnceArmed(noRoot) && !rebootB2Armed(noRoot),
-          "ask-once needs card root; reboot-b2 always disabled");
+    CHECK(!askOnceArmed(noRoot),
+          "ask-once needs card root");
     CHECK(isCardRootAutorunPath("/card/autorun.sh", "", "/card"),
           "exact card-root autorun.sh hidden");
     CHECK(isCardRootAutorunPath("/card//./autorun.sh", "", "/card/"),
@@ -1846,170 +1819,9 @@ int main() {
                                 "/card"),
           "lexical dotdot back to card root is the root file");
   }
-  // ---- reboot B2: combined-evidence prompt state machine
+  // ---- surface byte parsing (measured surface route kept)
   {
     using namespace wingman::helper;
-    auto ledOffBurst = [](PowerPromptReboot& p, int64_t t) {
-      std::string tag;
-      for (int note = 0; note < 16; ++note) {
-        std::string s = p.feedTxLed(note, false, t);
-        if (!s.empty()) tag = s;
-      }
-      return tag;
-    };
-    auto press = [](PowerPromptReboot& p, int note, int64_t t) {
-      return p.feedRx(0x90, static_cast<uint8_t>(note), 127, t);
-    };
-    auto release = [](PowerPromptReboot& p, int note, int64_t t) {
-      return p.feedRx(0x80, static_cast<uint8_t>(note), 0, t);
-    };
-    {  // Normal B2 Tune: no candidate, B3 after it arms nothing.
-      PowerPromptReboot p;
-      CHECK(press(p, 13, 1000) == "b2-no-candidate(candidate=closed)",
-            "normal B2 without prompt candidate records nothing");
-      release(p, 13, 1120);
-      CHECK(press(p, 14, 2000) == "b3-no-candidate(candidate=closed)" &&
-                !p.rebootArmed(2000),
-            "normal B2 then B3 never arms reboot");
-    }
-    {  // Page repaint (mixed ons/offs) is not a prompt candidate.
-      PowerPromptReboot p;
-      for (int note = 0; note < 16; ++note) {
-        p.feedTxLed(note, false, 1000);
-        p.feedTxLed(32 + note, true, 1000);
-      }
-      CHECK(!p.candidateOpen(),
-            "mixed LED repaint does not open prompt candidate");
-      CHECK(press(p, 13, 1500).find("b2-no-candidate(candidate=closed)") != std::string::npos,
-            "B2 after page repaint is normal Tune");
-    }
-    {  // Full prompt sequence: burst, B2 quiet, B3 Yes arms.
-      PowerPromptReboot p;
-      CHECK(ledOffBurst(p, 1000) == "candidate-open(off=14 on=0)",
-            "LED-off burst opens prompt candidate");
-      CHECK(press(p, 13, 2000) == "b2-recorded(candidate=open)",
-            "B2 during candidate recorded");
-      release(p, 13, 2120);
-      CHECK(p.tick(2120 + 700) == "b2-confirmed" && p.b2Confirmed(),
-            "quiet after B2 release confirms prompt record");
-      CHECK(press(p, 14, 4000) == "armed(candidate=open b2=recorded)" && p.rebootArmed(4000),
-            "B3 Yes after confirmed B2 arms reboot");
-      CHECK(p.consumeRebootArm(5000) && !p.consumeRebootArm(5000),
-            "reboot arm is one-shot");
-    }
-    {  // Fast B2 -> B3: no repaint between press and B3 arms.
-      PowerPromptReboot p;
-      ledOffBurst(p, 1000);
-      press(p, 13, 2000);
-      release(p, 13, 2120);
-      CHECK(press(p, 14, 2300) == "armed(candidate=open b2=recorded)",
-            "fast B2 release then B3 arms without quiet wait");
-    }
-    {  // B1 No clears; later B3 is a plain shutdown.
-      PowerPromptReboot p;
-      ledOffBurst(p, 1000);
-      press(p, 13, 2000);
-      release(p, 13, 2120);
-      CHECK(press(p, 12, 3000).rfind("cleared-b1(candidate=open b2=recorded", 0) == 0 &&
-                !p.candidateOpen() && !p.b2Recorded(),
-            "B1 No clears candidate and B2 record");
-      ledOffBurst(p, 10000);
-      CHECK(press(p, 14, 11000).rfind("b3-no-reboot-record(candidate=open b2=none", 0) == 0 &&
-                !p.rebootArmed(11000),
-            "B3 Yes without B2 is plain shutdown, no arm");
-    }
-    {  // LED repaint after B2 = normal Tune, clears everything.
-      PowerPromptReboot p;
-      ledOffBurst(p, 1000);
-      press(p, 13, 2000);
-      std::string tag;
-      for (int note = 0; note < 6; ++note) {
-        std::string t = p.feedTxLed(note, true, 2050);
-        if (!t.empty()) tag = t;
-      }
-      CHECK(tag == "cleared-tx-after-b2" || tag == "cleared-restore-burst",
-            "LED repaint after B2 clears prompt evidence");
-      release(p, 13, 2120);
-      CHECK(press(p, 14, 3000).find("armed(") == std::string::npos && !p.rebootArmed(3000),
-            "B3 after repaint-cleared B2 never arms");
-    }
-    {  // Restore burst (prompt dismissed) clears candidate.
-      PowerPromptReboot p;
-      ledOffBurst(p, 1000);
-      press(p, 13, 2000);
-      release(p, 13, 2120);
-      p.tick(3000);
-      std::string tag;
-      for (int note = 0; note < 10; ++note) {
-        std::string t = p.feedTxLed(40 + note, true, 5000);
-        if (!t.empty()) tag = t;
-      }
-      CHECK(tag == "cleared-restore-burst" && !p.candidateOpen(),
-            "LED restore burst clears candidate and record");
-    }
-    {  // Any other surface activity clears candidate/record/arm.
-      PowerPromptReboot p;
-      ledOffBurst(p, 1000);
-      press(p, 13, 2000);
-      release(p, 13, 2120);
-      CHECK(p.feedRx(0x90, 36, 127, 3000) == "cleared-other-rx",
-            "pad press clears B2 record");
-      ledOffBurst(p, 10000);
-      press(p, 13, 11000);
-      release(p, 13, 11120);
-      CHECK(p.feedRx(0xB0, 16, 64, 12000) == "cleared-other-rx",
-            "knob CC clears B2 record");
-      ledOffBurst(p, 20000);
-      press(p, 13, 21000);
-      release(p, 13, 21120);
-      press(p, 14, 22000);
-      CHECK(p.rebootArmed(22000), "arm live before other activity");
-      CHECK(p.feedRx(0x90, 36, 127, 23000) == "cleared-other-rx" &&
-                !p.rebootArmed(23000),
-            "other activity after arm clears the arm");
-    }
-    {  // Expiry: stale B2 record and stale arm never convert.
-      PowerPromptReboot p;
-      ledOffBurst(p, 1000);
-      press(p, 13, 2000);
-      release(p, 13, 2120);
-      CHECK(press(p, 14, 2000 + 61000).find("armed(") == std::string::npos &&
-                !p.rebootArmed(63000),
-            "B3 after B2 record expiry never arms");
-      PowerPromptReboot q;
-      ledOffBurst(q, 1000);
-      press(q, 13, 2000);
-      release(q, 13, 2120);
-      press(q, 14, 3000);
-      CHECK(q.rebootArmed(3000 + 59000) &&
-                !q.rebootArmed(3000 + 61000),
-            "arm expires after its window");
-      PowerPromptReboot r;
-      ledOffBurst(r, 1000);
-      CHECK(press(r, 13, 1000 + 181000) == "b2-no-candidate(candidate=closed)",
-            "candidate expires; late B2 is normal");
-    }
-    {  // Near-miss evidence (0.3.25): many offs, too many ons.
-      PowerPromptReboot p;
-      for (int note = 0; note < 16; ++note) {
-        p.feedTxLed(note, false, 1000);
-        if (note < 6) p.feedTxLed(32 + note, true, 1000);
-      }
-      CHECK(!p.candidateOpen(),
-            "near-miss burst does not open candidate");
-      CHECK(press(p, 13, 1500) ==
-                "near-miss(off=16 on=6 need-off=14 max-on=3) "
-                "b2-no-candidate(candidate=closed)",
-            "B2 press flushes near-miss counts + candidate state");
-      PowerPromptReboot q;
-      for (int note = 0; note < 10; ++note)
-        q.feedTxLed(note, false, 2000);
-      CHECK(q.tick(2601) ==
-                "near-miss(off=10 on=0 need-off=14 max-on=3)",
-            "tick flushes too-few-offs near-miss counts");
-      CHECK(press(q, 14, 2700) == "b3-no-candidate(candidate=closed)",
-            "B3 press carries candidate state after near-miss");
-    }
     {  // Surface byte parsing: 32-byte records and raw MIDI.
       auto rec = makeSurfaceRecord(0x90, 13, 127, 0);
       auto ev = parseSurfaceEvents(rec.data(), rec.size());
@@ -2022,59 +1834,7 @@ int main() {
                 ev[1].status == 0x80,
             "raw MIDI stream parses to press/release");
     }
-    {  // Helper-level gating + measured CC LED burst bytes.
-      Config cfg;
-      cfg.firmware = kExpectedFirmware;
-      cfg.stockHash = kExpectedStockHashPrefix;
-      // Exact measured prompt burst (2f log): first write
-      // b0 06 00 b0 07 00 b0 06 01 b0 07 01, then 18 distinct
-      // controllers off, heartbeat b0 35 interleaved.
-      std::vector<uint8_t> burst = {0xb0,0x06,0x00, 0xb0,0x07,0x00,
-                                    0xb0,0x06,0x01, 0xb0,0x07,0x01,
-                                    0xb0,0x35,0x01};
-      const uint8_t offs[] = {0x37,0x36,0x09,0x52,0x51,0x50,0x49,
-                              0x23,0x0b,0x4a,0x28,0x06,0x07,0x01,
-                              0x00,0x35,0x24,0x2b};
-      for (uint8_t c : offs) {
-        burst.push_back(0xb0); burst.push_back(c); burst.push_back(0x00);
-      }
-      Helper h(cfg);
-      CHECK(h.feedSurfaceTx(burst.data(), burst.size(), 1000).empty() &&
-                !h.powerPrompt().candidateOpen(),
-            "disarmed helper does not parse surface bytes");
-      cfg.rebootB2 = true;
-      Helper armed(cfg);
-      CHECK(armed.feedSurfaceTx(burst.data(), burst.size(), 1000).empty() &&
-                !armed.powerPrompt().candidateOpen(),
-            "reboot disabled in code: burst opens no candidate");
-      // Heartbeat alone never opens or clears: B2, many
-      // heartbeats, B3 still arms.
-      auto rxRec = [](uint8_t st, uint8_t n, uint8_t v) {
-        return makeSurfaceRecord(st, n, v, 0);
-      };
-      auto b2 = rxRec(0x90, 13, 127);
-      CHECK(armed.feedSurfaceRx(b2.data(), b2.size(), 2000).empty(),
-            "reboot disabled in code: B2 not recorded");
-      auto b2r = rxRec(0x80, 13, 0);
-      armed.feedSurfaceRx(b2r.data(), b2r.size(), 2198);
-      std::vector<uint8_t> beats;
-      for (int i = 0; i < 20; ++i) {
-        beats.push_back(0xb0); beats.push_back(0x35);
-        beats.push_back(i % 2 ? 0x01 : 0x02);
-      }
-      CHECK(armed.feedSurfaceTx(beats.data(), beats.size(), 3000).empty(),
-            "heartbeat traffic does not clear B2 record");
-      auto b3 = rxRec(0x90, 14, 127);
-      CHECK(armed.feedSurfaceRx(b3.data(), b3.size(), 4000).empty() &&
-                !armed.rebootArmLive(4000) &&
-                armed.powerTick(5000).empty(),
-            "reboot disabled in code: B3 never arms, tick no-op");
-      Helper beatsOnly(cfg);
-      CHECK(beatsOnly.feedSurfaceTx(beats.data(), beats.size(), 1000)
-                    .empty() &&
-                !beatsOnly.powerPrompt().candidateOpen(),
-            "heartbeat alone never opens candidate");
-      // Two-message record parses both (pad release shape).
+    {  // Two-message record parses both (pad release shape).
       auto two = makeSurfaceRecord(0xa9, 0x25, 0x00, 0);
       two[19] = 0x89; two[20] = 0x25; two[21] = 0x00;
       auto ev2 = parseSurfaceEvents(two.data(), two.size());
@@ -2083,142 +1843,67 @@ int main() {
             "two-message surface record parses pressure+release");
     }
   }
-  // ---- reboot B2: final poweroff rewrite, recognised forms only
-  {
-    using namespace wingman::helper;
-    std::vector<std::string> out;
-    std::string cmd;
-    CHECK(rewritePowerArgv({"poweroff"}, out) &&
-              out == std::vector<std::string>{"reboot"},
-          "poweroff argv rewrites to reboot");
-    CHECK(rewritePowerArgv({"poweroff", "-w"}, out) &&
-              out == std::vector<std::string>{"reboot"},
-          "stock poweroff -w rewrites to reboot without -w");
-    CHECK(rewritePowerArgv({"/sbin/poweroff", "-w"}, out) &&
-              out == std::vector<std::string>{"/sbin/reboot"},
-          "sbin poweroff -w strips wtmp-only flag");
-    CHECK(rewritePowerCommandString("poweroff -w", cmd) &&
-              cmd == "reboot",
-          "system poweroff -w rewrites to plain reboot");
-    CHECK(rewritePowerArgv({"/sbin/poweroff", "--force"}, out) &&
-              out[0] == "/sbin/reboot" && out[1] == "--force",
-          "sbin poweroff rewrites keeping directory and args");
-    CHECK(rewritePowerArgv({"systemctl", "poweroff"}, out) &&
-              out[1] == "reboot",
-          "systemctl poweroff rewrites verb only");
-    CHECK(rewritePowerArgv({"systemctl", "--force", "poweroff"}, out) &&
-              out[2] == "reboot",
-          "systemctl options before poweroff still rewrite");
-    CHECK(rewritePowerArgv({"shutdown", "-h", "now"}, out) &&
-              out[1] == "-r",
-          "shutdown -h rewrites to -r");
-    CHECK(rewritePowerArgv({"shutdown", "now"}, out) &&
-              out[1] == "-r" && out[2] == "now",
-          "bare shutdown now rewrites with -r inserted");
-    CHECK(rewritePowerArgv({"init", "0"}, out) && out[1] == "6",
-          "init 0 rewrites to init 6");
-    CHECK(rewritePowerArgv({"sh", "-c", "poweroff"}, out) &&
-              out[2] == "reboot",
-          "sh -c poweroff rewrites inner command");
-    CHECK(!rewritePowerArgv({"reboot"}, out) &&
-              !rewritePowerArgv({"systemctl", "reboot"}, out) &&
-              !rewritePowerArgv({"shutdown", "-r", "now"}, out) &&
-              !rewritePowerArgv({"ls", "poweroff"}, out),
-          "already-reboot and unrelated argv never rewrite");
-    CHECK(rewritePowerCommandString("poweroff", cmd) &&
-              cmd == "reboot",
-          "system poweroff rewrites");
-    CHECK(rewritePowerCommandString("/sbin/poweroff", cmd) &&
-              cmd == "/sbin/reboot",
-          "system sbin poweroff rewrites");
-    CHECK(rewritePowerCommandString("systemctl poweroff", cmd) &&
-              cmd == "systemctl reboot",
-          "system systemctl poweroff rewrites");
-    CHECK(rewritePowerCommandString("shutdown -h now", cmd) &&
-              cmd == "shutdown -r now",
-          "system shutdown -h rewrites");
-    CHECK(!rewritePowerCommandString("echo poweroff", cmd) &&
-              !rewritePowerCommandString("poweroff; echo done", cmd) &&
-              !rewritePowerCommandString("poweroff && reboot", cmd) &&
-              !rewritePowerCommandString("reboot", cmd),
-          "compound/unrelated system strings never rewrite");
-    CHECK(rewrittenProgramPath("/sbin/poweroff", {"poweroff"},
-                               {"reboot"}) == "/sbin/reboot",
-          "exec program path follows rewritten basename");
-    CHECK(rewrittenProgramPath("/bin/systemctl",
-                               {"systemctl", "poweroff"},
-                               {"systemctl", "reboot"}) ==
-              "/bin/systemctl",
-          "systemctl program path unchanged, verb only");
-  }
   // ---- remote_tap recognised + stop_all honesty
   {
     StateModel state;
     auto backend = std::make_shared<RecordingMidiBackend>();
     state.setMidiBackend(backend);
     Json resp = runCmd(state, "{\"command\":\"remote_tap\",\"key\":\"b2\"}");
-    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
-              resp.getString("reason").find("verify pending") !=
-                  std::string::npos,
-          "remote_tap b2 trigger sent, applied:false until Kramer confirms");
+    CHECK(resp.getBool("ok") && resp.getBool("applied") &&
+              resp.getString("reason").find("button b2") != std::string::npos,
+          "0.3.34 remote_tap b2 trigger sent");
     resp = runCmd(state, "{\"command\":\"remote_tap\",\"key\":\"b1\"}");
-    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
-              resp.getString("reason").find("verify pending") != std::string::npos,
-          "remote_tap b1 measured trigger, verify pending");
+    CHECK(resp.getBool("ok") && resp.getBool("applied") &&
+              resp.getString("reason").find("button b1") != std::string::npos,
+          "remote_tap b1 measured trigger sent");
     resp = runCmd(state, "{\"command\":\"remote_tap\",\"key\":\"shift+mute\"}");
-    CHECK(!resp.getBool("applied") &&
+    CHECK(resp.getBool("applied") &&
               resp.getString("reason").find("button mute shift") != std::string::npos,
           "remote_tap shift combo trigger");
     resp = runCmd(state, "{\"command\":\"remote_control\",\"key\":\"k2\",\"value\":0.5}");
-    CHECK(!resp.getBool("applied") &&
+    CHECK(resp.getBool("applied") &&
               resp.getString("reason").find("cc k2 64") != std::string::npos,
           "remote_control knob absolute value");
     for (const char* k : {"minus","plus","chop","loop","sixteen_levels",
         "sample_select","note_repeat","tap_tempo","erase",
         "sample_record","seq_record"}) {
       resp = runCmd(state, std::string("{\"command\":\"remote_tap\",\"key\":\"") + k + "\"}");
-      CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
+      CHECK(resp.getBool("ok") && resp.getBool("applied") &&
             resp.getString("reason").find(std::string("button ") + k) != std::string::npos,
-            "remote_tap measured 0.3.32 button trigger");
+            "remote_tap measured button trigger");
     }
     resp = runCmd(state, "{\"command\":\"remote_control\",\"key\":\"main_volume\",\"value\":0.5}");
     CHECK(resp.getString("reason").find("cc main_volume 64") != std::string::npos,
           "remote_control MAIN VOLUME CC19");
     resp = runCmd(state, "{\"command\":\"remote_control\",\"key\":\"encoder\",\"steps\":-2}");
-    CHECK(!resp.getBool("applied") &&
+    CHECK(resp.getBool("applied") &&
               resp.getString("reason").find("encoder -2") != std::string::npos,
           "remote_control encoder relative steps");
     resp = runCmd(state, "{\"command\":\"remote_tap\",\"key\":\"back\"}");
     CHECK(!resp.getBool("applied") &&
-              resp.getString("reason").find("refusing to guess") != std::string::npos,
+              resp.getString("reason").find("unknown surface control or bad value") != std::string::npos,
           "remote_tap unknown refused, never guessed");
     resp = runCmd(state, "{\"command\":\"remote_tap\",\"key\":\"shift+play\"}");
-    CHECK(!resp.getBool("applied") &&
-              resp.getString("reason").find("refusing to guess") != std::string::npos,
-          "SHIFT+PLAY refused, only safe combos allowed");
-    // 0.3.32 rebuild G8: one-tap SHIFT strip keys pass the safe list;
-    // guarded buttons stay refused under SHIFT.
+    CHECK(resp.getBool("ok") && resp.getBool("applied") &&
+              resp.getString("reason").find("button play shift") != std::string::npos,
+          "0.3.34 SHIFT+PLAY sent as-is, no allow-list");
+    // 0.3.34: no allow-list; every measured SHIFT combo is sent as-is.
     for (const char* k : {"minus","plus","chop","loop","sixteen_levels",
-        "sample_select","tap_tempo"}) {
+        "sample_select","note_repeat","tap_tempo","erase",
+        "sample_record","seq_record"}) {
       resp = runCmd(state, std::string("{\"command\":\"remote_tap\",\"key\":\"shift+") + k + "\"}");
-      CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
+      CHECK(resp.getBool("ok") && resp.getBool("applied") &&
             resp.getString("reason").find(std::string("button ") + k + " shift") != std::string::npos,
-            "G8 shift one-tap strip trigger sent");
-    }
-    for (const char* k : {"erase","note_repeat","sample_record","seq_record"}) {
-      resp = runCmd(state, std::string("{\"command\":\"remote_tap\",\"key\":\"shift+") + k + "\"}");
-      CHECK(!resp.getBool("applied") &&
-            resp.getString("reason").find("refusing to guess") != std::string::npos,
-            "G8 shift+guarded button refused");
+            "0.3.34 shift one-tap strip trigger sent as-is");
     }
     resp = runCmd(state, "{\"command\":\"mirror_status\"}");
     CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
               resp.getString("reason").find("never stored") != std::string::npos,
           "mirror status honest, password never stored");
     resp = runCmd(state, "{\"command\":\"stop_all\"}");
-    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
+    CHECK(resp.getBool("ok") && resp.getBool("applied") &&
               resp.getString("reason").find("double STOP") != std::string::npos,
-          "stop_all sends synthetic double STOP, verify pending");
+          "stop_all sends synthetic double STOP");
     resp = runCmd(state, "{\"command\":\"stop\"}");
     CHECK(resp.getBool("applied"), "plain stop still applied:true");
   }
@@ -2760,12 +2445,12 @@ int main() {
 
   // 0.3.16 version + HTTPS companion transport.
   {
-    CHECK(std::string(kModVersion) == "0.3.32",
-          "version is 0.3.32");
+    CHECK(std::string(kModVersion) == "0.3.34",
+          "version is 0.3.34");
     StateModel versionState;
     CHECK(versionState.toJson().find("unit")->getString("modVersion") ==
-              "0.3.32",
-          "state reports modVersion 0.3.32");
+              "0.3.34",
+          "state reports modVersion 0.3.34");
     fs::path root = fs::temp_directory_path() / "wingman-https-test-card";
     fs::remove_all(root);
     fs::create_directories(root / "WingmanQOL" / "companion");
@@ -2990,11 +2675,9 @@ int main() {
 
     Config hcfg = configFromEnv();
     hcfg.enabled = true;
-    hcfg.rebootB2 = true;
     hcfg.firmware = kExpectedFirmware;
     hcfg.stockHash = kExpectedStockHashPrefix;
     Helper h(hcfg);
-    CHECK(!h.rebootB2Armed(), "Reboot B2 stays strictly disabled in Helper");
 
     uint8_t txLed[] = {0xb0, 0x06, 0x7f, 0xb0, 0x35, 0x01};
     h.feedSurfaceTx(txLed, sizeof(txLed), 1000);
@@ -3086,15 +2769,7 @@ int main() {
       }
       clog << "t=" << t << " dir=rx len=3 hex=b0 13 40\n";
     }
-    Json planResp = runCmd(synced, "{\"command\":\"capture_buttons_plan\"}");
-    const Json* planRes = planResp.find("result");
-    CHECK(planResp.getBool("ok") && planRes &&
-          planRes->find("observedNotes")->arr.size() == 11 &&
-          planRes->find("missingNotes")->arr.empty() &&
-          planRes->getBool("cc19Observed") &&
-          planRes->find("correlatedTxLeds")->find("9")->arr.size() == 1 &&
-          planRes->find("protocol")->arr.size() == 16 && planRes->getBool("complete") && planRes->find("unmeasuredNotes")->arr.empty() && planRes->find("measuredButtons")->arr.size() == 11 && planRes->getNumber("mainVolumeCc") == 19 && planRes->find("remainingCaptureRoutes")->arr.size() == 5,
-          "capture_buttons_plan complete measured buttons + CC19 + remaining routes");
+
 
     ::unsetenv("WINGMAN_PAD_BANK_STATE_PATH");
     ::unsetenv("WINGMAN_POPUP_STATE_PATH");
