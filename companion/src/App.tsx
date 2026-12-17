@@ -1,18 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
-import { COMPANION_VERSION, useStore } from './store';
+import { COMPANION_VERSION, blackboxPush, useStore } from './store';
 import { PAGES, type PageId } from './types';
 import { metronomeClick, startDefaultBrowserAudio } from './audio';
 import Timeline from './components/Timeline';
 import Knob from './components/Knob';
-import { BrowserPanel, InspectorPanel, MixerPanel, PadsPanel } from './components/Panels';
+import { InspectorPanel, MixerPanel, PadsPanel } from './components/Panels';
 import {
   AppliedBanner, ChopPanel, SamplePanel, StepEditPanel,
-  TrackViewPanel, TunerPanel,
+  TrackViewPanel,
 } from './components/Phase2Panels';
 import {
-  AutomationPanel, MetronomePanel, QuantizePanel, SequencesSongPanel,
+  AutomationPanel, QuantizePanel, SequencesSongPanel,
   Phase3StatusPanel, SettingsPanel, TrackViewPhase3Panel,
 } from './components/Phase3Panels';
+import {
+  FilePanel, PadFxPanel, SampleRecordPanel, SampleSelectPanel,
+  SeqRecordPanel, SongPanel,
+} from './components/Pages';
 import { MirrorPanel, RoutingPanel } from './components/RoutingMirror';
 import { useDoubleTap } from './components/doubleTap';
 import logoMark from './assets/wingmanqol-logo-mark.png';
@@ -26,7 +30,7 @@ function Transport() {
   const playTap = useDoubleTap(s.play);
   const stopTap = useDoubleTap(s.stop, s.stopAll);
   const metroTap = useDoubleTap(() => s.setMetronome({ on: !m.on }));
-  const unitVersion = s.state.unit.modVersion.replace(/\s*\(mock\)$/, '');
+  const unitVersion = s.state.unit.modVersion;
   const staleCompanion = s.mode === 'connected' && unitVersion !== 'unknown'
     && unitVersion !== COMPANION_VERSION;
   return <header className="transport">
@@ -56,7 +60,7 @@ function Transport() {
     </button>
     <span className={s.mode === 'connected' ? 'badge ok' : 'badge warn-badge'}
       title={s.lastSeenAt ? `Last unit response ${new Date(s.lastSeenAt).toLocaleTimeString()}` : 'No unit response yet'}>
-      {s.mode === 'connected' ? 'Unit connected' : 'Mock mode — not connected'}</span>
+      {s.mode === 'connected' ? 'Unit connected' : 'Disconnected'}</span>
     <span className="badge" title={s.state.pageSyncReason}>
       Page sync applied: {String(s.state.pageSyncApplied)}
     </span>
@@ -80,6 +84,14 @@ function Sidebar() {
       <img src={logoMark} alt="WingmanQOL two-wings mark, no text" />
       <strong>Wingman<span className="brand-qol">QOL</span></strong>
     </div>
+    <button type="button"
+      className={`sidebar-page${autoFollow ? ' active' : ''}`}
+      aria-pressed={autoFollow}
+      onClick={() => setAutoFollow(!autoFollow)}
+      title="Automatically follow unit mode/screen changes in the companion">
+      <span>Follow unit</span>
+      <small>{autoFollow ? 'on' : 'off'}</small>
+    </button>
     {PAGES.map((p) => (
       <button key={p.id} type="button"
         className={`sidebar-page${p.id === page ? ' active' : ''}`}
@@ -100,14 +112,6 @@ function Sidebar() {
         {p.id === mpcPage && <small className="mpc-dot" aria-label="unit page">●</small>}
       </button>
     ))}
-    <button type="button"
-      className={`sidebar-page${autoFollow ? ' active' : ''}`}
-      aria-pressed={autoFollow}
-      onClick={() => setAutoFollow(!autoFollow)}
-      title="Automatically follow unit mode/screen changes in the companion">
-      <span>Follow unit</span>
-      <small>{autoFollow ? 'on' : 'off'}</small>
-    </button>
     <p className="muted sidebar-note">
       ● = unit page. Follow unit switches companion pages when the MPC
       screen changes; Sample and Sequence also trigger the MPC button.
@@ -117,14 +121,17 @@ function Sidebar() {
 
 function PageBody({ page }: { page: PageId }) {
   switch (page) {
+    case 'song':
+      return <><SongPanel /><SequencesSongPanel /></>;
     case 'tracks':
       return <>
         <Timeline />
         <TrackViewPanel />
         <TrackViewPhase3Panel />
-        <SequencesSongPanel />
         <PadsPanel />
       </>;
+    case 'sample':
+      return <><SamplePanel /><PadsPanel /></>;
     case 'step-edit':
       return <>
         <StepEditPanel />
@@ -132,24 +139,26 @@ function PageBody({ page }: { page: PageId }) {
         <QuantizePanel />
         <AutomationPanel />
       </>;
-    case 'sample':
-      return <><SamplePanel /><PadsPanel /></>;
-    case 'chop':
-      return <ChopPanel />;
     case 'mixer':
       return <MixerPanel />;
-    case 'browser':
-      return <BrowserPanel />;
-    case 'tuner-key':
-      return <TunerPanel />;
-    case 'metronome':
-      return <MetronomePanel />;
+    case 'pad-fx':
+      return <PadFxPanel />;
+    case 'chop':
+      return <ChopPanel />;
+    case 'sample-select':
+      return <SampleSelectPanel />;
+    case 'sample-record':
+      return <SampleRecordPanel />;
+    case 'seq-record':
+      return <SeqRecordPanel />;
+    case 'file':
+      return <FilePanel />;
     case 'routing':
       return <RoutingPanel />;
     case 'mirror':
       return <MirrorPanel />;
     case 'phase3':
-      return <><Phase3StatusPanel /><TrackViewPhase3Panel /><QuantizePanel /><SequencesSongPanel /><MetronomePanel /><AutomationPanel /></>;
+      return <Phase3StatusPanel />;
     case 'settings':
       return <SettingsPanel />;
   }
@@ -160,7 +169,6 @@ function usePlayhead() {
   const bpm = useStore((s) => s.state.transport.bpm);
   const bars = useStore((s) => s.state.transport.bars);
   const metronome = useStore((s) => s.state.metronome);
-  const mode = useStore((s) => s.mode);
   const lastBeat = useRef(-1);
   useEffect(() => {
     if (!playing) { lastBeat.current = -1; return; }
@@ -172,8 +180,9 @@ function usePlayhead() {
       const next = (cur + dt * bpm / 60) % total;
       useStore.getState().setPlayhead(next);
       const beat = Math.floor(next);
-      // F19 mock click: kick on odd beats (1, 3), snare on even (2, 4).
-      if (mode === 'mock' && metronome.on && metronome.global
+      // F19 browser click preview: kick on odd beats (1, 3), snare
+      // on even (2, 4).
+      if (metronome.on && metronome.global
         && metronome.sources.sequence && beat !== lastBeat.current) {
         lastBeat.current = beat;
         metronomeClick(beat % 4, metronome.volume);
@@ -182,7 +191,7 @@ function usePlayhead() {
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [playing, bpm, bars, metronome, mode]);
+  }, [playing, bpm, bars, metronome]);
 }
 
 export default function App() {
@@ -192,9 +201,19 @@ export default function App() {
     const down = (e: KeyboardEvent) => { if (e.key === 'Shift') useStore.getState().setShift(true); };
     const up = (e: KeyboardEvent) => { if (e.key === 'Shift') useStore.getState().setShift(false); };
     window.addEventListener('keydown', down); window.addEventListener('keyup', up);
-    return () => { window.removeEventListener('keydown', down); window.removeEventListener('keyup', up); };
+    // Debug Black Box: companion error catcher.
+    const onError = (e: ErrorEvent) => {
+      blackboxPush({ at: Date.now(), command: 'window-error', ok: false, error: e.message });
+    };
+    window.addEventListener('error', onError);
+    return () => {
+      window.removeEventListener('keydown', down); window.removeEventListener('keyup', up);
+      window.removeEventListener('error', onError);
+    };
   }, []);
   const sequenceFlash = useStore((s) => s.sequenceFlash);
+  const mode = useStore((s) => s.mode);
+  const status = useStore((s) => s.status);
   const page = useStore((s) => s.state.companionPage);
   const [inspectorVisible, setInspectorVisible] = useState(() => {
     try { return window.localStorage.getItem('wingman-inspector-visible') !== '0'; }
@@ -205,6 +224,21 @@ export default function App() {
     try { window.localStorage.setItem('wingman-inspector-visible', visible ? '1' : '0'); }
     catch { /* companion-only preference */ }
   };
+  // Disconnected: the companion is disabled totally except the
+  // Connect button at the top; auto-retry runs every 4 s behind
+  // this screen (store.scheduleReconnect).
+  if (mode === 'disconnected') {
+    return <div className="app disconnected-app">
+      <div className="disconnected-screen" role="alert">
+        <strong>Disconnected</strong>
+        <p className="muted">{status}</p>
+        <button type="button" className="connect-button"
+          onClick={() => void useStore.getState().connect()}>
+          Connect
+        </button>
+      </div>
+    </div>;
+  }
   return <div className="app">
     <Transport />
     {sequenceFlash && <div className="sequence-flash" role="status">{sequenceFlash}</div>}
@@ -221,9 +255,8 @@ export default function App() {
       {inspectorVisible && <InspectorPanel onHide={() => setInspector(false)} />}
     </div>
     <footer className="muted">
-      WingmanQOL {COMPANION_VERSION} · Phase 3 companion · sidebar pages · connects automatically
-      over the USB network link · mock mode if no unit is reachable ·
-      stock-facing changes report applied: false until pinned on hardware
+      WingmanQOL {COMPANION_VERSION} · companion · sidebar pages · connects automatically
+      over the USB network link
     </footer>
   </div>;
 }

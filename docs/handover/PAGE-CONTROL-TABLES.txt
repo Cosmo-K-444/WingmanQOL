@@ -1,0 +1,492 @@
+WingmanQOL page control tables for OpenCode fix build
+
+Kramer decision:
+1. Muse prepares exact page control tables for OpenCode fix build.
+2. OpenCode must compare every page against this file.
+3. Missing control must be reported plainly.
+4. No control is optional unless Kramer explicitly said optional, excluded, or removed.
+5. No implementation order decision by Muse, Gemini, OpenCode, or subagent.
+6. No guess.
+7. No fail silent.
+8. Report real, model, placeholder, decision-needed status per control group.
+9. Test-only button source colours: SampQOL-based purple, DFOS-based yellow, overlap teal. Remove later only when Kramer says.
+10. Debug log includes button source ID and colour source.
+
+Why this file exists:
+1. 0.3.34 prompt had condensed page lines, not full approved page tables.
+2. OpenCode reported approved page control tables unavailable.
+3. This file is the table source for fix build.
+
+Global sidebar order:
+1. Follow Unit top
+2. Song
+3. Tracks
+4. Sample
+5. Sequence
+6. Mixer
+7. Pad FX
+8. Chop
+9. Sample Select
+10. Sample Record
+11. Seq Record
+12. File
+13. Routing
+14. Mirror
+15. Phase 3
+16. Settings
+
+Global rules:
+1. Browser is File.
+2. Tuner and Metronome are Settings.
+3. Phase 3 page is status only, no duplicate editing controls.
+4. Mirror current content only, no SampQOL or DFOS enhancements.
+5. F31 screen-text blind mode rejected.
+6. F43 macros, XY, snapshots, mastering rejected.
+7. Remote Screen Share Audio future logged only, not built in fix unless Kramer says.
+8. Disconnected Companion disabled totally except Connect button at top, show Disconnected, auto-reconnect every 4 seconds behind disabled screen.
+9. Connected command failure rolls back local change, shows warning, stays connected unless connection failed.
+10. No mock state, no mock mode, no mock files, no mock Mirror image.
+11. Disabled control only for truly impossible action with reason shown.
+12. Destructive Companion click sends confirm true automatically; MCP/manual API destructive requires explicit confirm true; extra popup only project delete and clear all.
+13. Save Project saves stock project plus WingmanQOL sidecar data, snapshot automatically before stock save, no Save Wingman Project Data button.
+
+Song page controls:
+1. DFOS-style Song Arrange view, 16 lanes, steps, repeats, tempo, loop.
+2. Trigger override stock SHIFT+PAD12 only. No STOP+PAD5. No SHIFT+SAMPLE trigger. No extra global maps.
+3. Device controls same DFOS Song/Arrange physical controls inside Song mode.
+4. Companion buttons: Add, Delete, Duplicate, Move Left, Move Right, Clear All, Sequence, Repeats, Tempo, Loop, Section, Play, Stop, Undo, Redo.
+5. Direct click/drag step.
+6. Click block silence track.
+7. Drag loop brace.
+8. Type repeats.
+9. Type tempo.
+10. Quick Add pads.
+11. Sequence names.
+12. Clear All confirm.
+13. Song device-control mapping must be reported real/model/decision-needed plainly.
+
+Tracks page controls:
+1. Timeline.
+2. Track View.
+3. Pads.
+4. Selection.
+5. Copy.
+6. Paste.
+7. Part-bar loop.
+8. Fades.
+9. Probability, probability 0 silent.
+10. Duplicate.
+11. Explode, confirm.
+12. Name.
+13. Colour.
+14. Recorded mutes.
+15. Per-sequence mutes.
+16. Track types.
+17. Audio regions.
+18. MIDI clock.
+19. Track Mute.
+20. Grid editing.
+21. Automation lane.
+22. Clear Lane confirm.
+
+Sample page controls:
+1. Waveform zoom.
+2. Trim.
+3. Loop.
+4. 128 slices.
+5. Tap chop.
+6. Threshold chop.
+7. Regions chop.
+8. Link.
+9. Extract.
+10. Sample Tail.
+11. Stems.
+12. Transient detect.
+13. Auto-assign.
+14. Warp BPM.
+15. Pitch adjust.
+16. Tempo adjust.
+17. Transient quantize.
+18. Browser/pool.
+19. Process jobs.
+20. Audio regions.
+21. Sample jobs queue.
+22. Plugin instrument handling.
+23. Destructive process confirm.
+24. Jobs progress and cancel.
+
+Sequence page controls:
+1. Sequence select.
+2. Sequence banks.
+3. Bars.
+4. BPM.
+5. Q.
+6. Swing.
+7. Rec Quantize.
+8. Quantize strength.
+9. Quantize window.
+10. Humanize timing.
+11. Humanize velocity.
+12. Spread.
+13. Step Edit.
+14. Chance/probability, chance 0 silent.
+15. Grid.
+16. Locators.
+17. Capture.
+18. Recall.
+19. Per-sequence mutes.
+20. Recorded mutes.
+21. Solo moves.
+22. Silent tracks.
+23. Automation erase range.
+24. Automation erase bar, confirm.
+25. Song Quick Add link.
+26. Sequence name.
+27. Sequence tempo SEQ/GBL.
+
+Mixer page controls:
+1. Track strips.
+2. Pad strips.
+3. Volume.
+4. Pan.
+5. Meters.
+6. Mute.
+7. Solo.
+8. Output route.
+9. Inserts for pads, tracks, submix, master.
+10. 4 insert slots.
+11. Sends.
+12. Returns.
+13. Mute groups.
+14. Multi Select.
+15. Rename.
+16. Colour.
+17. Kill EQ automation.
+18. Recorded moves.
+19. Automation point edit.
+20. Automation clear.
+21. Automation shapes.
+22. Automation mode.
+23. Silent track writing.
+24. Mute/solo writing.
+25. Clear Lane confirm.
+26. F43 macros/XY/snapshots/mastering rejected, do not build.
+
+Pad FX page controls:
+1. Pad FX select.
+2. Pad FX amount.
+3. Pad FX latch.
+4. Pad FX stack up to 4.
+5. Flex Beat.
+6. Pad FX opens Mixer.
+7. Inserts.
+8. Master slot hide/remove.
+9. Hide Pad FX.
+10. Hide Flex Beat.
+11. Hide Color Comp.
+12. Hide Knob FX.
+13. Knob FX select.
+14. Knob FX params.
+15. Knob FX hold.
+16. Knob FX bypass.
+17. Knob FX hide.
+18. Extra inserts.
+19. Pad FX Fixed fader amount.
+20. Plugin inserts.
+21. Plugin Knob FX.
+22. Print Pad FX, confirm.
+23. Print Knob FX, confirm.
+24. Sends.
+25. Returns.
+26. Recorded FX automation.
+27. Remove confirm.
+28. F43 rejected, do not build.
+
+Chop page controls:
+1. Source pad.
+2. Waveform zoom.
+3. Regions chop.
+4. Threshold chop.
+5. Manual chop.
+6. Tap chop.
+7. 128 slices banks A-H.
+8. Slice select.
+9. Slice trim.
+10. Link.
+11. Extract, confirm when overwriting.
+12. Remap.
+13. Playback lights.
+14. Chop settings.
+15. Transient detect.
+16. Auto-assign, confirm when overwriting.
+17. Warp BPM.
+18. Pitch adjust.
+19. Tempo adjust.
+20. Transient quantize.
+21. Browser/pool source.
+22. Process before chop.
+23. Stem before chop.
+24. Audio regions.
+25. Sample jobs.
+26. Arrange chopped parts.
+27. Clip Matrix chopped parts.
+28. Chop detect failure: error only Sample fetch failed. Chop detect did not run. Retry button. Previous real slices unchanged. No model slices.
+29. Assign All confirm when overwriting.
+30. Process confirm when overwriting.
+31. Send confirm when overwriting.
+
+Sample Select page controls:
+1. Mirror SAMPLE SELECT button, no SHIFT.
+2. Target pad.
+3. Browse folders.
+4. Browse files.
+5. Preview sample.
+6. Preview volume.
+7. Filter.
+8. Remember folder.
+9. Home Folder.
+10. Hide autorun by default.
+11. Load Kit, confirm before overwrite.
+12. Pool.
+13. Tags.
+14. FLAC support.
+15. MP3 support.
+16. Expansions.
+17. Kits.
+18. Process jobs.
+19. Warp BPM.
+20. Semitone adjust.
+21. Match Key: detect/show sample key, selected target note picker, autowarp pitch to match selected note, show semitone change before load/apply.
+22. Load to pad.
+23. Load to bank, confirm before overwrite.
+24. Search.
+25. Sort.
+26. Recent.
+
+Sample Record page controls:
+1. Mirror SAMPLE RECORD.
+2. Stock start: SAMPLE RECORD arms, PLAY starts.
+3. Companion button label Sample Record, not Arm.
+4. No B3 Record start.
+5. Input source.
+6. Threshold.
+7. Sequence-length record.
+8. Stop.
+9. Target pad.
+10. Input meter.
+11. Monitor.
+12. Input monitor volume.
+13. Record volume.
+14. Input FX 1-3.
+15. To Seq.
+16. Looper merged passes.
+17. Rear+USB input.
+18. Resample one pad FX print.
+19. 4-loop looper.
+20. Audio tracks 10 minutes.
+21. Skip-back 40 seconds.
+22. Looper metronome.
+23. Looper count-in.
+24. Flatten.
+25. Discard.
+26. Keep.
+
+Seq Record page controls:
+1. Mirror SEQ RECORD.
+2. Companion button label Seq Record.
+3. Stock flow: SEQ RECORD arms, PLAY starts, SEQ RECORD again stops recording and keeps playing, STOP stops playback.
+4. Overdub into new track toggle default off.
+5. Physical SHIFT+B1 toggles overdub into new track.
+6. Holding SHIFT shows toggle.
+7. Every overdub pass with recorded notes moves to new empty pads/program track.
+8. Empty pass creates no new track.
+9. New track name copied name plus number.
+10. Undo follow stock, undo last action.
+11. Save extra overdub tracks in WingmanQOL sidecar and stock project.
+12. Automatic snapshot before stock save.
+13. Tracks full choices: keep recording current track and stop creating new tracks; stop recording; create new sequence and continue there. No overwrite choice.
+14. Tracks full presentation: Companion centre popup plus MPC overlay B1 Keep current, B2 Stop, B3 New sequence.
+15. Recording continues until choice unless Stop chosen.
+16. Recorded pad mutes.
+17. Recorded track mutes.
+18. Track Mute stays open.
+19. Pad FX automation recording.
+20. Per-sequence mute recall.
+21. Click mode.
+22. Count-in mode.
+23. Recorded automation.
+24. Mute/solo recorded moves.
+25. Recall played notes.
+26. Rec Quantize.
+27. Note Repeat rate.
+
+File page controls:
+1. Real unit file list only, no mock files.
+2. Card tab.
+3. Internal tab using internal memory spec, not card Internal folder.
+4. Search.
+5. Sort.
+6. Filter.
+7. Preview.
+8. Load.
+9. Import.
+10. Export.
+11. Copy.
+12. Move, confirm.
+13. Rename.
+14. Delete, confirm.
+15. New folder.
+16. Sidecar files.
+17. Snapshots.
+18. Kit listing.
+19. Save Project saves stock plus WingmanQOL extra data.
+20. No Save Wingman Project Data button.
+21. Stock track 1 warning.
+22. Pool.
+23. Process file.
+24. Project interchange partial status plain.
+25. Stem job.
+26. Sample jobs.
+27. Web console upload.
+28. Web console download.
+29. Path guard.
+30. Hide autorun/system by default.
+31. Restore confirm.
+32. Overwrite confirm.
+
+Routing page controls:
+1. Pad routing.
+2. Track routing.
+3. Submix routing.
+4. Master routing.
+5. USB routing.
+6. Mute groups.
+7. Per-track MIDI channel.
+8. MIDI Learn.
+9. MIDI Learn 64.
+10. MIDI macro learn.
+11. Input FX route.
+12. To Seq route.
+13. Looper route.
+14. Rear+USB input.
+15. Monitor MAIN VOLUME.
+16. MIDI tracks.
+17. MIDI clock out.
+18. MIDI clock in.
+19. MIDI monitor.
+20. Sends.
+21. Returns.
+22. Inserts route.
+23. Master route.
+24. Master inserts.
+25. Audio track input.
+26. Audio track output.
+27. Both-ways routing allowed.
+28. Loopback route allowed with warning confirm.
+29. Feedback loop detection and route stop using approved spec.
+30. Routing preset.
+31. Buffer size.
+32. Remote Screen Share Audio future logged only.
+
+Mirror page controls:
+1. Current content only.
+2. Mirror pads.
+3. Mirror buttons.
+4. SHIFT lock.
+5. SHIFT hold.
+6. Direct SHIFT actions.
+7. SHIFT+PAD combinations no block.
+8. PAD BANK tap.
+9. PAD BANK direct bank A-H.
+10. Bank letter last known while stale, no flicker to A.
+11. K1 knob.
+12. K2 knob.
+13. K3 knob.
+14. Encoder.
+15. Minus.
+16. Plus.
+17. Fader.
+18. Popup follow last known.
+19. Mode follow last known.
+20. Overlay label.
+21. Remote Screen image.
+22. Remote Screen password missing exact message and device steps.
+23. No Companion password entry.
+24. Disconnected Mirror blank, Disconnected, Connect top.
+25. Stale Mirror last known labels.
+26. Follow Unit top sidebar.
+
+Phase 3 page controls:
+1. Status only.
+2. Real/model/placeholder plain labels.
+3. No duplicate editing controls.
+4. Editing controls move to proper pages.
+5. Sidebar keeps Phase 3 status until Kramer decides remove.
+6. Tuner and Metronome are Settings, not Phase 3.
+
+Settings page controls:
+1. Grouped settings.
+2. Shortcut remap.
+3. Fader Overrides.
+4. MIDI Learn list.
+5. MIDI Learn 64.
+6. MIDI macro learn.
+7. Auto Key.
+8. Tuner note.
+9. Tuner cents.
+10. Tuner frequency.
+11. KEYS root.
+12. Key find.
+13. Key save.
+14. Scale/key.
+15. Metronome mode.
+16. Metronome sound.
+17. Metronome volume.
+18. Metronome rate.
+19. Metronome browser preview real audio.
+20. Count-In mode.
+21. Count-In length.
+22. Count-In start.
+23. Mute Type.
+24. Home Folder.
+25. Default Template.
+26. Song Quick Add setting.
+27. Time signature.
+28. Knob FX List.
+29. Insert FX List.
+30. Erase All confirm.
+31. Parameter takeover.
+32. Fader takeover.
+33. Settings survive updates.
+34. Settings snapshots.
+35. Restore confirm.
+36. Automation settings.
+37. Track settings.
+38. Song settings.
+39. Arrange settings.
+40. Browser settings.
+41. Pool settings.
+42. Process settings.
+43. Web console modes.
+44. Service on/off, default on.
+45. HTTPS on/off, default on.
+46. HTTP 7411 removed completely.
+47. Helper enable.
+48. Popup-read.
+49. MIDI settings auto-detect.
+50. Remote Screen password status only, value never shown.
+51. Stale tab warning.
+
+OpenCode report required:
+1. Per page missing controls list.
+2. Per page controls built real.
+3. Per page controls model only.
+4. Per page controls placeholder.
+5. Per page controls decision-needed.
+6. Source colour applied or missing.
+7. Confirm rules applied or missing.
+8. Tests run and raw pass or fail.
+9. Tests not run and reason.
+10. Commit hash, branch, tree clean or dirty.
+11. No merge, no install, no push unless Kramer exact go-ahead.
+12. Merge only exact words: merge into main.

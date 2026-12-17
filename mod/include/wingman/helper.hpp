@@ -37,41 +37,15 @@
 //      from helper.ask_once, absent/true = on, false/invalid =
 //      off) AND the exact firmware fingerprint AND a known card
 //      root. Any doubt = the real call, prompt included.
-//   8. Reboot B2 (0.3.18): stock shutdown prompt is B1 = No,
-//      B3 = Yes (hardware-proven 15 Dec 2026); B2 press/release
-//      during the prompt is seen by this helper and ignored by
-//      stock. The helper cannot see the Mirror/screen, so prompt
-//      presence is inferred only from combined surface evidence
-//      (LED-off burst, then B2 with no LED repaint, then B3).
-//      B2 alone never reboots: B1 clears, any other surface
-//      activity clears, and only a final poweroff exec/system
-//      call while the short-lived arm is live is converted to
-//      reboot, so stock save/shutdown behaviour runs unchanged
-//      up to that last call. Normal B2 (Tune) is never altered,
-//      delayed or swallowed. Gated like ask-once by
-//      WINGMAN_HELPER_REBOOT_B2=1 (helper.reboot_b2) AND the
-//      fingerprint. 0.3.18 hardware proof showed the real LED
-//      traffic is Control Change (status b0), not notes, so
-//      0.3.19 parses b0 LED events, excludes the b0 35
-//      heartbeat, logs candidate off/on counts, and strips
-//      the wtmp-only -w flag when converting poweroff to
-//      reboot (reboot -w would not reboot). Every transition
-//      stays logged; a signature that never matches simply
-//      leaves stock shutdown untouched. 0.3.20 evidence fix:
-//      every reboot transition is fsynced to the card by the
-//      shim, B2/B3 press tags carry candidate state, and a
-//      many-LED-off burst that misses the candidate signature
-//      is logged as near-miss with its measured off/on counts,
-//      so one hardware retest names the exact failed stage.
-//   9. True held SHIFT + synthetic pads (0.3.19): companion
+//   8. True held SHIFT + synthetic pads (0.3.19): companion
 //      SHIFT lock/hold sends a real SHIFT press (ch1 note 49)
 //      held under a short lease renewed by companion
 //      heartbeat; lease/heartbeat expiry, unlock, page hide
 //      or disconnect queues the release, so SHIFT can never
 //      stay stuck. While held, safe buttons, K1-K3, fader
 //      and encoder pass through as themselves (stock applies
-//      its own SHIFT meaning, labels included); SHIFT+PAD
-//      stays refused. Physical pads measured 15 Dec 2026 are
+//      its own SHIFT meaning, labels included). Physical pads
+//      measured 15 Dec 2026 are
 //      channel 10 notes (table below), press 99 / pressure
 //      a9 / release 89; companion pad press sends that
 //      surface press instead of the old channel 1 MIDI note,
@@ -79,6 +53,7 @@
 #pragma once
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -190,13 +165,12 @@ struct Config {
                                  // <card>/WingmanQOL or
                                  // <card>/autorun/WingmanQOL
   bool askOnce = false;          // WINGMAN_HELPER_ASK_ONCE=1
-  bool rebootB2 = false;         // WINGMAN_HELPER_REBOOT_B2=1
   bool popupRead = false;        // WINGMAN_HELPER_POPUP_READ=1
 };
 
-// Ask-once / Reboot B2 arming: supervisor env flag AND exact
-// firmware fingerprint. Ask-once additionally needs the card
-// root, because only <card-root>/autorun.sh may be hidden.
+// Ask-once arming: supervisor env flag AND exact firmware
+// fingerprint. Ask-once additionally needs the card root,
+// because only <card-root>/autorun.sh may be hidden.
 inline bool fingerprintMatches(const Config& cfg) {
   return cfg.firmware == kExpectedFirmware &&
          cfg.stockHash == kExpectedStockHashPrefix;
@@ -366,7 +340,7 @@ inline const char* mapModeToCompanionPage(uint32_t id) {
     case 0x20a5: return "tracks";
     case 0x20ae: return "step-edit";
     case 0x20a7:
-    case 0x20aa: return "browser";
+    case 0x20aa: return "file";
     default: return "";
   }
 }
@@ -405,15 +379,6 @@ inline const char* mapHelperPopup(const char* popup) {
       p == "sample-save") return popup;
   return "unknown";
 }
-inline bool rebootB2Armed(const Config& /*cfg*/) {
-  // 0.3.24 HOLD: Reboot B2 code is disabled in code until
-  // after all phases complete (docs/REBOOT-B2-HISTORY.md).
-  // No env flag, setting value, or fingerprint can arm it:
-  // candidate/record/arm/conversion/parsing/tick/logging are
-  // unreachable, and the shutdown prompt stays stock only.
-  return false;
-}
-
 // Lexical path normalisation for exact-path matching only:
 // collapses duplicate slashes and "." components, resolves ".."
 // lexically, drops a trailing slash. No filesystem access, so
@@ -525,265 +490,6 @@ inline std::string formatCaptureLine(int64_t nowMs, const char* dir,
   return out;
 }
 
-// ---- Reboot B2 prompt state machine (0.3.18) ----
-// Combined-evidence, fail-closed. The helper cannot see the
-// screen/Mirror, so "prompt open" is only ever a candidate:
-//   1. LED-off burst: >=14 distinct LED notes turned off within
-//      500 ms with <=3 distinct LED notes turned on (inferred
-//      prompt-entry signature; a normal page repaint mixes many
-//      ons with the offs). Opens a candidate for 180 s.
-//   2. B2 press+release while candidate, with <4 LED events
-//      after the press (stock ignored B2 in the prompt: no LED
-//      burst; normal B2 Tune repaints, which clears everything).
-//      700 ms of quiet after release marks the record confirmed,
-//      but a fast B3 is accepted on the no-repaint evidence up
-//      to the B3 press itself. Record expires after 60 s.
-//   3. B3 press (Yes) with a live B2 record arms reboot for
-//      60 s (stock save time) -- one-shot, consumed only by a
-//      converted poweroff call. B3 without B2 = plain shutdown.
-//   B1 press (No), a LED restore burst (>=8 distinct ons in
-//   500 ms), or any other surface press/CC clears candidate,
-//   record and arm at once. Releases never clear. Physical
-//   bytes are only observed here, never altered.
-// feed* return a short transition tag for logging ("" = none).
-// Not thread-safe: the shim serialises calls with its own mutex.
-class PowerPromptReboot {
- public:
-  static constexpr int64_t kBurstWindowMs = 500;
-  static constexpr int kLedOffBurstNotes = 14;
-  static constexpr int kLedOffBurstMaxOnNotes = 3;
-  static constexpr int kLedRestoreBurstNotes = 8;
-  static constexpr int kMaxTxEventsAfterB2 = 4;
-  static constexpr int64_t kCandidateMs = 180000;
-  static constexpr int64_t kB2RecordMs = 60000;
-  static constexpr int64_t kQuietConfirmMs = 700;
-  static constexpr int64_t kArmMs = 60000;
-  static constexpr int kNearMissOffNotes = 8;
-
-  std::string feedTxLed(int note, bool on, int64_t nowMs) {
-    expire(nowMs);
-    txWindow_.push_back({nowMs, note, on});
-    pruneTx(nowMs);
-    if (armed_) return "";  // shutdown LED burst: arm stands
-    if (candidateSince_ >= 0) {
-      if (distinctTx(true) >= kLedRestoreBurstNotes) {
-        clearAll();
-        return "cleared-restore-burst";
-      }
-      if (b2PressMs_ >= 0 && !b2Confirmed_) {
-        if (++txSinceB2_ >= kMaxTxEventsAfterB2) {
-          clearAll();
-          return "cleared-tx-after-b2";
-        }
-      }
-      return "";
-    }
-    int offs = distinctTx(false), ons = distinctTx(true);
-    if (offs >= kLedOffBurstNotes && ons <= kLedOffBurstMaxOnNotes) {
-      candidateSince_ = nowMs;
-      clearNearMiss();
-      return "candidate-open(off=" + std::to_string(offs) +
-             " on=" + std::to_string(ons) + ")";
-    }
-    if (nearMissOff_ >= 0 && nowMs - nearMissMs_ > kBurstWindowMs)
-      clearNearMiss();
-    // Evidence only (0.3.20): remember the largest many-off
-    // burst that missed the candidate signature. It is emitted
-    // on the next B2/B3 press or tick after the burst window,
-    // with final counts, instead of spamming every LED event.
-    if (offs >= kNearMissOffNotes &&
-        (nearMissOff_ < 0 || offs > nearMissOff_ ||
-         (offs == nearMissOff_ && ons > nearMissOn_))) {
-      nearMissOff_ = offs;
-      nearMissOn_ = ons;
-      nearMissMs_ = nowMs;
-    }
-    return "";
-  }
-
-  // One surface record panel->stock (physical or synthetic
-  // Mirror press; both are the user's finger for this purpose).
-  std::string feedRx(uint8_t status, uint8_t data1, uint8_t data2,
-                     int64_t nowMs) {
-    std::string tag = expire(nowMs);
-    uint8_t kind = status & 0xF0;
-    bool press = kind == 0x90 && data2 > 0;
-    bool release = kind == 0x80 || (kind == 0x90 && data2 == 0);
-    bool cc = kind == 0xB0;
-    if (!press && !cc) {
-      if (release && (status & 0x0F) == 0 && data1 == 13 &&
-          b2PressMs_ >= 0 && b2ReleaseMs_ < 0)
-        b2ReleaseMs_ = nowMs;
-      return tag;
-    }
-    if ((status & 0x0F) == 0 && press && data1 == 12) {  // B1 No
-      bool had = candidateSince_ >= 0 || b2PressMs_ >= 0 || armed_;
-      std::string state = pressState();
-      clearAll();
-      return had ? "cleared-b1(" + state + ")" : tag;
-    }
-    if ((status & 0x0F) == 0 && press && data1 == 13) {  // B2
-      if (armed_) {
-        std::string state = pressState();
-        clearAll();
-        return "b2-press(" + state + ") cleared-other-rx";
-      }
-      if (candidateSince_ < 0) {
-        std::string miss = takeNearMiss();
-        return (miss.empty() ? "" : miss + " ") +
-               "b2-no-candidate(candidate=closed)";
-      }
-      b2PressMs_ = nowMs;
-      b2ReleaseMs_ = -1;
-      b2Confirmed_ = false;
-      txSinceB2_ = 0;
-      return "b2-recorded(candidate=open)";
-    }
-    if ((status & 0x0F) == 0 && press && data1 == 14) {  // B3 Yes
-      if (armed_) {
-        std::string state = pressState();
-        clearAll();
-        return "b3-press(" + state + ") cleared-other-rx";
-      }
-      if (candidateSince_ >= 0 && b2PressMs_ >= 0 &&
-          b2ReleaseMs_ >= 0 && txSinceB2_ < kMaxTxEventsAfterB2 &&
-          nowMs - b2PressMs_ <= kB2RecordMs) {
-        clearAll();
-        armed_ = true;
-        armedUntilMs_ = nowMs + kArmMs;
-        return "armed(candidate=open b2=recorded)";
-      }
-      bool had = candidateSince_ >= 0 || b2PressMs_ >= 0;
-      std::string state = pressState();
-      std::string miss = candidateSince_ < 0 ? takeNearMiss() : "";
-      clearAll();
-      std::string result = had ? "b3-no-reboot-record(" + state + ")"
-                               : "b3-no-candidate(candidate=closed)";
-      return (miss.empty() ? "" : miss + " ") + result;
-    }
-    // Any other press/CC: the user is doing something else.
-    bool had = candidateSince_ >= 0 || b2PressMs_ >= 0 || armed_;
-    clearAll();
-    return had ? "cleared-other-rx" : tag;
-  }
-
-  std::string tick(int64_t nowMs) {
-    std::string tag = expire(nowMs);
-    if (nearMissOff_ >= 0 && candidateSince_ < 0 &&
-        nowMs - nearMissMs_ > kBurstWindowMs) {
-      std::string miss = takeNearMiss();
-      tag += (tag.empty() ? "" : " ") + miss;
-    }
-    if (b2PressMs_ >= 0 && b2ReleaseMs_ >= 0 && !b2Confirmed_ &&
-        nowMs - b2ReleaseMs_ >= kQuietConfirmMs &&
-        txSinceB2_ < kMaxTxEventsAfterB2) {
-      b2Confirmed_ = true;
-      return "b2-confirmed";
-    }
-    return tag;
-  }
-  bool candidateOpen() const { return candidateSince_ >= 0; }
-  bool b2Recorded() const { return b2PressMs_ >= 0; }
-  bool b2Confirmed() const { return b2Confirmed_; }
-  bool rebootArmed(int64_t nowMs) {
-    expire(nowMs);
-    return armed_;
-  }
-  // One-shot: only a converted poweroff call consumes the arm.
-  bool consumeRebootArm(int64_t nowMs) {
-    if (!rebootArmed(nowMs)) return false;
-    armed_ = false;
-    armedUntilMs_ = -1;
-    return true;
-  }
-
- private:
-  struct TxEvent { int64_t t; int note; bool on; };
-  std::string pressState() const {
-    return std::string("candidate=") +
-           (candidateSince_ >= 0 ? "open" : "closed") +
-           " b2=" + (b2PressMs_ >= 0 ? "recorded" : "none") +
-           " txAfterB2=" + std::to_string(txSinceB2_) +
-           " armed=" + (armed_ ? "true" : "false");
-  }
-  void clearNearMiss() {
-    nearMissOff_ = nearMissOn_ = -1;
-    nearMissMs_ = -1;
-  }
-  std::string takeNearMiss() {
-    if (nearMissOff_ < 0) return "";
-    std::string out = "near-miss(off=" +
-                      std::to_string(nearMissOff_) + " on=" +
-                      std::to_string(nearMissOn_) + " need-off=" +
-                      std::to_string(kLedOffBurstNotes) +
-                      " max-on=" +
-                      std::to_string(kLedOffBurstMaxOnNotes) + ")";
-    clearNearMiss();
-    return out;
-  }
-  void clearAll() {
-    clearNearMiss();
-    candidateSince_ = -1;
-    b2PressMs_ = b2ReleaseMs_ = -1;
-    b2Confirmed_ = false;
-    txSinceB2_ = 0;
-    armed_ = false;
-    armedUntilMs_ = -1;
-  }
-  std::string expire(int64_t nowMs) {
-    if (armed_ && nowMs > armedUntilMs_) {
-      clearAll();
-      return "arm-expired";
-    }
-    if (b2PressMs_ >= 0 && nowMs - b2PressMs_ > kB2RecordMs) {
-      b2PressMs_ = b2ReleaseMs_ = -1;
-      b2Confirmed_ = false;
-      txSinceB2_ = 0;
-      if (candidateSince_ >= 0 &&
-          nowMs - candidateSince_ > kCandidateMs) {
-        clearAll();
-        return "candidate-expired";
-      }
-      return "b2-record-expired";
-    }
-    if (candidateSince_ >= 0 &&
-        nowMs - candidateSince_ > kCandidateMs) {
-      clearAll();
-      return "candidate-expired";
-    }
-    return "";
-  }
-  void pruneTx(int64_t nowMs) {
-    size_t keep = 0;
-    for (size_t i = 0; i < txWindow_.size(); ++i)
-      if (nowMs - txWindow_[i].t <= kBurstWindowMs)
-        txWindow_[keep++] = txWindow_[i];
-    txWindow_.resize(keep);
-  }
-  int distinctTx(bool on) const {
-    bool seen[128] = {};
-    int n = 0;
-    for (const TxEvent& e : txWindow_)
-      if (e.on == on && e.note >= 0 && e.note < 128 &&
-          !seen[e.note]) {
-        seen[e.note] = true;
-        ++n;
-      }
-    return n;
-  }
-  std::vector<TxEvent> txWindow_;
-  int64_t candidateSince_ = -1;
-  int64_t b2PressMs_ = -1;
-  int64_t b2ReleaseMs_ = -1;
-  bool b2Confirmed_ = false;
-  int txSinceB2_ = 0;
-  bool armed_ = false;
-  int64_t armedUntilMs_ = -1;
-  int nearMissOff_ = -1;
-  int nearMissOn_ = -1;
-  int64_t nearMissMs_ = -1;
-};
-
 // Parse surface bytes into MIDI triples. Measured transport is
 // 32-byte records (00 03 header, MIDI at offset 16); raw MIDI
 // byte streams are also accepted, because the tx LED format was
@@ -872,7 +578,7 @@ inline std::vector<PadRgbEvent> parseSysExPadRgb(const uint8_t* data,
 }
 
 // Pass-through surface telemetry snapshot (panel <-> stock):
-// populated for every boot even when Reboot B2 stays disabled.
+// populated for every boot; observation only, never alters bytes.
 struct SurfaceSnapshot {
   int txLeds[128];
   bool padRgbSeen[16];
@@ -904,150 +610,6 @@ struct SurfaceSnapshot {
     }
   }
 };
-
-// ---- Final poweroff -> reboot rewrite (0.3.18) ----
-// Only recognised poweroff forms are rewritten; anything else
-// (already reboot, unknown command, shell metacharacters or
-// quotes in a system() string) returns false and the original
-// call runs unchanged. Conversion happens only while the
-// PowerPromptReboot arm is live (shim checks + consumes it).
-inline bool rewritePowerArgv(const std::vector<std::string>& argv,
-                             std::vector<std::string>& out);
-inline bool rewritePowerCommandString(const std::string& cmd,
-                                      std::string& out) {
-  // Refuse anything shell-complex: no guessing inside quotes,
-  // pipelines, substitutions or compound commands.
-  if (cmd.find_first_of(";|&<>`$()\"'\\") != std::string::npos)
-    return false;
-  std::vector<std::string> tokens;
-  size_t pos = 0;
-  while (pos < cmd.size()) {
-    size_t sp = cmd.find_first_of(" \t\r\n", pos);
-    if (sp == std::string::npos) sp = cmd.size();
-    if (sp > pos) tokens.push_back(cmd.substr(pos, sp - pos));
-    pos = sp + 1;
-  }
-  if (tokens.empty()) return false;
-  size_t head = 0;
-  while (head < tokens.size() &&
-         (tokens[head] == "exec" ||
-          (tokens[head].find('=') != std::string::npos &&
-           tokens[head].find('/') == std::string::npos &&
-           tokens[head][0] != '-')))
-    ++head;  // leading exec / VAR=value prefixes stay as-is
-  if (head >= tokens.size()) return false;
-  std::vector<std::string> rest(tokens.begin() + head, tokens.end());
-  std::vector<std::string> rewritten;
-  if (!rewritePowerArgv(rest, rewritten)) return false;
-  out.clear();
-  for (size_t i = 0; i < head; ++i) out += tokens[i] + " ";
-  for (size_t i = 0; i < rewritten.size(); ++i) {
-    if (i) out += " ";
-    out += rewritten[i];
-  }
-  return true;
-}
-inline bool rewritePowerArgv(const std::vector<std::string>& argv,
-                             std::vector<std::string>& out) {
-  if (argv.empty() || argv[0].empty()) return false;
-  std::string base = pathBasename(argv[0]);
-  out = argv;
-  if (base == "sudo" && argv.size() > 1) {
-    std::vector<std::string> rest(argv.begin() + 1, argv.end());
-    std::vector<std::string> rewritten;
-    if (!rewritePowerArgv(rest, rewritten)) return false;
-    out.assign(1, argv[0]);
-    out.insert(out.end(), rewritten.begin(), rewritten.end());
-    return true;
-  }
-  if (base == "poweroff" || base == "halt") {
-    std::string dir = pathDirname(argv[0]);
-    out[0] = (argv[0].find('/') == std::string::npos)
-                 ? "reboot"
-                 : (dir == "/" ? "/reboot" : dir + "/reboot");
-    // Stock final call is poweroff -w (wtmp-only). Keeping -w
-    // would make reboot -w, which also only writes wtmp and
-    // never reboots; strip wtmp-only flags, keep the rest.
-    std::vector<std::string> kept;
-    kept.push_back(out[0]);
-    for (size_t i = 1; i < out.size(); ++i) {
-      std::string a = out[i];
-      if (a == "-w" || a == "--wtmp-only") continue;
-      if (a.size() > 2 && a[0] == '-' && a[1] != '-') {
-        std::string f = "-";
-        for (size_t j = 1; j < a.size(); ++j)
-          if (a[j] != 'w') f += a[j];
-        if (f == "-") continue;
-        a = f;
-      }
-      kept.push_back(a);
-    }
-    out = kept;
-    return true;
-  }
-  if (base == "systemctl") {
-    for (size_t i = 1; i < argv.size(); ++i) {
-      if (argv[i] == "poweroff" || argv[i] == "halt") {
-        out[i] = "reboot";
-        return true;
-      }
-      if (!argv[i].empty() && argv[i][0] != '-') return false;
-    }
-    return false;
-  }
-  if (base == "shutdown") {
-    bool reboot = false;
-    for (size_t i = 1; i < argv.size(); ++i) {
-      const std::string& a = argv[i];
-      if (a == "--reboot") reboot = true;
-      if (a == "--halt" || a == "--poweroff") {
-        out[i] = "--reboot";
-        return true;
-      }
-      if (a.size() > 1 && a[0] == '-' && a[1] != '-') {
-        if (a.find('r') != std::string::npos) reboot = true;
-        size_t h = a.find_first_of("hHP");
-        if (h != std::string::npos) {
-          out[i][h] = 'r';
-          return true;
-        }
-      }
-    }
-    if (reboot) return false;
-    // Bare `shutdown now` / `shutdown +0` powers off on systemd.
-    out.insert(out.begin() + 1, "-r");
-    return true;
-  }
-  if ((base == "init" || base == "telinit") && argv.size() > 1 &&
-      argv[1] == "0") {
-    out[1] = "6";
-    return true;
-  }
-  if ((base == "sh" || base == "bash" || base == "dash") &&
-      argv.size() >= 3 && argv[1] == "-c") {
-    std::string inner;
-    if (!rewritePowerCommandString(argv[2], inner)) return false;
-    out[2] = inner;
-    return true;
-  }
-  return false;
-}
-// Program path to exec after a rewrite: the rewritten argv[0]
-// when it carries a directory, the original directory with the
-// new basename, else the original program (systemctl/shutdown/
-// init keep their binary; only the verb changed).
-inline std::string rewrittenProgramPath(
-    const std::string& program,
-    const std::vector<std::string>& origArgv,
-    const std::vector<std::string>& newArgv) {
-  if (origArgv.empty() || newArgv.empty() ||
-      origArgv[0] == newArgv[0])
-    return program;
-  if (newArgv[0].find('/') != std::string::npos) return newArgv[0];
-  std::string dir = pathDirname(program);
-  if (program.find('/') == std::string::npos) return newArgv[0];
-  return dir == "/" ? "/" + newArgv[0] : dir + "/" + newArgv[0];
-}
 
 class Helper {
  public:
@@ -1262,7 +824,6 @@ class Helper {
     padBankLeaseUntilMs_=nowMs+kPadBankLeaseMs;
     if(padBankHeld_) return {true,"PAD BANK already held; lease renewed"};
     if(!held_.empty()) return {false,"synthetic press already held; one action only"};
-    if(shiftHeld_) return {false,"SHIFT+PAD BANK not measured; refusing to guess"};
     queueRecord(0x90,kPadBankNote,127,nowNs); padBankHeld_=true; padBankDownMs_=nowMs; padBankUpPending_=false; padBankWatchdogReleased_=false;
     return {true,"PAD BANK down queued and held under lease (measured ch1 note 35; hardware verify pending)"};
   }
@@ -1271,17 +832,13 @@ class Helper {
   // Synthetic physical pad (0.3.19): measured ch10 note,
   // press 0x99, release 0x89 after the tap hold (physical
   // holds measured 47-132 ms; 120 ms matches buttons).
-  // SHIFT+PAD stays refused until separately proven.
+  // SHIFT+PAD and PAD BANK pads 9-16 are sent as-is (no block).
   Result queuePad(int pad, int velocity, int64_t nowMs,
                   int64_t nowNs = 0) {
     Result gate = gateCheck(nowMs);
     if (!gate.applied) return gate;
     int note = measuredPadNote(pad);
     if (note < 0) return {false, "pad must be 1-16"};
-    if (shiftHeld_)
-      return {false, "SHIFT+PAD not measured; refusing to guess"};
-    if (padBankHeld_ && pad > 8)
-      return {false, "PAD BANK held: pads 9-16 refused; stock lights pads 1-8 for banks A-H"};
     if (padBankHeld_ && nowMs - padBankDownMs_ < kPadBankSettleMs)
       return {false, "PAD BANK held: wait 400 ms for bank-choice display before pad"};
     if (!held_.empty())
@@ -1311,10 +868,18 @@ class Helper {
     return {true, "synthetic double STOP queued via helper "
                   "(230 ms measured interval; hardware verify pending)"};
   }
-  Result queueSequenceFlash(const std::string& /*name*/) {
-    return {false,
-            "device sequence flash not pinned: display takeover "
-            "route unmeasured on this unit; companion flash is interim"};
+  // Device sequence flash route (0.3.34): publish the sequence
+  // name to the wingman sequence-flash state file so the unit-side
+  // screen/companion can show it. No display takeover is guessed.
+  Result queueSequenceFlash(const std::string& name) {
+    const char* env = std::getenv("WINGMAN_SEQUENCE_FLASH_PATH");
+    std::string path = (env && *env) ? env : "/tmp/wingman-sequence-flash";
+    FILE* f = std::fopen(path.c_str(), "w");
+    if (!f)
+      return {false, "sequence flash state file could not be written: " + path};
+    std::fprintf(f, "%s\n", name.c_str());
+    std::fclose(f);
+    return {true, "device sequence flash route sent (name=" + name + ")"};
   }
 
   // Watchdog tick (kept for callers/tests): on heartbeat expiry
@@ -1340,10 +905,8 @@ class Helper {
   const Config& config() const { return cfg_; }
 
   bool askOnceArmed() const { return helper::askOnceArmed(cfg_); }
-  bool rebootB2Armed() const { return helper::rebootB2Armed(cfg_); }
-  // Observe surface bytes passively (TX LEDs, Pad RGB SysEx, RX knobs/fader/
-  // pads/buttons) regardless of Reboot B2 arming, while keeping Reboot B2 logic
-  // and return tags strictly unchanged when disarmed.
+  // Observe surface bytes passively (TX LEDs, Pad RGB SysEx, RX
+  // knobs/fader/pads/buttons). Observation only; never alters bytes.
   const SurfaceSnapshot& surface() const { return surface_; }
   std::string feedSurfaceRx(const uint8_t* data, size_t len,
                             int64_t nowMs) {
@@ -1391,15 +954,8 @@ class Helper {
         ++surface_.seq;
       }
     }
-    if (!rebootB2Armed()) return "";
-    std::string tag;
-    for (const SurfaceEvent& e : events) {
-      std::string t = power_.feedRx(e.status, e.data1, e.data2, nowMs);
-      if (!t.empty()) tag += (tag.empty() ? "" : " ") + t;
-    }
-    std::string t = power_.tick(nowMs);
-    if (!t.empty()) tag += (tag.empty() ? "" : " ") + t;
-    return tag;
+    (void)nowMs;
+    return "";
   }
   std::string feedSurfaceTx(const uint8_t* data, size_t len,
                             int64_t nowMs) {
@@ -1442,39 +998,9 @@ class Helper {
         if (changed) ++surface_.seq;
       }
     }
-    if (!rebootB2Armed()) return bankTag;
-    std::string tag;
-    for (const SurfaceEvent& e : events) {
-      uint8_t kind = e.status & 0xF0;
-      bool on;
-      if (kind == 0xB0) {
-        // Real LED traffic is CC (0.3.18 hardware proof):
-        // value 0 = off, above 0 = on. The b0 35 heartbeat
-        // toggles about every 235 ms forever; exclude it
-        // from burst and after-B2 counting entirely.
-        if ((e.status & 0x0F) == 0 && e.data1 == 0x35) continue;
-        on = e.data2 > 0;
-      } else if (kind == 0x80 || kind == 0x90) {
-        on = kind == 0x90 && e.data2 > 0;
-      } else {
-        continue;
-      }
-      std::string t = power_.feedTxLed(e.data1, on, nowMs);
-      if (!t.empty()) tag += (tag.empty() ? "" : " ") + t;
-    }
-    if(!bankTag.empty()) tag += (tag.empty()?"":" ")+bankTag;
-    return tag;
+    (void)nowMs;
+    return bankTag;
   }
-  std::string powerTick(int64_t nowMs) {
-    return rebootB2Armed() ? power_.tick(nowMs) : "";
-  }
-  bool rebootArmLive(int64_t nowMs) {
-    return rebootB2Armed() && power_.rebootArmed(nowMs);
-  }
-  bool consumeRebootArm(int64_t nowMs) {
-    return rebootB2Armed() && power_.consumeRebootArm(nowMs);
-  }
-  const PowerPromptReboot& powerPrompt() const { return power_; }
 
  private:
   struct Held { uint8_t status; int note; int64_t releaseDueMs; };
@@ -1488,7 +1014,6 @@ class Helper {
   bool shiftWatchdogReleased_ = false;
   bool padBankHeld_=false; int64_t padBankLeaseUntilMs_=-1; int64_t padBankDownMs_=-1; bool padBankUpPending_=false; bool padBankWatchdogReleased_=false; char bankLetter_='?';
   SurfaceSnapshot surface_;
-  PowerPromptReboot power_;
 };
 
 // Config from environment (set by supervisor only when installing;

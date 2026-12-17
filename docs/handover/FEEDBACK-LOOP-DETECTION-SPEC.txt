@@ -1,0 +1,144 @@
+WingmanQOL feedback loop detection fix spec for OpenCode
+
+Kramer decision:
+1. Approved 18 Dec 2026.
+2. Build feedback loop detection and automatic route stop.
+3. Details must be clear for OpenCode to follow.
+4. No guess.
+5. No fail silent.
+6. Do not add gates without Kramer knowledge and approval.
+7. Do not decide optional scope.
+8. Do not decide implementation order.
+9. Report real, model, placeholder status plainly.
+
+Approved rule:
+1. Allow both-ways routing.
+2. Allow loopback with warning and confirm.
+3. Stop route if feedback loop is detected.
+4. Show warning after stop.
+5. Log event in Debug Black Box.
+
+Method: 3-layer detection.
+
+Layer 1: route graph cycle check before route starts.
+1. Build route graph from current routing settings.
+2. Nodes are audio sources, destinations, monitor paths, record paths, USB paths, rear input, rear output, headphone output, browser output, Audinaut path if present, and WingmanQOL routing helper path if present.
+3. Edge means audio can flow from node A to node B.
+4. Detect cycle where output can feed back into same input path.
+5. Example cycle: MPC output to PC input, PC output to MPC input, monitor path open.
+6. If cycle exists, show warning before start.
+7. Require confirm before start.
+8. Do not block route after Kramer confirms.
+9. Record cycle path in state and Debug Black Box.
+10. If route graph data is missing, say missing plainly in UI and log. Do not guess cycle state.
+
+Layer 2: level growth check while route is active.
+1. Watch input level and output level every 20 to 50 ms when audio level data exists.
+2. Track RMS level, peak level, clipping count, and time.
+3. Feedback sign: level rises for several consecutive frames and stays near clipping or sustained overload.
+4. Suggested exact starting thresholds:
+   a. Frame interval: 25 ms if available, otherwise nearest available interval and report actual interval.
+   b. Rising frames: 6 consecutive frames.
+   c. Rise amount: at least 12 dB total rise across those frames, or peak reaches -1 dBFS or higher.
+   d. Sustained overload: peak at -1 dBFS or higher for 150 ms, or clipping count increases in 3 consecutive frames.
+5. If level data does not exist, do not pretend detector is active.
+6. UI must say: Feedback level detector unavailable: no audio level data.
+7. Log missing level data in Debug Black Box.
+8. Missing level data must not silently pass as safe.
+
+Layer 3: narrowband howl check while route is active.
+1. Run small FFT on monitored audio when audio samples exist.
+2. Spectrum interval: 50 ms if available, otherwise nearest available interval and report actual interval.
+3. Feedback sign: one narrow frequency peak rises above surrounding spectrum and keeps rising.
+4. Suggested exact starting thresholds:
+   a. Peak Q greater than 10.
+   b. Peak prominence greater than 15 dB above surrounding spectrum.
+   c. Peak rising over 3 or more consecutive frames.
+   d. Peak frequency stays within plus or minus 2 percent across those frames.
+5. If audio samples do not exist, do not pretend FFT detector is active.
+6. UI must say: Feedback howl detector unavailable: no audio sample data.
+7. Log missing audio sample data in Debug Black Box.
+8. Missing audio sample data must not silently pass as safe.
+
+Stop rule:
+1. Stop route when 2 of 3 signs agree.
+2. Signs are:
+   a. Cycle route active.
+   b. Level growth or sustained overload detected.
+   c. Narrowband howl detected.
+3. Also stop route immediately if sustained clipping is detected while cycle route is active.
+4. Do not stop route on narrowband peak alone, because normal sustained note can look narrowband.
+5. Do not stop route on level rise alone unless cycle route is active or narrowband howl also agrees.
+6. After stop, set route state to stopped by feedback detector.
+7. Show warning exactly: Feedback loop detected. Route stopped.
+8. Keep route settings visible so Kramer can see what was stopped.
+9. Do not auto-restart route.
+10. User must start route again manually.
+
+Debug Black Box log fields:
+1. Time.
+2. Route name.
+3. Route direction.
+4. Cycle path, if known.
+5. Input RMS dB, if known.
+6. Output RMS dB, if known.
+7. Input peak dBFS, if known.
+8. Output peak dBFS, if known.
+9. Clipping count, if known.
+10. Peak frequency Hz, if known.
+11. Peak prominence dB, if known.
+12. Detector layers active.
+13. Detector layers unavailable and reason.
+14. Action taken.
+15. No password, token, or project audio in log.
+
+UI status:
+1. Routing page shows feedback detector status.
+2. Status values:
+   a. Feedback detector active.
+   b. Feedback detector partial: level data missing.
+   c. Feedback detector partial: audio sample data missing.
+   d. Feedback detector unavailable: no level or audio sample data.
+   e. Feedback loop detected. Route stopped.
+3. Do not show active if detector is not active.
+4. Do not hide unavailable reason.
+5. Do not add mock detector state.
+
+Tests OpenCode must run or report not run:
+1. Companion build.
+2. MCP test.
+3. C++ compile with PC tools now installed: sh, make, ninja, zig, aarch64 wrapper.
+4. C++ tests if test target exists.
+5. Supervisor tests if script exists.
+6. Helper-capture tests if script exists.
+7. Package build if package script exists.
+8. Unit test for route graph cycle detection.
+9. Unit test for level growth detector using synthetic level frames.
+10. Unit test for narrowband detector using synthetic spectrum frames, if FFT code is added.
+11. Unit test for stop rule: 2 of 3 signs stops route.
+12. Unit test for no stop on narrowband alone.
+13. Unit test for missing data status, no silent pass.
+
+Report required from OpenCode:
+1. What was built real.
+2. What is model only.
+3. What is placeholder.
+4. What detector layers are active.
+5. What detector layers are unavailable and why.
+6. Exact thresholds used.
+7. Exact tests run and raw pass or fail.
+8. Exact tests not run and reason.
+9. Package hash and size if package built.
+10. Commit hash, branch, tree clean or dirty.
+11. No merge, no install, no push unless Kramer says exact go-ahead for that action.
+12. Merge only if Kramer says exact words: merge into main.
+
+No guess rules:
+1. If audio level source is unclear, mark decision needed from Kramer.
+2. If audio sample source is unclear, mark decision needed from Kramer.
+3. If route graph nodes are unclear, list known nodes and missing nodes plainly.
+4. Do not invent unit command.
+5. Do not invent stock route.
+6. Do not claim detector active without data source.
+7. Do not claim route stopped on unit if only companion model changed.
+8. Say model-only plainly if route stop is model-only.

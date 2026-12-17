@@ -162,9 +162,9 @@ sys.stdout.write(os.read(fd, 64).hex())
 r=$(python3 -c "import sys; b=bytes.fromhex(sys.argv[1]); print('yes' if len(b)==32 and b[16:19]==bytes([0x90,7,127]) else 'no')" "$out")
 check "surface trigger SEQ press note 7" yes "$r"
 
-# 0.3.25 marker queue: rapid markers appended before one helper
+# 0.3.34 marker queue: rapid markers appended before one helper
 # poll must all be logged in order, none overwritten.
-python3 -c "import time; seq=int(time.time()*1000)*1000; open('$TMP/trigger-queue','w').write(''.join(f'surface {seq+i} capture_marker phase3_confirm_item{i}\n' for i in range(1,9)))"
+python3 -c "import time; seq=int(time.time()*1000)*1000; open('$TMP/trigger-queue','w').write(''.join(f'surface {seq+i} capture_marker status_item{i}\n' for i in range(1,9)))"
 WINGMAN_HELPER_SURFACE_PATH="$TMP/surface" \
   WINGMAN_HELPER_CAPTURE=1 WINGMAN_HELPER_CAPTURE_LOG="$TMP/queue.log" \
   WINGMAN_HELPER_ENABLE=1 WINGMAN_HELPER_SYNTH_SURFACE=1 \
@@ -178,8 +178,8 @@ select.select([fd], [], [], 1)
 os.read(fd, 64)
 os.close(fd)
 " "$TMP/surface" >/dev/null
-r=$(python3 -c "import sys; log=open(sys.argv[1]).read(); print('yes' if all(f'capture-marker phase3_confirm_item{i}' in log for i in range(1,9)) and [log.index(f'phase3_confirm_item{i}') for i in range(1,9)] == sorted(log.index(f'phase3_confirm_item{i}') for i in range(1,9)) else 'no')" "$TMP/queue.log")
-check "rapid confirmation markers queued in order" yes "$r"
+r=$(python3 -c "import sys; log=open(sys.argv[1]).read(); print('yes' if all(f'capture-marker status_item{i}' in log for i in range(1,9)) and [log.index(f'status_item{i}') for i in range(1,9)] == sorted(log.index(f'status_item{i}') for i in range(1,9)) else 'no')" "$TMP/queue.log")
+check "rapid status markers queued in order" yes "$r"
 
 # Ask-once (0.3.18): only the relaunched stock process (this
 # preloaded probe) is told the exact card-root autorun.sh does

@@ -7,8 +7,10 @@ Stock workflow stays in charge; WingmanQOL rides alongside it.
 
 - Firmware target: **1.4.0.8**
 - Project sidecar extension: `.wmqol`
-- Companion transport: network-over-USB at `192.168.155.1:7411`, no auth
-  (USB link only; anyone with USB access to the unit can use the API)
+- Companion transport: network-over-USB HTTPS at `192.168.155.1:7443`
+  (0.3.35 removed HTTP 7411 completely; the service binds HTTPS only),
+  no auth (USB link only; anyone with USB access to the unit can use
+  the API)
 - `wingman.local` (mDNS) is planned / in the service-side code
   path but **untested on the unit**. The fallback IP
   `192.168.155.1` is the reliable address; use the name only

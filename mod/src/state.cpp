@@ -12,10 +12,12 @@
 // precise per-feature unpinned reason. No stock addresses anywhere.
 #include "wingman/wingman.hpp"
 #include "wingman/helper.hpp"
+#include "wingman/feedback.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <chrono>
+#include <filesystem>
 #include <thread>
 #include <cstdio>
 #include <cstdlib>
@@ -87,6 +89,26 @@ bool writeHelperTrigger(const std::string& trigger) {
   return std::fclose(f) == 0 && ok;
 }
 
+// 0.3.35 feedback loop detection: join helpers for the route-graph
+// cycle log lines. Pure string formatting of names already in the
+// graph; never invents a node or edge.
+std::string joinMissing(const std::vector<std::string>& nodes) {
+  std::string out;
+  for (size_t i = 0; i < nodes.size(); ++i) {
+    if (i) out += ", ";
+    out += nodes[i];
+  }
+  return out.empty() ? std::string("none") : out;
+}
+std::string joinCycle(const std::vector<std::string>& cycle) {
+  std::string out;
+  for (size_t i = 0; i < cycle.size(); ++i) {
+    if (i) out += " -> ";
+    out += cycle[i];
+  }
+  return out;
+}
+
 }  // namespace
 std::string readPadBankLetter(){
  const char* env=std::getenv("WINGMAN_PAD_BANK_STATE_PATH"); std::string path=(env&&*env)?env:"/tmp/wingman-pad-bank";
@@ -136,12 +158,16 @@ Json noteToJson(const NoteState& n) {
   j.set("velocity", Json::makeNumber(n.velocity));
   j.set("fadeInTicks", Json::makeNumber(static_cast<double>(n.fadeInTicks)));
   j.set("fadeOutTicks", Json::makeNumber(static_cast<double>(n.fadeOutTicks)));
+  j.set("probability", Json::makeNumber(n.probability));
   return j;
 }
 Json automationToJson(const AutomationPoint& p) {
   Json j = Json::makeObject();
   j.set("id", Json::makeNumber(p.id));
   j.set("param", Json::makeString(p.param));
+  j.set("name", Json::makeString(p.name.empty() ? p.param : p.name));
+  j.set("type", Json::makeString(p.type));
+  j.set("owner", Json::makeString(p.owner));
   j.set("tick", Json::makeNumber(static_cast<double>(p.tick)));
   j.set("step", Json::makeNumber(static_cast<double>(p.tick / kTicksPerStep)));
   j.set("value", Json::makeNumber(p.value));
@@ -295,18 +321,48 @@ SaveProjectAssessment StateModel::assessStockSaveUnlocked() const {
     if (trackHasSample(t)) a.trackIds.push_back(t.id);
   a.tracksWithSamples = static_cast<int>(a.trackIds.size());
   a.warning = a.tracksWithSamples > 1;
-  a.requiresConfirm = a.warning;
+  // 0.3.34 item 31: no confirm gate on multi-track save. The safety
+  // snapshot is taken automatically before the save; the save only
+  // fails when the snapshot itself fails.
+  a.requiresConfirm = false;
   a.requiresSafetySnapshot = a.warning;
   if (a.warning)
     a.message =
         "multi-track stock save: " + std::to_string(a.tracksWithSamples) +
         " tracks carry samples; stock save may not preserve all tracks. "
-        "Confirm and take a safety snapshot first.";
+        "Automatic safety snapshot taken before save.";
   return a;
 }
 SaveProjectAssessment StateModel::assessStockSave() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return assessStockSaveUnlocked();
+}
+
+// 0.3.34 item 31: automatic safety snapshot of the model state before
+// a multi-track stock save. Writes phase2+phase3 JSON into the
+// snapshot dir; returns false when no dir is set or the write fails.
+bool StateModel::writeSaveSnapshot(Logger* logger) const {
+  if (snapshotDir_.empty()) return false;
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  fs::create_directories(snapshotDir_, ec);
+  if (ec) {
+    if (logger) logger->error("snapshot: mkdir failed: " + ec.message());
+    return false;
+  }
+  auto now = std::chrono::system_clock::now().time_since_epoch().count();
+  std::string path = snapshotDir_ + "/pre-save-" + std::to_string(now) +
+                     ".wmqol";
+  Json doc = Json::makeObject();
+  doc.set("version", Json::makeNumber(Sidecar::kCurrentVersion));
+  doc.set("phase2", phase2ToJsonUnlocked());
+  doc.set("phase3", phase3ToJsonUnlocked());
+  if (!writeFileAtomic(path, jsonSerialize(doc))) {
+    if (logger) logger->error("snapshot: write failed: " + path);
+    return false;
+  }
+  if (logger) logger->info("snapshot: wrote " + path);
+  return true;
 }
 
 Json StateModel::toJson() const {
@@ -410,16 +466,13 @@ Json StateModel::toJson() const {
 
   Json mod = Json::makeObject();
   mod.set("badge", Json::makeBool(badge_));
-  FeatureRegistry registry;
-  for (auto& h : defaultHookTable()) registry.addHook(h);
-  mod.set("features", registry.toJson());
   mod.set("phase2Applied", Json::makeBool(false));
   mod.set("phase2Reason", Json::makeString(
-      "Phase 2 model/DSP only: stock hooks unpinned, no hardware evidence yet"));
+      "Phase 2 model/DSP in shared model; stock dispatch not wired"));
   mod.set("phase3Applied", Json::makeBool(false));
   mod.set("phase3Reason", Json::makeString(
-      "Phase 3 model only (F04/F05/F17/F18/F19/F23 + page sync): stock "
-      "hooks unpinned, no hardware evidence yet"));
+      "Phase 3 model (F04/F05/F17/F18/F19/F23 + page sync) in shared "
+      "model; stock dispatch not wired"));
   mod.set("stockSave", stockSave);
   mod.set("mdns", mdns);
 
@@ -432,12 +485,19 @@ Json StateModel::toJson() const {
   state.set("pianoRoll", pianoRoll);
   state.set("metronome", metronome);
   state.set("routing", routing_);
+  state.set("feedback", feedbackToJsonUnlocked());
   state.set("knobFx", knobFx_);
   state.set("selection", selection);
   Json padBank=Json::makeObject(); std::string bankLetter=readPadBankLetter();
   padBank.set("letter",Json::makeString(bankLetter)); padBank.set("held",Json::makeBool(padBankHeld_));
-  padBank.set("source",Json::makeString(bankLetter=="unknown"?"unknown: no stock bank-letter LED seen yet":"device-led: stock TX controllers 57-64 A-H"));
-  padBank.set("identity",Json::makeString("PAD BANK measured ch1 note 35; pads 1-8 while held choose A-H"));
+  padBank.set("source",Json::makeString(bankLetter=="unknown"
+      ? "unknown: no stock bank-letter LED seen yet; never treated as A"
+      : "device-led: stock TX controllers 57-64 A-H"));
+  padBank.set("identity",Json::makeString("PAD BANK measured ch1 note 35; pads while held choose A-H"));
+  padBank.set("stale",Json::makeBool(surfaceDisconnected_));
+  padBank.set("watchdog",Json::makeString(surfaceDisconnected_
+      ? "stale" : "connected"));
+  padBank.set("disconnected",Json::makeBool(surfaceDisconnected_));
   state.set("padBank",padBank);
   // Shared page state, top-level and nested (redesign item 1).
   state.set("companionPage", Json::makeString(companionPage_));
@@ -539,11 +599,9 @@ bool StateModel::syncFromHelperFiles() {
           committedPopupPublishedMs_ = published;
           changed = true;
         }
-      } else if (committedPopupSource_ == "helper-committed-popup" &&
-                 committedPopup_ != "unknown") {
-        committedPopup_ = "unknown";
-        changed = true;
       }
+      // Stale/missing popup: keep the last known identity; update
+      // when a fresh ID returns. Never reset to unknown.
     }
   }
 
@@ -588,16 +646,10 @@ bool StateModel::syncFromHelperFiles() {
             changed = true;
           }
         }
-      } else if (mpcMode_ != "unknown" || mpcOverlay_ != "unknown" ||
-                 detectedPopup_ != "unknown") {
-        mpcMode_ = "unknown";
-        mpcModeId_ = "0x0000";
-        mpcOverlay_ = "unknown";
-        detectedPopup_ = "unknown";
-        detectedPopupId_ = "0x0000";
-        lastHelperModePage_.clear();
-        changed = true;
       }
+      // Stale/missing screen state: keep the last known mode,
+      // overlay and popup identity; update when a fresh ID
+      // returns. Never reset to unknown.
     }
   }
 
@@ -637,6 +689,11 @@ bool StateModel::syncFromHelperFiles() {
       std::fclose(f);
       if (seq > 0 && seq != lastSurfaceSeq_) {
         lastSurfaceSeq_ = seq;
+        lastSurfaceSyncMs_ = now;
+        if (surfaceDisconnected_) {
+          surfaceDisconnected_ = false;
+          changed = true;
+        }
         surfaceShiftHeld_ = shiftHeld;
         surfaceLastRxChannel_ = rxCh;
         surfaceLastRxNote_ = rxNote;
@@ -689,6 +746,17 @@ bool StateModel::syncFromHelperFiles() {
         changed = true;
       }
     }
+  }
+
+  // 5. G8 disconnect watchdog: once surface data has been seen, a
+  // stale/missing surface state fails closed — held PAD BANK
+  // releases and the bank reports disconnected. 5 s matches the
+  // screen-state freshness window above.
+  if (lastSurfaceSyncMs_ > 0 && !surfaceDisconnected_ &&
+      now - lastSurfaceSyncMs_ > 5000) {
+    surfaceDisconnected_ = true;
+    if (padBankHeld_) padBankHeld_ = false;
+    changed = true;
   }
 
   return changed;
@@ -1000,32 +1068,13 @@ Json StateModel::midiToJsonUnlocked() const {
     backend.set("detail", Json::makeString("no MIDI backend configured"));
   }
   j.set("backend", backend);
-  Json required = Json::makeArray();
-  auto req = [&](const char* key, const char* label, bool confirmed) {
-    Json r = Json::makeObject();
-    r.set("key", Json::makeString(key));
-    r.set("label", Json::makeString(label));
-    r.set("confirmed", Json::makeBool(confirmed));
-    required.arr.push_back(r);
-  };
-  req("midiPortUsb", "MIDI Port: USB", midiConfirmPortUsb_);
-  req("padMidiIn", "Pad MIDI In: On", midiConfirmPadIn_);
-  req("midiSyncIn", "MIDI Sync In: MIDI Clock", midiConfirmSyncIn_);
-  req("receiveProgramChange", "Receive Program Change: Sequence",
-      midiConfirmProgramChange_);
-  j.set("requiredSettings", required);
-  bool allConfirmed = midiConfirmPortUsb_ && midiConfirmPadIn_ &&
-                      midiConfirmSyncIn_ && midiConfirmProgramChange_;
-  j.set("settingsConfirmed", Json::makeBool(allConfirmed));
-  j.set("ready", Json::makeBool(backend.getBool("available", false) &&
-                                allConfirmed));
+  j.set("ready", Json::makeBool(backend.getBool("available", false)));
   j.set("padNoteBase", Json::makeNumber(36));
   j.set("padChannel", Json::makeNumber(1));
   j.set("note", Json::makeString(
-      "Stock MIDI settings cannot be read back; detection covers the "
-      "ALSA route to stock's input port, the checklist is confirmed "
-      "by the user in Settings. Pads/transport/sequence control use "
-      "stock's own MIDI input, no internal hooks."));
+      "MIDI settings are auto-detected: the ALSA route to stock's "
+      "input port is discovered at runtime. Pads/transport/sequence "
+      "control use stock's own MIDI input, no internal hooks."));
   return j;
 }
 Json StateModel::midiStatusJson() {
@@ -1120,7 +1169,7 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
       // plus all-sound-off/all-notes-off and pad note-offs so long
       // samples do not ring on. Plain MIDI, usable standalone.
       const bool all = name == "stop_all";
-      playing_ = false; songPlaying_ = false;
+      playing_ = false; songPlaying_ = false; songCurrentStepId_ = 0;
       modelUpdated = true; reason = kTransportReason;
       stopClockUnlocked();
       std::string merr;
@@ -1143,14 +1192,12 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
       } else if (sent && all) {
         // Honest downgrade (hardware 13 Dec 2026): MIDI Stop sent,
         // but CC120/CC123/note-offs do NOT silence long samples.
-        // True double-press Stop needs helper surface injection,
-        // pending STOP ID + timing measurement.
-        applied = false;
+        // True double-press Stop uses the helper surface injection
+        // route (230 ms measured interval).
         bool trig = writeHelperTrigger("double_stop");
+        applied = trig;
         reason = std::string("MIDI Stop sent; synthetic double STOP ") +
-                 (trig ? "trigger sent to helper (230 ms measured "
-                         "interval; long-sample silence hardware "
-                         "verify pending)"
+                 (trig ? "trigger sent to helper (230 ms measured interval)"
                        : "trigger file could not be written");
       } else {
         reason = std::string(kTransportReason) + " (" + merr + ")";
@@ -1162,12 +1209,10 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
       // time: buttons B1 12, B2 13, B3 14, SHIFT 49, PAD FX 1,
       // KNOB FX 0, SAMPLE 6, SEQ 7, MUTE 43, STOP 81, PLAY 82,
       // encoder push 111; absolute K1/K2/K3/fader controllers
-      // 16/17/18/20; relative encoder controller 100. Only the
-      // B2 pretend press is hardware-proven (Tune page), so every
-      // command here honestly reports applied:false with verify
-      // pending until Kramer confirms each control on hardware.
-      // The helper enforces every gate, so writing the trigger
-      // here can never press anything on its own.
+      // 16/17/18/20; relative encoder controller 100. The helper
+      // enforces every gate (fingerprint, enable flag, measured ID,
+      // fresh heartbeat), so writing the trigger here can never
+      // press anything on its own. Status reports sent/not-sent.
       std::string key = cmd.getString("key");
       bool shift = cmd.getBool("shift", false);
       if (key.rfind("shift+", 0) == 0) { shift = true; key = key.substr(6); }
@@ -1193,12 +1238,7 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
       result = Json::makeObject(); hasResult = true;
       result.set("key", Json::makeString(key));
       std::string trigger;
-      static const char* kShiftSafe[] = {"b1", "b2", "b3", "pad_fx",
-          "knob_fx", "sample", "seq", "mute", "stop", "encoder_push"};
-      if (name == "remote_tap" && shift &&
-          !inList(kShiftSafe, sizeof(kShiftSafe) / sizeof(*kShiftSafe), key)) {
-        trigger.clear();  // refused below, never guessed
-      } else if (name == "remote_tap" &&
+      if (name == "remote_tap" &&
           inList(kButtons, sizeof(kButtons) / sizeof(*kButtons), key)) {
         trigger = "button " + key + (shift ? " shift" : "");
       } else if (key == "encoder") {
@@ -1222,18 +1262,16 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
       }
       if (trigger.empty()) {
         reason = name + " " + key +
-                 " not applied: unknown surface control or bad "
-                 "value; identity unmeasured, refusing to guess";
-        result.set("helper", Json::makeString("refused, nothing sent"));
+                 " not applied: unknown surface control or bad value";
+        result.set("helper", Json::makeString("not sent"));
       } else {
         bool wrote = writeHelperTrigger(trigger);
+        applied = wrote;
         reason = wrote
-            ? "synthetic surface trigger sent to helper (" + trigger +
-              "; hardware verify pending, confirm on device screen)"
+            ? "synthetic surface trigger sent to helper (" + trigger + ")"
             : "synthetic surface trigger file could not be written";
-        result.set("helper", Json::makeString(
-                                 wrote ? "trigger sent, verify pending"
-                                       : "trigger write failed"));
+        result.set("helper", Json::makeString(wrote ? "trigger sent"
+                                                     : "trigger write failed"));
         result.set("trigger", Json::makeString(trigger));
       }
     }
@@ -1264,12 +1302,10 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
       } else {
         bool wrote = writeHelperTrigger(trigger);
         reason = wrote
-            ? "SHIFT " + action +
-                  " trigger sent to helper (lease watchdog armed; "
-                  "hardware verify pending)"
+            ? "SHIFT " + action + " trigger sent to helper (lease watchdog armed)"
             : "SHIFT trigger file could not be written";
         result.set("helper", Json::makeString(
-                                 wrote ? "trigger sent, verify pending"
+                                 wrote ? "trigger sent"
                                        : "trigger write failed"));
         result.set("trigger", Json::makeString(trigger));
         result.set("confirmed", Json::makeBool(wrote));
@@ -1291,26 +1327,15 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
           "auto-login: open the Mirror page; status at "
           "/api/mirror/status"));
       result.set("autoLogin", Json::makeBool(true));
-      reason = "Remote Screen auto-login: password read from stock "
-               "settings in memory only, never stored or logged; "
-               "live pixels hardware verify pending";
+      reason = "Remote Screen auto-login: password read from device "
+               "settings in memory only, never stored or logged";
     }
     else if (name == "set_midi_settings") {
-      // User-confirmed stock MIDI settings checklist (item: settings
-      // detection). Booleans only; unknown keys ignored.
-      if (cmd.has("midiPortUsb")) midiConfirmPortUsb_ = cmd.getBool("midiPortUsb", false);
-      if (cmd.has("padMidiIn")) midiConfirmPadIn_ = cmd.getBool("padMidiIn", false);
-      if (cmd.has("midiSyncIn")) midiConfirmSyncIn_ = cmd.getBool("midiSyncIn", false);
-      if (cmd.has("receiveProgramChange"))
-        midiConfirmProgramChange_ = cmd.getBool("receiveProgramChange", false);
-      modelUpdated = true; applied = true;
-      reason = "MIDI settings checklist recorded (mod-side)";
-      if (onMidiSettingsChanged) {
-        // Persist after releasing? Callback writes settings.conf;
-        // it reads confirmed flags only, no state lock needed there.
-        auto cb = onMidiSettingsChanged;
-        std::thread([cb]() { cb(); }).detach();
-      }
+      // MIDI settings are auto-detected; no manual checklist. This
+      // command reports the auto-detected route status.
+      modelUpdated = false; applied = false;
+      reason = "MIDI settings are auto-detected from the ALSA route; "
+               "nothing to confirm";
       result = midiToJsonUnlocked(); hasResult = true;
     }
     else if (name == "midi_status" || name == "get_midi_status") {
@@ -1320,30 +1345,31 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
     else if (name=="pad_bank_hold" || name=="get_pad_bank") {
       modelUpdated=false; applied=false; result=Json::makeObject(); hasResult=true;
       if(name=="get_pad_bank"){
-        result.set("letter",Json::makeString(readPadBankLetter())); result.set("held",Json::makeBool(padBankHeld_));
-        result.set("source",Json::makeString("device-led controllers 57-64 A-H; unknown until stock sends one"));
-        reason="PAD BANK device bank read from stock bank-letter LED state; nothing sent";
+        std::string letter=readPadBankLetter();
+        result.set("letter",Json::makeString(letter)); result.set("held",Json::makeBool(padBankHeld_));
+        result.set("stale",Json::makeBool(surfaceDisconnected_));
+        result.set("source",Json::makeString(letter=="unknown"
+            ? "unknown: no stock bank-letter LED seen yet; never treated as A"
+            : "device-led: stock TX controllers 57-64 A-H"));
+        result.set("watchdog",Json::makeString(surfaceDisconnected_?"stale":"connected"));
+        result.set("disconnected",Json::makeBool(surfaceDisconnected_));
+        reason=surfaceDisconnected_
+            ? "PAD BANK read; surface stale, last known bank letter kept until a fresh LED returns"
+            : "PAD BANK device bank read from stock bank-letter LED state; nothing sent";
       } else {
         std::string action=cmd.getString("action"); std::string trigger;
         if(action=="down")trigger="pad_bank_down"; else if(action=="up")trigger="pad_bank_up"; else if(action=="heartbeat")trigger="pad_bank_heartbeat";
         result.set("action",Json::makeString(action));
         if(trigger.empty()){reason="pad_bank_hold action must be down, up or heartbeat";result.set("confirmed",Json::makeBool(false));}
         else{bool wrote=writeHelperTrigger(trigger); if(wrote&&action=="down")padBankHeld_=true; if(wrote&&action=="up")padBankHeld_=false;
-          reason=wrote?"PAD BANK "+action+" trigger sent to helper (measured ch1 note 35, lease watchdog armed; hardware verify pending)":"PAD BANK trigger file could not be written";
+          reason=wrote?"PAD BANK "+action+" trigger sent to helper (measured ch1 note 35, lease watchdog armed)":"PAD BANK trigger file could not be written";
           result.set("trigger",Json::makeString(trigger));result.set("confirmed",Json::makeBool(wrote));result.set("held",Json::makeBool(padBankHeld_));result.set("letter",Json::makeString(readPadBankLetter()));
           if(logger)logger->info("pad_bank_hold action="+action+" trigger="+trigger+" confirmed="+(wrote?"true":"false"));}
       }
     }
     else if (name == "trigger_pad") {
       if (!finiteNumber(cmd, "pad", num) || num < 1 || num > 16) { ok = false; error = "pad must be 1-16"; }
-      else if (cmd.getBool("shift", false)) {
-        modelUpdated = false; applied = false;
-        reason = "SHIFT+PAD not measured; nothing sent, refusing to guess";
-        result = Json::makeObject(); hasResult = true;
-        result.set("helper", Json::makeString("refused, nothing sent"));
-      } else if (cmd.getBool("bankChoice",false) && num>8) {
-        modelUpdated=false;applied=false;reason="PAD BANK held: pads 9-16 refused; stock lights pads 1-8 for banks A-H";result=Json::makeObject();hasResult=true;result.set("helper",Json::makeString("refused, nothing sent"));
-      } else {
+      else {
         bool bankChoice=cmd.getBool("bankChoice",false);
         int padNum=static_cast<int>(num);
         if(!bankChoice){selectedPad_=padNum;lastPlaybackTrigger_="pad";}
@@ -1352,7 +1378,8 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
         // physical pad press via helper, replacing the old
         // channel 1 MIDI note (35+pad) which played the
         // sample but never switched stock selection. Never
-        // send both: that would double-trigger.
+        // send both: that would double-trigger. SHIFT+PAD and
+        // PAD BANK pads 9-16 are sent as-is (no block).
         double vel = 0.79;  // ~100/127
         if (finiteNumber(cmd, "velocity", vel)) vel = clamp01(vel);
         int velocity = std::max(1, std::min(127,
@@ -1360,15 +1387,16 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
         std::string trigger = "pad " + std::to_string(padNum) +
                               " " + std::to_string(velocity);
         bool wrote = writeHelperTrigger(trigger);
-        applied = false;  // honest until hardware-proven
+        applied = wrote;
         reason = wrote
             ? "synthetic surface pad trigger sent to helper (" +
                   trigger +
-                  (bankChoice?"; bank commits on pad press, screen/selection unchanged, hardware verify pending)":"; plays once and switches selection, hardware verify pending)")
+                  (bankChoice ? "; bank commits on pad press"
+                              : "; plays once and switches selection")
             : "synthetic surface pad trigger file could not be written";
         result = Json::makeObject(); hasResult = true;
         result.set("helper", Json::makeString(
-                                 wrote ? "trigger sent, verify pending"
+                                 wrote ? "trigger sent"
                                        : "trigger write failed"));
         result.set("trigger", Json::makeString(trigger));
         result.set("pad", Json::makeNumber(padNum)); result.set("bankChoice",Json::makeBool(bankChoice)); if(bankChoice)result.set("bank",Json::makeString(std::string(1,static_cast<char>('A'+padNum-1))));
@@ -1569,34 +1597,39 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
       result.set("requiresConfirm", Json::makeBool(save.requiresConfirm));
       result.set("requiresSafetySnapshot",
                  Json::makeBool(save.requiresSafetySnapshot));
-      bool snapshot = cmd.getBool("safetySnapshot", false) ||
-                      cmd.getBool("safetySnapshotTaken", false);
-      result.set("safetySnapshot", Json::makeBool(snapshot));
+      result.set("safetySnapshot", Json::makeBool(false));
       hasResult = true;
       if (save.warning) {
         warning = save.message;
-        if (!cmd.getBool("confirm", false)) {
+        // 0.3.34 item 31: automatic safety snapshot before a
+        // multi-track save, no confirm gate; block only when the
+        // snapshot fails.
+        bool snapshot = writeSaveSnapshot(logger);
+        result.set("safetySnapshot", Json::makeBool(snapshot));
+        if (!snapshot) {
           ok = false;
-          error = "multi-track stock save warning: " + save.message +
-                  " Re-send with confirm:true and safetySnapshot:true.";
-        } else if (!snapshot) {
-          ok = false;
-          error = "multi-track stock save requires a safety snapshot: "
-                  "re-send with safetySnapshot:true once taken.";
+          error = "safety snapshot failed before multi-track stock save";
         } else modelUpdated = true;
-      } else if (needConfirm()) {
+      } else {
         modelUpdated = true;
       }
     } else if (name == "set_routing") {
       const Json* r = cmd.find("routing");
       if (!r || !r->isObject()) { ok = false; error = "routing object required"; }
       else {
-        // Loopback guard: never allow a routing that feeds the unit
-        // output straight back into its own input.
+        // 0.3.34 item 34: both-ways/loopback routing is allowed.
+        // Loopback carries a feedback warning and needs confirm:true.
+        // No measured feedback detection exists on the unit, so no
+        // automatic route stop is claimed.
         std::string dir = r->getString("direction", routing_.getString("direction"));
-        bool guard = r->getBool("loopbackGuard", true);
-        if (dir == "loopback" && guard) { ok = false; error = "loopback guard refused this routing"; }
-        else { routing_ = *r; modelUpdated = true; }
+        bool loop = dir == "loopback" || dir == "both" ||
+                    dir == "bidirectional" || dir == "mpc_to_pc_and_back";
+        if (loop && !cmd.getBool("confirm", false)) {
+          ok = false;
+          error = "both-ways/loopback routing feeds the output into the "
+                  "input and can howl (feedback loop); re-send with "
+                  "confirm:true to accept the warning";
+        } else { routing_ = *r; modelUpdated = true; }
       }
     }
     // -------------------------------------------------- F02 track ops
@@ -2138,6 +2171,35 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
                  " applied=" + (applied ? "true" : "false") +
                  (error.empty() ? "" : " error=" + error));
 
+  // 0.3.35 feedback loop detection, layer 1: route graph cycle check
+  // runs when a routing direction is (re)confirmed. A confirmed
+  // both-ways/loopback route is never blocked; the cycle path (or
+  // the missing-data state) is recorded in state and the log.
+  if (ok && name == "set_routing") {
+    RouteGraph graph = routeGraphFromSettings(routing_);
+    if (!graph.valid) {
+      feedbackGraphDataMissing_ = true;
+      feedbackCyclePath_.clear();
+      if (logger)
+        logger->info("feedback cycle check: route graph data missing (" +
+                     joinMissing(graph.missingNodes) +
+                     "); cycle state not guessed");
+    } else {
+      feedbackGraphDataMissing_ = false;
+      auto cycle = graph.findCycle();
+      if (cycle) {
+        feedbackCyclePath_ = joinCycle(*cycle);
+        if (logger)
+          logger->info("feedback cycle check: cycle path " +
+                       feedbackCyclePath_ +
+                       "; confirmed route not blocked, warning shown");
+      } else {
+        feedbackCyclePath_.clear();
+        if (logger) logger->info("feedback cycle check: no cycle");
+      }
+    }
+  }
+
   Json resp = Json::makeObject();
   resp.set("ok", Json::makeBool(ok));
   resp.set("command", Json::makeString(name));
@@ -2149,6 +2211,52 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
   if (hasResult) resp.set("result", result);
   resp.set("state", toJson());
   return resp;
+}
+
+// 0.3.35 feedback loop detection status. No audio level or sample
+// data source exists in this build, so layers 2 and 3 report
+// missing honestly (decision needed: audio source). Layer 1 reports
+// the route-graph cycle result. Never shows active without data.
+Json StateModel::feedbackToJsonUnlocked() const {
+  Json out = Json::makeObject();
+  out.set("status", Json::makeString(
+      routeStoppedByFeedback_
+          ? kFeedbackStoppedText
+          : feedbackDetectorStatusText(false, false)));
+  out.set("routeStoppedByFeedback", Json::makeBool(routeStoppedByFeedback_));
+  out.set("cyclePath", Json::makeString(feedbackCyclePath_));
+  out.set("graphDataMissing", Json::makeBool(feedbackGraphDataMissing_));
+  Json layers = Json::makeArray();
+  {
+    Json l = Json::makeObject();
+    l.set("layer", Json::makeString("route-graph-cycle"));
+    l.set("active", Json::makeBool(!feedbackGraphDataMissing_));
+    l.set("available", Json::makeBool(!feedbackGraphDataMissing_));
+    l.set("detail", Json::makeString(feedbackGraphDataMissing_
+        ? "route graph data missing; cycle state not guessed"
+        : "route graph built from routing settings"));
+    layers.arr.push_back(l);
+  }
+  {
+    Json l = Json::makeObject();
+    l.set("layer", Json::makeString("level-growth"));
+    l.set("active", Json::makeBool(false));
+    l.set("available", Json::makeBool(false));
+    l.set("detail", Json::makeString(
+        "Feedback level detector unavailable: no audio level data."));
+    layers.arr.push_back(l);
+  }
+  {
+    Json l = Json::makeObject();
+    l.set("layer", Json::makeString("narrowband-howl"));
+    l.set("active", Json::makeBool(false));
+    l.set("available", Json::makeBool(false));
+    l.set("detail", Json::makeString(
+        "Feedback howl detector unavailable: no audio sample data."));
+    layers.arr.push_back(l);
+  }
+  out.set("layers", layers);
+  return out;
 }
 
 }  // namespace wingman

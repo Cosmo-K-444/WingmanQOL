@@ -53,7 +53,11 @@
 
 .PARAMETER UnitUrl
   Unit base URL written into the start script and config example.
-  Default: http://192.168.155.1:7411 (the USB-network fallback IP).
+  Default: https://192.168.155.1:7443 (the USB-network fallback IP).
+  0.3.35: the unit binds HTTPS only (HTTP 7411 removed); a plain
+  http:// URL is refused. The unit certificate is self-signed, so
+  the generated start script sets NODE_TLS_REJECT_UNAUTHORIZED=0
+  (test-only handling; affects only that process).
   wingman.local can be used here only once mDNS is proven on the
   unit; until then the IP is the reliable address.
 
@@ -78,12 +82,17 @@
 param(
     [string]$SourcePath,
     [string]$InstallRoot = (Join-Path $env:LOCALAPPDATA 'WingmanQOL\mcp'),
-    [string]$UnitUrl = 'http://192.168.155.1:7411',
+    [string]$UnitUrl = 'https://192.168.155.1:7443',
     [switch]$Mock,
     [switch]$Yes
 )
 
 $ErrorActionPreference = 'Stop'
+
+# 0.3.35: the unit binds HTTPS only; HTTP 7411 removed completely.
+if (-not $Mock -and $UnitUrl -notmatch '^https://') {
+    Write-Error "UnitUrl must start with https:// (0.3.35 removed HTTP 7411; the unit binds HTTPS only), got: $UnitUrl"
+}
 
 function Write-Step([string]$Message) {
     Write-Host ''
@@ -433,7 +442,7 @@ if (-not $SourcePath) {
     $SourcePath = Join-Path $PSScriptRoot '..\..\companion\mcp-server'
 }
 $SourcePath = [System.IO.Path]::GetFullPath($SourcePath)
-$filesToCopy = @('index.mjs', 'mock-state.mjs', 'test.mjs', 'package.json', 'README.md')
+$filesToCopy = @('index.mjs', 'test.mjs', 'package.json', 'README.md')
 
 Write-Step 'Checking source files'
 Write-Host "Source:      $SourcePath"
@@ -518,7 +527,9 @@ $envLines = ''
 if ($Mock) {
     $envLines = '$env:MOCK = ''1'''
 } else {
-    $envLines = "`$env:UNIT_URL = '$UnitUrl'"
+    # NODE_TLS_REJECT_UNAUTHORIZED=0: the unit cert is self-signed
+    # (test-only handling; only this process is affected).
+    $envLines = "`$env:UNIT_URL = '$UnitUrl'`n`$env:NODE_TLS_REJECT_UNAUTHORIZED = '0'"
 }
 if ($selectedNode.IsPortable) {
     $escapedNodePath = $selectedNode.Path -replace "'", "''"
@@ -558,7 +569,8 @@ $envBlock = $null
 if ($Mock) {
     $envBlock = [ordered]@{ MOCK = '1' }
 } else {
-    $envBlock = [ordered]@{ UNIT_URL = $UnitUrl }
+    $envBlock = [ordered]@{ UNIT_URL = $UnitUrl
+                            NODE_TLS_REJECT_UNAUTHORIZED = '0' }
 }
 $configExample = [ordered]@{
     mcpServers = [ordered]@{

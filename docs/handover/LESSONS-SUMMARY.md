@@ -1,0 +1,24 @@
+# WingmanQOL lessons summary
+
+- Zero brief mode. Plain layman full explanation, important points complete, who does what, why, expected result, failure meaning, next action buttons.
+- No optional scope or implementation order decisions by builder tools.
+- No proving gates. No adding gates without Kramer knowledge and approval.
+- Help move project forward, do not block progress.
+- No silent failure on instructed settings; verify running flags before builder run.
+- Pre-builder analysis first: exact unit routes/hooks/data paths, flag missing routes/blockers to Kramer before build, builder prompt includes route specifics.
+- Exact approved page tables must be attached/included in builder prompt, not summaries only.
+- Large prompt must use file attachment route, not command-line argument. OpenCode large prompt as argument failed silently; --file route worked.
+- One consolidated build/test run. No piecemeal builds. No re-verifying known manual/stock/prior-proven behaviour.
+- Test steps: exact button/knob, expected screen/light/sound, how to exit, what not to press; include only new functionality or truly needed new test.
+- Inspect actual interface layout before writing test steps. Do not infer panels/pages from group numbering.
+- Report every 10 minutes during builds, include errors and elapsed time, pause on missing tools/error. Monitor must actually relay reports to chat.
+- Learning checked after each builder step; append lessons; learning is not a gate.
+- CRLF preservation on Windows edits. Helper scripts outside repo where needed. Avoid inline nested-quote Python; write .py file first.
+- PC tools verified before build: make, zip, 7z, pkg-config, jq, rsync, ninja, zig, sh, aarch64-linux-gnu-g++.
+- Zig objcopy strip wrapper unreliable in one test; -s strips at link time and avoids broken objcopy step, does not fix Zig.
+- Basalt required flags: --kv nvfp4 --ple-io direct --resident-experts --resident-budget-gib 6 --max-context 262144 --adapt-swaps 12 --adapt-decay 0.97 --drafter dflash2 --fit-max-tokens. Verify every run, no rollback/change without Kramer.
+- OpenCode default model local/gpt-oss-20b; explicit basalt/swift-qwen4 required for Wingman builds.
+- Token rule: reuse winMCP token transiently until unavailable, never repeat/log/store/commit.
+- Gemini/Antigravity large output by file/branch only, not chat paste.
+- Security-flag exact go-ahead presented as button.
+- Side chats stay in side chats.

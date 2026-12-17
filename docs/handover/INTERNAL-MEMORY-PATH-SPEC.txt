@@ -1,0 +1,132 @@
+WingmanQOL internal memory user-area path fix spec for OpenCode
+
+Kramer decision:
+1. Muse checks exact internal memory user-area path first.
+2. No guess.
+3. No fail silent.
+4. File Internal tab must not fake internal memory with card folder named Internal.
+5. Read card plus internal memory user area.
+6. Write only WingmanQOL folder, project sidecars, chosen import folder on card or internal user area.
+7. Block stock system, root autorun, internal system writes.
+
+Evidence found:
+1. MPC Sample internal data partition is data area, reported as data = /var/lib for projects in public partition map.
+2. Live unit evidence in WingmanQOL capture shows stock temp project files under /data/TempProjects/Temp-Project_[ProjectData]/.
+3. Card project evidence shows /media/MPC Sample/MPC-Sample/Projects/<name>_[ProjectData]/ on SD card.
+4. Akai guide says Load Project User category includes user-saved projects on internal drive.
+5. Akai guide says Save Project copies locally stored files to new location, either internal or external.
+6. Exact internal user Projects/Samples folder names are not proven by current repo evidence alone.
+
+Exact rule for OpenCode:
+1. Internal root candidate is /data.
+2. Do not use card-root-relative Internal path.
+3. Do not treat /data as fully writable user area.
+4. Treat /data as internal root that must be filtered by allow-list.
+5. Discover actual top-level folders under /data at runtime.
+6. Report discovered top-level folder names in Debug Black Box, without file contents.
+7. Allow read only from discovered user-area folders.
+8. Allow write only to WingmanQOL folder, project sidecars, and chosen import folder inside allowed user-area folders.
+9. Block all other internal writes.
+
+Allowed internal user-area folder names, only if they exist under /data:
+1. Projects
+2. Samples
+3. User
+4. MPC-Sample
+5. MPC-Sample/Projects
+6. MPC-Sample/Samples
+7. MPC-Sample/Projects/User
+8. MPC-Sample/Samples/User
+9. Projects/User
+10. Samples/User
+11. WingmanQOL
+
+Read-only internal evidence folder:
+1. TempProjects may be read only for current temp project evidence if needed.
+2. Do not write to TempProjects from File page.
+3. Do not delete, move, or rename TempProjects files from File page.
+4. Hide TempProjects from normal File Internal list unless Kramer later decides show it.
+
+Blocked internal areas:
+1. /factory
+2. rootfs
+3. content factory library
+4. /usr
+5. /etc
+6. /bin
+7. /sbin
+8. /lib
+9. /boot
+10. /recovery
+11. Any stock system folder under /data not in allow-list
+12. Root autorun.sh on card
+13. Stock system files on card
+
+File page behaviour:
+1. Card tab lists card root, hiding autorun/system by default.
+2. Internal tab lists allowed folders under /data only.
+3. If /data does not exist or cannot be read, Internal tab shows: Internal memory unavailable: /data not readable.
+4. If /data exists but no allowed user folder exists, Internal tab shows: Internal memory user area not found. No allowed Projects or Samples folder under /data.
+5. Do not show empty fake Internal folder.
+6. Do not fall back to card folder named Internal.
+7. Search, sort, filter, preview, load, import, export, copy, move, rename, delete, new folder must respect allow-list.
+8. Delete, move, restore, overwrite require confirm.
+9. Write outside allow-list must fail with plain reason.
+10. Read outside allow-list must fail with plain reason, except TempProjects read-only evidence rule above.
+
+Path guard implementation steps:
+1. Normalize path before check.
+2. Resolve .. and . segments before check.
+3. Reject path traversal outside allowed root.
+4. Reject symlink escape outside allowed root if symlink target can be resolved.
+5. If symlink target cannot be resolved, block write and report reason.
+6. Card allowed root is detected card mount, not hard-coded label only.
+7. Internal allowed root is /data plus allow-list subfolder.
+8. WingmanQOL folder write allowed on card and internal WingmanQOL folder if present or created by WingmanQOL.
+9. Project sidecar write allowed beside project file inside allowed Projects folder.
+10. Chosen import folder write allowed only after user chooses folder inside allowed area.
+
+Discovery report required:
+1. OpenCode must add Debug Black Box fields:
+   a. Card mount path.
+   b. Internal root path checked.
+   c. Internal top-level folder names discovered.
+   d. Internal allowed folders found.
+   e. Internal blocked folders skipped count.
+   f. Internal tab status.
+2. Do not log file contents.
+3. Do not log password or token.
+4. Do not log project audio.
+
+Tests OpenCode must run or report not run:
+1. Companion build.
+2. MCP test.
+3. C++ compile with PC tools now installed.
+4. Path guard unit test: card Internal folder is not used as internal memory.
+5. Path guard unit test: /data/Projects allowed if exists in test fixture.
+6. Path guard unit test: /data/Samples/User allowed if exists in test fixture.
+7. Path guard unit test: /data/TempProjects write blocked.
+8. Path guard unit test: /factory write blocked.
+9. Path guard unit test: ../ escape blocked.
+10. Path guard unit test: symlink escape blocked or reported.
+11. File Internal unavailable message test.
+12. Package build if package script exists.
+
+Report required from OpenCode:
+1. Exact internal root used.
+2. Exact allow-list used.
+3. Exact blocked areas.
+4. Whether card Internal fallback removed.
+5. Internal tab unavailable messages.
+6. Tests run and raw pass or fail.
+7. Tests not run and reason.
+8. Commit hash, branch, tree clean or dirty.
+9. No merge, no install, no push unless Kramer says exact go-ahead.
+10. Merge only if Kramer says exact words: merge into main.
+
+No guess rules:
+1. Do not claim exact internal Projects path until runtime discovery or unit evidence proves it.
+2. Do not create stock Projects/Samples folders on internal memory unless Kramer decides.
+3. Do not write to /data root directly.
+4. Do not expose system folders in File page.
+5. Do not silently fall back to card.

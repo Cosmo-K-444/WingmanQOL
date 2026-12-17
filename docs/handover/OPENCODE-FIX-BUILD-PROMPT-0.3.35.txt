@@ -1,0 +1,60 @@
+WingmanQOL OpenCode fix build prompt
+
+Kramer decisions from deviation review, 18 Dec 2026:
+1. Feedback loop detection method approved. Use spec file wingmanqol-0.3.35-feedback-loop-detection-spec.txt.
+2. HTTP 7411 remove completely. Use spec file wingmanqol-0.3.35-http-7411-removal-spec.txt.
+3. Remote Screen Settings exact path checked. Use spec file wingmanqol-0.3.35-remote-screen-settings-path-spec.txt.
+4. Internal memory path checked. Use spec file wingmanqol-0.3.35-internal-memory-path-spec.txt.
+5. Page control tables prepared. Use file wingmanqol-0.3.35-page-control-tables-opencode.txt.
+6. Table fix approved in next OpenCode fix build.
+7. Decision-needed controls handling approved by Kramer 18 Dec 2026: state exact missing route per control, Muse reviews missing routes and recommends route per control, Kramer decides only where route choice changes behaviour or scope. Do not remove control. Do not label optional. Do not add gate.
+
+Standing rules:
+1. No optional scope decision by Muse, Gemini, OpenCode, or subagent.
+2. No implementation order decision by Muse, Gemini, OpenCode, or subagent.
+3. No proving gates.
+4. No adding gates without Kramer knowledge and approval.
+5. No guess.
+6. No fail silent.
+7. Build listed scope in one consolidated build.
+8. Report real, model, placeholder, decision-needed status plainly.
+9. No merge unless Kramer says exact words: merge into main.
+10. No install unless Kramer says exact go-ahead install.
+11. No push unless Kramer says exact go-ahead push.
+12. OpenCode learning always: check prior lessons applied, append new lessons, report verdict.
+
+Base:
+1. Branch opencode-phase3-review-20261217.
+2. Base commit f3aeb8661df531c9d1a5f42f8b38183a2bd9c86b.
+3. Version decision needed from Kramer if not stated in run instruction. Do not guess version.
+4. PC tools now installed: make, zip, 7z, pkg-config, jq, rsync, ninja, zig, sh, bash, aarch64 wrapper.
+5. Zig objcopy strip-all failed earlier. Use compile/link -s where strip needed, or report exact strip failure. Do not claim strip works from wrapper alone.
+
+Fix scope:
+1. Feedback loop detection and automatic route stop.
+2. HTTP 7411 removal completely, Companion/API/MCP HTTPS only.
+3. Remote Screen exact message and device steps, no Companion password entry.
+4. Internal memory /data allow-list mapping, no card Internal fallback.
+5. Page control tables check and fix every page.
+6. Decision-needed controls exact missing route list.
+7. C++ compile verification.
+8. C++ tests, supervisor tests, helper-capture tests.
+9. Companion build.
+10. MCP test over HTTPS.
+11. Package build with hash and size.
+12. Version labels check.
+
+Report required:
+1. Commit hash, branch, tree clean or dirty.
+2. Files changed count.
+3. Per deviation item result.
+4. Per page missing/model/placeholder/decision-needed controls.
+5. Exact tests run and raw pass or fail.
+6. Exact tests not run and reason.
+7. Package hash and size.
+8. Remaining 7411 references and reason.
+9. Feedback detector layers active/unavailable and thresholds.
+10. Internal allowed folders found and unavailable status.
+11. Remote Screen message and steps exact.
+12. Learning verdict.
+13. Next action needs Kramer exact cue.

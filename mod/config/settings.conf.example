@@ -1,4 +1,4 @@
-# WingmanQOL settings (0.3.32). Copy to WingmanQOL/settings.conf on the card.
+# WingmanQOL settings (0.3.35). Copy to WingmanQOL/settings.conf on the card.
 # Unknown keys are preserved. Bad lines are ignored, not fatal.
 
 # The one harmless Phase 0 toggle: overlay badge on/off.
@@ -8,19 +8,17 @@ overlay.badge=true
 # the USB network link (192.168.155.1); anyone with USB access to the
 # unit can use the API.
 service.enabled=true
-service.port=7411
 service.bind=0.0.0.0
 
-# HTTPS companion (0.3.14): same companion + API over HTTPS so the
-# browser gets a secure context and can prompt for audio-input
-# permission (plain HTTP on 192.168.155.1 cannot). HTTP on 7411
-# stays for API/MCP clients. The certificate is self-signed,
+# HTTPS companion (0.3.35): the service binds HTTPS only. HTTP port
+# 7411 is removed completely; the service never falls back to HTTP in
+# any mode (service off, https off, or no libssl on the unit: no port
+# is bound, /api/tls/status says so). HTTPS gives the browser a secure
+# context for audio-input permission. The certificate is self-signed,
 # generated on this unit on first HTTPS start (never shipped or
-# shared), stored under WingmanQOL/tls/ and reused; the browser
-# will show a trust warning the first time -- accept the exception
-# for 192.168.155.1. Uses the unit's OpenSSL via dlopen; if no
-# usable libssl exists on the unit, HTTPS stays off and
-# /api/tls/status says so while HTTP keeps serving.
+# shared), stored under WingmanQOL/tls/ and reused; the browser will
+# show a trust warning the first time -- accept the exception for
+# 192.168.155.1. Uses the unit's OpenSSL via dlopen.
 service.https_enabled=true
 service.https_port=7443
 
@@ -53,11 +51,11 @@ helper.synthetic_surface=false
 helper.synthetic_b2=false
 helper.b2_note=13
 
-# Ask-once + Reboot B2. Both default ON when the key is
-# absent or true, because installs preserve your existing
-# settings.conf (which predates these keys) -- same rule as
-# capture preload and usb.fixed_mac below. Set false to turn
-# either off, then reboot; any other value is treated as off.
+# Ask-once. Defaults ON when the key is absent or true,
+# because installs preserve your existing settings.conf
+# (which predates this key) -- same rule as capture preload
+# and usb.fixed_mac below. Set false to turn it off, then
+# reboot; any other value is treated as off.
 # Ask-once: the stock app relaunched by WingmanQOL no longer
 # asks the autorun question a second time. Only that
 # relaunched process is told the card-root autorun.sh does
@@ -66,9 +64,6 @@ helper.b2_note=13
 # boot still asks as usual. Off = second prompt returns
 # (answer No; the duplicate guard refuses a second launch).
 helper.ask_once=true
-# Reboot B2 held until after all phases complete (0.3.32):
-# code disabled, any value ignored, stock prompt only.
-helper.reboot_b2=false
 
 # Helper popup-read (0.3.32 crash fix): companion follows
 # Time Correct, Project Save and Sample Save popups read-

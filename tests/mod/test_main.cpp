@@ -11,6 +11,7 @@
 #include "wingman/wingman.hpp"
 #include "wingman/helper.hpp"
 #include "wingman/remote_screen.hpp"
+#include "wingman/feedback.hpp"
 #include <cstdlib>
 #include <cstring>
 #include <cmath>
@@ -110,11 +111,11 @@ int main() {
                     "overlay.badge=true\n"
                     "future.feature.level=7\n"
                     "bad line without equals\n"
-                    "service.port=7411\n");
+                    "legacy.example.key=1\n");
     Settings s;
     s.load(path);
     CHECK(s.getBool("overlay.badge", false), "badge reads true");
-    CHECK(s.unknownKeyCount({"overlay.badge", "service.port"}) == 1,
+    CHECK(s.unknownKeyCount({"overlay.badge", "legacy.example.key"}) == 1,
           "one unknown key counted");
     s.setBool("overlay.badge", false);
     s.set("service.enabled", "true");
@@ -530,7 +531,9 @@ int main() {
           "chop_assign empty slice refused");
   }
 
-  // ---- Phase 2: multi-track stock-save warning logic
+  // ---- Phase 2: multi-track stock-save auto-snapshot logic
+  // (0.3.34 item 31: no confirm gate; snapshot automatic; block only
+  // when the snapshot fails)
   {
     StateModel state;
     CHECK(!state.assessStockSave().warning, "no samples: no save warning");
@@ -539,28 +542,31 @@ int main() {
     runCmd(state, "{\"command\":\"add_note\",\"track\":1,\"pad\":1,\"step\":0}");
     CHECK(!state.assessStockSave().warning,
           "one track with samples: no warning");
-    Json resp = runCmd(state, "{\"command\":\"save_project\",\"confirm\":true}");
-    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
-              !resp.find("result")->getBool("warning"),
-          "single-track save: confirm only, model-only");
+    Json resp = runCmd(state, "{\"command\":\"save_project\"}");
+    CHECK(resp.getBool("ok") && !resp.find("result")->getBool("warning"),
+          "single-track save: no confirm needed");
     runCmd(state, "{\"command\":\"assign_sample_to_pad\",\"pad\":2,"
                   "\"sample\":\"snare.wav\",\"confirm\":true}");
     runCmd(state, "{\"command\":\"add_note\",\"track\":2,\"pad\":2,\"step\":4}");
     SaveProjectAssessment a = state.assessStockSave();
-    CHECK(a.warning && a.tracksWithSamples == 2 && a.requiresConfirm &&
+    CHECK(a.warning && a.tracksWithSamples == 2 && !a.requiresConfirm &&
               a.requiresSafetySnapshot && a.trackIds.size() == 2,
-          "two tracks with samples: warning + confirm + snapshot required");
-    resp = runCmd(state, "{\"command\":\"save_project\",\"confirm\":true}");
+          "two tracks with samples: warning + auto snapshot, no confirm");
+    // No snapshot dir set: the snapshot fails, save fails closed.
+    resp = runCmd(state, "{\"command\":\"save_project\"}");
     CHECK(!resp.getBool("ok") && resp.has("warning") &&
-              resp.find("result")->getBool("requiresSafetySnapshot") &&
               resp.getString("error").find("safety snapshot") != std::string::npos,
-          "multi-track save without snapshot flag refused with warning");
-    resp = runCmd(state, "{\"command\":\"save_project\",\"safetySnapshot\":true}");
-    CHECK(!resp.getBool("ok"), "multi-track save without confirm refused");
-    resp = runCmd(state, "{\"command\":\"save_project\",\"confirm\":true,"
-                         "\"safetySnapshot\":true}");
-    CHECK(resp.getBool("ok") && !resp.getBool("applied") && resp.has("warning"),
-          "multi-track save with confirm+snapshot ok, still applied:false");
+          "multi-track save blocked when snapshot fails");
+    // With a snapshot dir: save proceeds without confirm, snapshot written.
+    state.setSnapshotDir("test-snapshot-tmp");
+    resp = runCmd(state, "{\"command\":\"save_project\"}");
+    CHECK(resp.getBool("ok") && resp.find("result")->getBool("safetySnapshot"),
+          "multi-track save with auto snapshot ok, no confirm");
+    int snaps = 0;
+    for (const auto& e : fs::directory_iterator("test-snapshot-tmp"))
+      if (e.path().extension() == ".wmqol") snaps++;
+    CHECK(snaps == 1, "snapshot file written before multi-track save");
+    fs::remove_all("test-snapshot-tmp");
     Json s = state.toJson();
     CHECK(s.find("mod")->find("stockSave")->getBool("warning"),
           "stock-save warning visible in state");
@@ -760,7 +766,6 @@ int main() {
   {
     ServiceConfig config;
     config.cardRoot = root;
-    config.port = 0;
     Logger logger(root + "/WingmanQOL/logs/wingman.log");
     Service service(config, &logger);
 
@@ -1003,39 +1008,15 @@ int main() {
     CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
               resp.find("result")->find("items")->arr.size() == 8 &&
               resp.find("result")->find("items")->arr[7]
-                      .getString("status") == "partial-route",
-          "0.3.25 phase3_status lists items 1-8 honestly");
-    resp = runCmd(state, "{\"command\":\"capture_pad_bank\"}");
-    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
-              resp.find("result")->getBool("identityMeasured"),
-          "0.3.25 capture_pad_bank identity measured ch1 note35");
-    resp = runCmd(state, "{\"command\":\"phase3_capture\",\"item\":6}");
-    CHECK(resp.getBool("ok") && !resp.getBool("applied") && resp.find("result")->getString("marker")=="phase3_item6" && resp.find("result")->getString("actions").find("ERASE")!=std::string::npos,
-          "0.3.25 phase3_capture item6 marker/actions/evidence");
-    CHECK(!runCmd(state, "{\"command\":\"phase3_capture\",\"item\":9}").getBool("ok"),"phase3_capture item9 refused");
-    resp = runCmd(state, "{\"command\":\"phase3_confirm\",\"item\":6}");
-    CHECK(resp.getBool("ok") && !resp.getBool("applied") && resp.find("result")->getString("verdict")=="unknown" && resp.find("result")->getString("automatedChecks").find("project")!=std::string::npos && resp.find("result")->getString("manualPrompts").find("screen")!=std::string::npos,"0.3.25 phase3_confirm item6 automated/manual unknown");
-    {
-      auto queuePath = std::filesystem::temp_directory_path() / "wingman-trigger-queue-test";
-      std::filesystem::remove(queuePath);
-      ::setenv("WINGMAN_HELPER_TRIGGER_PATH", queuePath.string().c_str(), 1);
-      resp = runCmd(state, "{\"command\":\"phase3_confirm_all\"}");
-      std::ifstream queue(queuePath);
-      std::string queueText((std::istreambuf_iterator<char>(queue)), std::istreambuf_iterator<char>());
-      int markerLines = 0;
-      for (int n = 1; n <= 8; ++n)
-        if (queueText.find("capture_marker phase3_confirm_item" + std::to_string(n)) != std::string::npos) ++markerLines;
-      CHECK(resp.getBool("ok") && !resp.getBool("applied") && resp.find("result")->find("items")->arr.size()==8 && resp.find("result")->getString("verdict")=="unknown" && resp.find("result")->getNumber("markersQueued")==9 && markerLines==8 && resp.find("result")->getBool("manualFirst"),"0.3.25 phase3_confirm_all manual-first nine queued markers eight unknown verdicts");
-      CHECK(resp.find("result")->find("items")->arr[4].getString("knownDocumented").find("SHIFT+PAD4")!=std::string::npos && resp.find("result")->find("items")->arr[4].getBool("doNotRetestDocumented"),"0.3.25 group5 documented metronome/count-in not retested");
-      ::unsetenv("WINGMAN_HELPER_TRIGGER_PATH");
-      std::filesystem::remove(queuePath);
-    }
-    CHECK(!runCmd(state, "{\"command\":\"phase3_confirm\",\"item\":9}").getBool("ok"),"phase3_confirm item9 refused");
+                      .getString("status") == "partial",
+          "0.3.34 phase3_status lists items 1-8 real/model/partial");
+
     resp = runCmd(state, "{\"command\":\"pad_bank_hold\",\"action\":\"down\"}");
     CHECK(resp.getBool("ok") && resp.find("result")->getBool("confirmed"),"pad_bank_hold down confirmed trigger");
     resp = runCmd(state, "{\"command\":\"trigger_pad\",\"pad\":5,\"bankChoice\":true}");
     CHECK(resp.getBool("ok") && resp.find("result")->getBool("bankChoice") && resp.find("result")->getString("bank")=="E","bankChoice pad5=E selection unchanged route");
-    CHECK(!runCmd(state, "{\"command\":\"trigger_pad\",\"pad\":9,\"bankChoice\":true}").find("result")->getBool("bankChoice"),"bankChoice pad9 refused");
+    resp = runCmd(state, "{\"command\":\"trigger_pad\",\"pad\":9,\"bankChoice\":true}");
+    CHECK(resp.getBool("ok") && resp.find("result")->getBool("bankChoice") && resp.find("result")->getString("bank")=="I","0.3.34 bankChoice pad9 sent as-is, no block");
     resp = runCmd(state, "{\"command\":\"set_companion_page\","
                           "\"page\":\"sample\"}");
     CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
@@ -1244,6 +1225,144 @@ int main() {
       CHECK(newBti.first == 0x57acc0deULL && !newBti.second,
             "0.3.31 VM sim: new shape safe with or without BTI entry");
     }
+
+    // 0.3.32 rebuild: G1 probability + fade target.
+    resp = runCmd(state, "{\"command\":\"set_note_probability\","
+                          "\"track\":1,\"probability\":0,\"preview\":true,"
+                          "\"startTick\":0,\"endTick\":384}");
+    CHECK(resp.getBool("ok") && resp.find("result")->getBool("preview") &&
+              resp.find("result")->getNumber("notesChanged") == 3 &&
+              !resp.getBool("applied"),
+          "G1 probability preview counts notes, no confirm needed");
+    CHECK(!runCmd(state, "{\"command\":\"set_note_probability\","
+                          "\"track\":1,\"probability\":0}").getBool("ok"),
+          "G1 probability needs confirm");
+    resp = runCmd(state, "{\"command\":\"set_note_probability\","
+                          "\"track\":1,\"probability\":0,\"confirm\":true,"
+                          "\"startTick\":0,\"endTick\":384}");
+    s = state.toJson();
+    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
+              resp.find("result")->getBool("muted") &&
+              s.find("tracks")->arr[0].find("notes")->arr[0]
+                      .getNumber("probability") == 0,
+          "G1 probability zero mutes notes in model");
+    CHECK(!runCmd(state, "{\"command\":\"set_note_probability\","
+                          "\"track\":1,\"probability\":1.5,"
+                          "\"confirm\":true}").getBool("ok"),
+          "G1 probability over 1 refused");
+    resp = runCmd(state, "{\"command\":\"undo_phase3\"}");
+    CHECK(resp.getBool("ok") &&
+              state.toJson().find("tracks")->arr[0]
+                      .find("notes")->arr[0].getNumber("probability") == 1,
+          "G1 undo restores probability (one level)");
+    resp = runCmd(state, "{\"command\":\"apply_selection_fades\","
+                          "\"track\":1,\"fadeInTicks\":24,"
+                          "\"fadeOutTicks\":12,\"fadeTarget\":\"filter\","
+                          "\"confirm\":true}");
+    CHECK(resp.getBool("ok") &&
+              resp.find("result")->getString("fadeTarget") == "filter",
+          "G1 fade target filter reported");
+    CHECK(!runCmd(state, "{\"command\":\"apply_selection_fades\","
+                          "\"track\":1,\"fadeInTicks\":24,"
+                          "\"fadeTarget\":\"nope\",\"confirm\":true}")
+              .getBool("ok"),
+          "G1 bad fade target refused");
+
+    // 0.3.32 rebuild: G2 humanize length + spread modes.
+    resp = runCmd(state, "{\"command\":\"set_rec_quantize\","
+                          "\"humanizeLengthTicks\":12}");
+    CHECK(resp.getBool("ok") &&
+              resp.find("result")->getNumber("humanizeLengthTicks") == 12,
+          "G2 humanize length setting stored");
+    resp = runCmd(state, "{\"command\":\"humanize_notes\",\"track\":1,"
+                          "\"confirm\":true,\"seed\":5,\"humanizeTicks\":6,"
+                          "\"humanizeLengthTicks\":12}");
+    CHECK(resp.getBool("ok") &&
+              resp.find("result")->getNumber("humanizeLengthTicks") == 12,
+          "G2 humanize length reported");
+    resp = runCmd(state, "{\"command\":\"spread_notes\",\"track\":1,"
+                          "\"confirm\":true,\"startTick\":0,\"endTick\":384,"
+                          "\"spreadMode\":\"tune\","
+                          "\"spreadSemitones\":12}");
+    CHECK(resp.getBool("ok") &&
+              resp.find("result")->getString("spreadMode") == "tune",
+          "G2 spread tune mode reported");
+
+    // 0.3.32 rebuild: G3 song step fields + current/next/selected.
+    resp = runCmd(state, "{\"command\":\"add_song_step\",\"sequence\":1,"
+                          "\"repeats\":2,\"hold\":true,\"tempoBpm\":120,"
+                          "\"mode\":\"once\"}");
+    int64_t g3Step = resp.find("result")->getNumber("songStepId");
+    CHECK(resp.getBool("ok") && g3Step >= 1, "G3 song step with extras");
+    resp = runCmd(state, "{\"command\":\"update_song_step\","
+                          "\"songStepId\":" + std::to_string(g3Step) +
+                          ",\"tempoBpm\":0,\"mode\":\"loop\"}");
+    s = state.toJson();
+    const Json* g3 = nullptr;
+    for (const Json& st : s.find("song")->find("steps")->arr)
+      if (static_cast<int64_t>(st.getNumber("id")) == g3Step) g3 = &st;
+    CHECK(resp.getBool("ok") && g3 &&
+              g3->getNumber("tempoBpm") == 0 &&
+              g3->getString("mode") == "loop" &&
+              g3->getBool("hold") &&
+              s.find("song")->getNumber("selected") == g3Step,
+          "G3 update_song_step fields + selected id");
+    CHECK(!runCmd(state, "{\"command\":\"update_song_step\","
+                          "\"songStepId\":999999}").getBool("ok"),
+          "G3 unknown song step refused");
+    resp = runCmd(state, "{\"command\":\"play_song\"}");
+    s = state.toJson();
+    CHECK(resp.getBool("ok") &&
+              s.find("song")->getNumber("current") ==
+                  s.find("song")->find("steps")->arr[0].getNumber("id"),
+          "G3 play_song sets current step id");
+    runCmd(state, "{\"command\":\"stop\"}");
+
+    // 0.3.32 rebuild: G4 solos + queue timing recall.
+    resp = runCmd(state, "{\"command\":\"set_mutes\","
+                          "\"solo\":{\"2\":true}}");
+    CHECK(resp.getBool("ok") &&
+              resp.find("result")->find("solo")->getBool("2") &&
+              resp.find("result")->getString("queueTiming") ==
+                  "at-sequence-switch",
+          "G4 solo set + queue timing reported");
+    runCmd(state, "{\"command\":\"select_sequence\",\"sequence\":2}");
+    CHECK(!state.toJson().find("tracks")->arr[1].getBool("solo"),
+          "G4 sequence 2 has no solo");
+    runCmd(state, "{\"command\":\"select_sequence\",\"sequence\":1}");
+    CHECK(state.toJson().find("tracks")->arr[1].getBool("solo"),
+          "G4 solo recalled on sequence switch");
+
+    // 0.3.32 rebuild: G6 automation name/type/owner + honest fields.
+    resp = runCmd(state, "{\"command\":\"add_automation_point\","
+                          "\"track\":1,\"param\":\"volume\",\"tick\":240,"
+                          "\"value\":0.6,\"name\":\"Vol lane\","
+                          "\"type\":\"cc\",\"owner\":\"track\"}");
+    CHECK(resp.getBool("ok") &&
+              resp.find("result")->getBool("thinningSupported") == false &&
+              resp.find("result")->getString("countInGate") == "unknown",
+          "G6 automation honest fields");
+    resp = runCmd(state, "{\"command\":\"get_automation\",\"track\":1,"
+                          "\"param\":\"volume\"}");
+    const Json* g6 = nullptr;
+    for (const Json& p : resp.find("result")->find("points")->arr)
+      if (static_cast<int64_t>(p.getNumber("tick")) == 240) g6 = &p;
+    CHECK(resp.getBool("ok") && g6 &&
+              g6->getString("name") == "Vol lane" &&
+              g6->getString("type") == "cc" &&
+              g6->getString("owner") == "track" &&
+              resp.find("result")->getBool("thinningSupported") == false &&
+              resp.find("result")->getString("countInGate") == "unknown",
+          "G6 point name/type/owner round-trip");
+    resp = runCmd(state, "{\"command\":\"add_automation_point\","
+                          "\"track\":1,\"param\":\"pan\",\"tick\":24,"
+                          "\"value\":0.5}");
+    CHECK(resp.getBool("ok") &&
+              resp.find("result")->find("points")->arr.back()
+                      .getString("type") == "unknown" &&
+              resp.find("result")->find("points")->arr.back()
+                      .getString("owner") == "unknown",
+          "G6 fail-closed type/owner unknown defaults");
   }
 
   // ---- Phase 3 sidecar round-trip
@@ -1302,10 +1421,9 @@ int main() {
     }
     ServiceConfig config;
     config.cardRoot = root;
-    config.port = 0;
     Service service(config, nullptr);
     std::string page = service.handleRequest(
-        "POST /api/page HTTP/1.1\r\nHost: 192.168.155.1:7411\r\n"
+        "POST /api/page HTTP/1.1\r\nHost: 192.168.155.1:7443\r\n"
         "Content-Length: 40\r\n\r\n"
         "{\"page\":\"settings\",\"origin\":\"companion\"}");
     CHECK(page.find("200") != std::string::npos &&
@@ -1318,12 +1436,15 @@ int main() {
               std::string::npos,
           "GET /api/page exposes companionPage/mpcPage");
     std::string mcp = service.handleRequest(
-        "GET /api/mcp/status HTTP/1.1\r\nHost: 192.168.155.1:7411\r\n\r\n");
+        "GET /api/mcp/status HTTP/1.1\r\nHost: 192.168.155.1:7443\r\n\r\n");
     CHECK(mcp.find("\"serviceReachable\":true") != std::string::npos &&
               mcp.find("unknown from unit") != std::string::npos &&
               mcp.find("/api/mcp-pc/wingman-mcp-pc.zip") !=
                   std::string::npos,
           "MCP status honest + installer download path");
+    CHECK(mcp.find("https://192.168.155.1:7443") != std::string::npos &&
+              mcp.find("7411") == std::string::npos,
+          "MCP status reports the https unit address, no http port");
     std::string zip = service.handleRequest(
         "GET /api/mcp-pc/wingman-mcp-pc.zip HTTP/1.1\r\n\r\n");
     CHECK(zip.find("200") != std::string::npos &&
@@ -1344,23 +1465,23 @@ int main() {
     auto backend = std::make_shared<RecordingMidiBackend>();
     state.setMidiBackend(backend);
     Json resp = runCmd(state, "{\"command\":\"trigger_pad\",\"pad\":1,\"velocity\":1}");
-    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
+    CHECK(resp.getBool("ok") && resp.getBool("applied") &&
               backend->events.empty() &&
               resp.find("result") &&
               resp.find("result")->getString("trigger") == "pad 1 127",
-          "pad 1 surface trigger, no MIDI note, verify pending");
+          "0.3.34 pad 1 surface trigger sent, no MIDI note");
     resp = runCmd(state, "{\"command\":\"trigger_pad\",\"pad\":16}");
-    CHECK(!resp.getBool("applied") && backend->events.empty() &&
+    CHECK(resp.getBool("applied") && backend->events.empty() &&
               resp.find("result")->getString("trigger") == "pad 16 100",
           "pad 16 surface trigger, no double MIDI");
     resp = runCmd(state, "{\"command\":\"trigger_pad\",\"pad\":1,\"shift\":true}");
-    CHECK(!resp.getBool("applied") && backend->events.empty(),
-          "SHIFT+PAD refused, nothing sent");
+    CHECK(resp.getBool("applied") && backend->events.empty(),
+          "0.3.34 SHIFT+PAD sent as-is, no block");
     resp = runCmd(state, "{\"command\":\"shift_hold\",\"action\":\"down\"}");
     CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
               resp.find("result")->getString("trigger") == "shift_down" &&
               resp.find("result")->getBool("confirmed"),
-          "shift_hold down trigger confirmed, verify pending");
+          "shift_hold down trigger confirmed, trigger sent");
     resp = runCmd(state, "{\"command\":\"shift_hold\",\"action\":\"bogus\"}");
     CHECK(!resp.getBool("applied") &&
               !resp.find("result")->getBool("confirmed"),
@@ -1401,22 +1522,15 @@ int main() {
     CHECK(resp.getBool("applied") &&
               backend->events.back().kind == MidiEvent::Kind::Stop,
           "MIDI stop sends Stop applied");
-    resp = runCmd(state, "{\"command\":\"set_midi_settings\","
-                         "\"midiPortUsb\":true,\"padMidiIn\":true,"
-                         "\"midiSyncIn\":true,\"receiveProgramChange\":true}");
-    CHECK(resp.getBool("applied") &&
-              resp.find("result")->getBool("settingsConfirmed") &&
+    resp = runCmd(state, "{\"command\":\"set_midi_settings\"}");
+    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
               resp.find("result")->getBool("ready"),
-          "MIDI settings checklist confirmed + ready with backend");
-    Json st = state.toJson();
-    CHECK(st.find("midi") && st.find("midi")->find("requiredSettings") &&
-              st.find("midi")->find("requiredSettings")->arr.size() == 4,
-          "state exposes midi required settings");
-    // No backend: fail closed applied:false.
+          "0.3.34 MIDI settings auto-detected: route status reported");
+    // No backend: surface trigger still goes to the helper queue.
     StateModel bare;
     resp = runCmd(bare, "{\"command\":\"trigger_pad\",\"pad\":1}");
-    CHECK(resp.getBool("ok") && !resp.getBool("applied"),
-          "pad surface route stays applied:false verify pending");
+    CHECK(resp.getBool("ok") && resp.getBool("applied"),
+          "pad surface trigger sent via helper queue without MIDI backend");
     resp = runCmd(bare, "{\"command\":\"play\"}");
     CHECK(!resp.getBool("applied"), "no backend play applied:false");
     runCmd(bare, "{\"command\":\"stop\"}");
@@ -1670,20 +1784,19 @@ int main() {
     cfg.firmware = kExpectedFirmware;
     cfg.stockHash = kExpectedStockHashPrefix;
     cfg.cardRoot = "/card";
-    CHECK(!askOnceArmed(cfg) && !rebootB2Armed(cfg),
-          "ask-once/reboot-b2 off without supervisor env flags");
+    CHECK(!askOnceArmed(cfg),
+          "ask-once off without supervisor env flag");
     cfg.askOnce = true;
-    cfg.rebootB2 = true;
-    CHECK(askOnceArmed(cfg) && !rebootB2Armed(cfg),
-          "ask-once arms; reboot-b2 disabled in code despite env+fingerprint");
+    CHECK(askOnceArmed(cfg),
+          "ask-once arms with env+fingerprint");
     Config badFw = cfg;
     badFw.firmware = "1.3.0.12";
-    CHECK(!askOnceArmed(badFw) && !rebootB2Armed(badFw),
-          "fingerprint mismatch disarms ask-once and reboot-b2");
+    CHECK(!askOnceArmed(badFw),
+          "fingerprint mismatch disarms ask-once");
     Config noRoot = cfg;
     noRoot.cardRoot.clear();
-    CHECK(!askOnceArmed(noRoot) && !rebootB2Armed(noRoot),
-          "ask-once needs card root; reboot-b2 always disabled");
+    CHECK(!askOnceArmed(noRoot),
+          "ask-once needs card root");
     CHECK(isCardRootAutorunPath("/card/autorun.sh", "", "/card"),
           "exact card-root autorun.sh hidden");
     CHECK(isCardRootAutorunPath("/card//./autorun.sh", "", "/card/"),
@@ -1708,170 +1821,9 @@ int main() {
                                 "/card"),
           "lexical dotdot back to card root is the root file");
   }
-  // ---- reboot B2: combined-evidence prompt state machine
+  // ---- surface byte parsing (measured surface route kept)
   {
     using namespace wingman::helper;
-    auto ledOffBurst = [](PowerPromptReboot& p, int64_t t) {
-      std::string tag;
-      for (int note = 0; note < 16; ++note) {
-        std::string s = p.feedTxLed(note, false, t);
-        if (!s.empty()) tag = s;
-      }
-      return tag;
-    };
-    auto press = [](PowerPromptReboot& p, int note, int64_t t) {
-      return p.feedRx(0x90, static_cast<uint8_t>(note), 127, t);
-    };
-    auto release = [](PowerPromptReboot& p, int note, int64_t t) {
-      return p.feedRx(0x80, static_cast<uint8_t>(note), 0, t);
-    };
-    {  // Normal B2 Tune: no candidate, B3 after it arms nothing.
-      PowerPromptReboot p;
-      CHECK(press(p, 13, 1000) == "b2-no-candidate(candidate=closed)",
-            "normal B2 without prompt candidate records nothing");
-      release(p, 13, 1120);
-      CHECK(press(p, 14, 2000) == "b3-no-candidate(candidate=closed)" &&
-                !p.rebootArmed(2000),
-            "normal B2 then B3 never arms reboot");
-    }
-    {  // Page repaint (mixed ons/offs) is not a prompt candidate.
-      PowerPromptReboot p;
-      for (int note = 0; note < 16; ++note) {
-        p.feedTxLed(note, false, 1000);
-        p.feedTxLed(32 + note, true, 1000);
-      }
-      CHECK(!p.candidateOpen(),
-            "mixed LED repaint does not open prompt candidate");
-      CHECK(press(p, 13, 1500).find("b2-no-candidate(candidate=closed)") != std::string::npos,
-            "B2 after page repaint is normal Tune");
-    }
-    {  // Full prompt sequence: burst, B2 quiet, B3 Yes arms.
-      PowerPromptReboot p;
-      CHECK(ledOffBurst(p, 1000) == "candidate-open(off=14 on=0)",
-            "LED-off burst opens prompt candidate");
-      CHECK(press(p, 13, 2000) == "b2-recorded(candidate=open)",
-            "B2 during candidate recorded");
-      release(p, 13, 2120);
-      CHECK(p.tick(2120 + 700) == "b2-confirmed" && p.b2Confirmed(),
-            "quiet after B2 release confirms prompt record");
-      CHECK(press(p, 14, 4000) == "armed(candidate=open b2=recorded)" && p.rebootArmed(4000),
-            "B3 Yes after confirmed B2 arms reboot");
-      CHECK(p.consumeRebootArm(5000) && !p.consumeRebootArm(5000),
-            "reboot arm is one-shot");
-    }
-    {  // Fast B2 -> B3: no repaint between press and B3 arms.
-      PowerPromptReboot p;
-      ledOffBurst(p, 1000);
-      press(p, 13, 2000);
-      release(p, 13, 2120);
-      CHECK(press(p, 14, 2300) == "armed(candidate=open b2=recorded)",
-            "fast B2 release then B3 arms without quiet wait");
-    }
-    {  // B1 No clears; later B3 is a plain shutdown.
-      PowerPromptReboot p;
-      ledOffBurst(p, 1000);
-      press(p, 13, 2000);
-      release(p, 13, 2120);
-      CHECK(press(p, 12, 3000).rfind("cleared-b1(candidate=open b2=recorded", 0) == 0 &&
-                !p.candidateOpen() && !p.b2Recorded(),
-            "B1 No clears candidate and B2 record");
-      ledOffBurst(p, 10000);
-      CHECK(press(p, 14, 11000).rfind("b3-no-reboot-record(candidate=open b2=none", 0) == 0 &&
-                !p.rebootArmed(11000),
-            "B3 Yes without B2 is plain shutdown, no arm");
-    }
-    {  // LED repaint after B2 = normal Tune, clears everything.
-      PowerPromptReboot p;
-      ledOffBurst(p, 1000);
-      press(p, 13, 2000);
-      std::string tag;
-      for (int note = 0; note < 6; ++note) {
-        std::string t = p.feedTxLed(note, true, 2050);
-        if (!t.empty()) tag = t;
-      }
-      CHECK(tag == "cleared-tx-after-b2" || tag == "cleared-restore-burst",
-            "LED repaint after B2 clears prompt evidence");
-      release(p, 13, 2120);
-      CHECK(press(p, 14, 3000).find("armed(") == std::string::npos && !p.rebootArmed(3000),
-            "B3 after repaint-cleared B2 never arms");
-    }
-    {  // Restore burst (prompt dismissed) clears candidate.
-      PowerPromptReboot p;
-      ledOffBurst(p, 1000);
-      press(p, 13, 2000);
-      release(p, 13, 2120);
-      p.tick(3000);
-      std::string tag;
-      for (int note = 0; note < 10; ++note) {
-        std::string t = p.feedTxLed(40 + note, true, 5000);
-        if (!t.empty()) tag = t;
-      }
-      CHECK(tag == "cleared-restore-burst" && !p.candidateOpen(),
-            "LED restore burst clears candidate and record");
-    }
-    {  // Any other surface activity clears candidate/record/arm.
-      PowerPromptReboot p;
-      ledOffBurst(p, 1000);
-      press(p, 13, 2000);
-      release(p, 13, 2120);
-      CHECK(p.feedRx(0x90, 36, 127, 3000) == "cleared-other-rx",
-            "pad press clears B2 record");
-      ledOffBurst(p, 10000);
-      press(p, 13, 11000);
-      release(p, 13, 11120);
-      CHECK(p.feedRx(0xB0, 16, 64, 12000) == "cleared-other-rx",
-            "knob CC clears B2 record");
-      ledOffBurst(p, 20000);
-      press(p, 13, 21000);
-      release(p, 13, 21120);
-      press(p, 14, 22000);
-      CHECK(p.rebootArmed(22000), "arm live before other activity");
-      CHECK(p.feedRx(0x90, 36, 127, 23000) == "cleared-other-rx" &&
-                !p.rebootArmed(23000),
-            "other activity after arm clears the arm");
-    }
-    {  // Expiry: stale B2 record and stale arm never convert.
-      PowerPromptReboot p;
-      ledOffBurst(p, 1000);
-      press(p, 13, 2000);
-      release(p, 13, 2120);
-      CHECK(press(p, 14, 2000 + 61000).find("armed(") == std::string::npos &&
-                !p.rebootArmed(63000),
-            "B3 after B2 record expiry never arms");
-      PowerPromptReboot q;
-      ledOffBurst(q, 1000);
-      press(q, 13, 2000);
-      release(q, 13, 2120);
-      press(q, 14, 3000);
-      CHECK(q.rebootArmed(3000 + 59000) &&
-                !q.rebootArmed(3000 + 61000),
-            "arm expires after its window");
-      PowerPromptReboot r;
-      ledOffBurst(r, 1000);
-      CHECK(press(r, 13, 1000 + 181000) == "b2-no-candidate(candidate=closed)",
-            "candidate expires; late B2 is normal");
-    }
-    {  // Near-miss evidence (0.3.25): many offs, too many ons.
-      PowerPromptReboot p;
-      for (int note = 0; note < 16; ++note) {
-        p.feedTxLed(note, false, 1000);
-        if (note < 6) p.feedTxLed(32 + note, true, 1000);
-      }
-      CHECK(!p.candidateOpen(),
-            "near-miss burst does not open candidate");
-      CHECK(press(p, 13, 1500) ==
-                "near-miss(off=16 on=6 need-off=14 max-on=3) "
-                "b2-no-candidate(candidate=closed)",
-            "B2 press flushes near-miss counts + candidate state");
-      PowerPromptReboot q;
-      for (int note = 0; note < 10; ++note)
-        q.feedTxLed(note, false, 2000);
-      CHECK(q.tick(2601) ==
-                "near-miss(off=10 on=0 need-off=14 max-on=3)",
-            "tick flushes too-few-offs near-miss counts");
-      CHECK(press(q, 14, 2700) == "b3-no-candidate(candidate=closed)",
-            "B3 press carries candidate state after near-miss");
-    }
     {  // Surface byte parsing: 32-byte records and raw MIDI.
       auto rec = makeSurfaceRecord(0x90, 13, 127, 0);
       auto ev = parseSurfaceEvents(rec.data(), rec.size());
@@ -1884,59 +1836,7 @@ int main() {
                 ev[1].status == 0x80,
             "raw MIDI stream parses to press/release");
     }
-    {  // Helper-level gating + measured CC LED burst bytes.
-      Config cfg;
-      cfg.firmware = kExpectedFirmware;
-      cfg.stockHash = kExpectedStockHashPrefix;
-      // Exact measured prompt burst (2f log): first write
-      // b0 06 00 b0 07 00 b0 06 01 b0 07 01, then 18 distinct
-      // controllers off, heartbeat b0 35 interleaved.
-      std::vector<uint8_t> burst = {0xb0,0x06,0x00, 0xb0,0x07,0x00,
-                                    0xb0,0x06,0x01, 0xb0,0x07,0x01,
-                                    0xb0,0x35,0x01};
-      const uint8_t offs[] = {0x37,0x36,0x09,0x52,0x51,0x50,0x49,
-                              0x23,0x0b,0x4a,0x28,0x06,0x07,0x01,
-                              0x00,0x35,0x24,0x2b};
-      for (uint8_t c : offs) {
-        burst.push_back(0xb0); burst.push_back(c); burst.push_back(0x00);
-      }
-      Helper h(cfg);
-      CHECK(h.feedSurfaceTx(burst.data(), burst.size(), 1000).empty() &&
-                !h.powerPrompt().candidateOpen(),
-            "disarmed helper does not parse surface bytes");
-      cfg.rebootB2 = true;
-      Helper armed(cfg);
-      CHECK(armed.feedSurfaceTx(burst.data(), burst.size(), 1000).empty() &&
-                !armed.powerPrompt().candidateOpen(),
-            "reboot disabled in code: burst opens no candidate");
-      // Heartbeat alone never opens or clears: B2, many
-      // heartbeats, B3 still arms.
-      auto rxRec = [](uint8_t st, uint8_t n, uint8_t v) {
-        return makeSurfaceRecord(st, n, v, 0);
-      };
-      auto b2 = rxRec(0x90, 13, 127);
-      CHECK(armed.feedSurfaceRx(b2.data(), b2.size(), 2000).empty(),
-            "reboot disabled in code: B2 not recorded");
-      auto b2r = rxRec(0x80, 13, 0);
-      armed.feedSurfaceRx(b2r.data(), b2r.size(), 2198);
-      std::vector<uint8_t> beats;
-      for (int i = 0; i < 20; ++i) {
-        beats.push_back(0xb0); beats.push_back(0x35);
-        beats.push_back(i % 2 ? 0x01 : 0x02);
-      }
-      CHECK(armed.feedSurfaceTx(beats.data(), beats.size(), 3000).empty(),
-            "heartbeat traffic does not clear B2 record");
-      auto b3 = rxRec(0x90, 14, 127);
-      CHECK(armed.feedSurfaceRx(b3.data(), b3.size(), 4000).empty() &&
-                !armed.rebootArmLive(4000) &&
-                armed.powerTick(5000).empty(),
-            "reboot disabled in code: B3 never arms, tick no-op");
-      Helper beatsOnly(cfg);
-      CHECK(beatsOnly.feedSurfaceTx(beats.data(), beats.size(), 1000)
-                    .empty() &&
-                !beatsOnly.powerPrompt().candidateOpen(),
-            "heartbeat alone never opens candidate");
-      // Two-message record parses both (pad release shape).
+    {  // Two-message record parses both (pad release shape).
       auto two = makeSurfaceRecord(0xa9, 0x25, 0x00, 0);
       two[19] = 0x89; two[20] = 0x25; two[21] = 0x00;
       auto ev2 = parseSurfaceEvents(two.data(), two.size());
@@ -1945,127 +1845,67 @@ int main() {
             "two-message surface record parses pressure+release");
     }
   }
-  // ---- reboot B2: final poweroff rewrite, recognised forms only
-  {
-    using namespace wingman::helper;
-    std::vector<std::string> out;
-    std::string cmd;
-    CHECK(rewritePowerArgv({"poweroff"}, out) &&
-              out == std::vector<std::string>{"reboot"},
-          "poweroff argv rewrites to reboot");
-    CHECK(rewritePowerArgv({"poweroff", "-w"}, out) &&
-              out == std::vector<std::string>{"reboot"},
-          "stock poweroff -w rewrites to reboot without -w");
-    CHECK(rewritePowerArgv({"/sbin/poweroff", "-w"}, out) &&
-              out == std::vector<std::string>{"/sbin/reboot"},
-          "sbin poweroff -w strips wtmp-only flag");
-    CHECK(rewritePowerCommandString("poweroff -w", cmd) &&
-              cmd == "reboot",
-          "system poweroff -w rewrites to plain reboot");
-    CHECK(rewritePowerArgv({"/sbin/poweroff", "--force"}, out) &&
-              out[0] == "/sbin/reboot" && out[1] == "--force",
-          "sbin poweroff rewrites keeping directory and args");
-    CHECK(rewritePowerArgv({"systemctl", "poweroff"}, out) &&
-              out[1] == "reboot",
-          "systemctl poweroff rewrites verb only");
-    CHECK(rewritePowerArgv({"systemctl", "--force", "poweroff"}, out) &&
-              out[2] == "reboot",
-          "systemctl options before poweroff still rewrite");
-    CHECK(rewritePowerArgv({"shutdown", "-h", "now"}, out) &&
-              out[1] == "-r",
-          "shutdown -h rewrites to -r");
-    CHECK(rewritePowerArgv({"shutdown", "now"}, out) &&
-              out[1] == "-r" && out[2] == "now",
-          "bare shutdown now rewrites with -r inserted");
-    CHECK(rewritePowerArgv({"init", "0"}, out) && out[1] == "6",
-          "init 0 rewrites to init 6");
-    CHECK(rewritePowerArgv({"sh", "-c", "poweroff"}, out) &&
-              out[2] == "reboot",
-          "sh -c poweroff rewrites inner command");
-    CHECK(!rewritePowerArgv({"reboot"}, out) &&
-              !rewritePowerArgv({"systemctl", "reboot"}, out) &&
-              !rewritePowerArgv({"shutdown", "-r", "now"}, out) &&
-              !rewritePowerArgv({"ls", "poweroff"}, out),
-          "already-reboot and unrelated argv never rewrite");
-    CHECK(rewritePowerCommandString("poweroff", cmd) &&
-              cmd == "reboot",
-          "system poweroff rewrites");
-    CHECK(rewritePowerCommandString("/sbin/poweroff", cmd) &&
-              cmd == "/sbin/reboot",
-          "system sbin poweroff rewrites");
-    CHECK(rewritePowerCommandString("systemctl poweroff", cmd) &&
-              cmd == "systemctl reboot",
-          "system systemctl poweroff rewrites");
-    CHECK(rewritePowerCommandString("shutdown -h now", cmd) &&
-              cmd == "shutdown -r now",
-          "system shutdown -h rewrites");
-    CHECK(!rewritePowerCommandString("echo poweroff", cmd) &&
-              !rewritePowerCommandString("poweroff; echo done", cmd) &&
-              !rewritePowerCommandString("poweroff && reboot", cmd) &&
-              !rewritePowerCommandString("reboot", cmd),
-          "compound/unrelated system strings never rewrite");
-    CHECK(rewrittenProgramPath("/sbin/poweroff", {"poweroff"},
-                               {"reboot"}) == "/sbin/reboot",
-          "exec program path follows rewritten basename");
-    CHECK(rewrittenProgramPath("/bin/systemctl",
-                               {"systemctl", "poweroff"},
-                               {"systemctl", "reboot"}) ==
-              "/bin/systemctl",
-          "systemctl program path unchanged, verb only");
-  }
   // ---- remote_tap recognised + stop_all honesty
   {
     StateModel state;
     auto backend = std::make_shared<RecordingMidiBackend>();
     state.setMidiBackend(backend);
     Json resp = runCmd(state, "{\"command\":\"remote_tap\",\"key\":\"b2\"}");
-    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
-              resp.getString("reason").find("verify pending") !=
-                  std::string::npos,
-          "remote_tap b2 trigger sent, applied:false until Kramer confirms");
+    CHECK(resp.getBool("ok") && resp.getBool("applied") &&
+              resp.getString("reason").find("button b2") != std::string::npos,
+          "0.3.34 remote_tap b2 trigger sent");
     resp = runCmd(state, "{\"command\":\"remote_tap\",\"key\":\"b1\"}");
-    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
-              resp.getString("reason").find("verify pending") != std::string::npos,
-          "remote_tap b1 measured trigger, verify pending");
+    CHECK(resp.getBool("ok") && resp.getBool("applied") &&
+              resp.getString("reason").find("button b1") != std::string::npos,
+          "remote_tap b1 measured trigger sent");
     resp = runCmd(state, "{\"command\":\"remote_tap\",\"key\":\"shift+mute\"}");
-    CHECK(!resp.getBool("applied") &&
+    CHECK(resp.getBool("applied") &&
               resp.getString("reason").find("button mute shift") != std::string::npos,
           "remote_tap shift combo trigger");
     resp = runCmd(state, "{\"command\":\"remote_control\",\"key\":\"k2\",\"value\":0.5}");
-    CHECK(!resp.getBool("applied") &&
+    CHECK(resp.getBool("applied") &&
               resp.getString("reason").find("cc k2 64") != std::string::npos,
           "remote_control knob absolute value");
     for (const char* k : {"minus","plus","chop","loop","sixteen_levels",
         "sample_select","note_repeat","tap_tempo","erase",
         "sample_record","seq_record"}) {
       resp = runCmd(state, std::string("{\"command\":\"remote_tap\",\"key\":\"") + k + "\"}");
-      CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
+      CHECK(resp.getBool("ok") && resp.getBool("applied") &&
             resp.getString("reason").find(std::string("button ") + k) != std::string::npos,
-            "remote_tap measured 0.3.32 button trigger");
+            "remote_tap measured button trigger");
     }
     resp = runCmd(state, "{\"command\":\"remote_control\",\"key\":\"main_volume\",\"value\":0.5}");
     CHECK(resp.getString("reason").find("cc main_volume 64") != std::string::npos,
           "remote_control MAIN VOLUME CC19");
     resp = runCmd(state, "{\"command\":\"remote_control\",\"key\":\"encoder\",\"steps\":-2}");
-    CHECK(!resp.getBool("applied") &&
+    CHECK(resp.getBool("applied") &&
               resp.getString("reason").find("encoder -2") != std::string::npos,
           "remote_control encoder relative steps");
     resp = runCmd(state, "{\"command\":\"remote_tap\",\"key\":\"back\"}");
     CHECK(!resp.getBool("applied") &&
-              resp.getString("reason").find("refusing to guess") != std::string::npos,
+              resp.getString("reason").find("unknown surface control or bad value") != std::string::npos,
           "remote_tap unknown refused, never guessed");
     resp = runCmd(state, "{\"command\":\"remote_tap\",\"key\":\"shift+play\"}");
-    CHECK(!resp.getBool("applied") &&
-              resp.getString("reason").find("refusing to guess") != std::string::npos,
-          "SHIFT+PLAY refused, only safe combos allowed");
+    CHECK(resp.getBool("ok") && resp.getBool("applied") &&
+              resp.getString("reason").find("button play shift") != std::string::npos,
+          "0.3.34 SHIFT+PLAY sent as-is, no allow-list");
+    // 0.3.34: no allow-list; every measured SHIFT combo is sent as-is.
+    for (const char* k : {"minus","plus","chop","loop","sixteen_levels",
+        "sample_select","note_repeat","tap_tempo","erase",
+        "sample_record","seq_record"}) {
+      resp = runCmd(state, std::string("{\"command\":\"remote_tap\",\"key\":\"shift+") + k + "\"}");
+      CHECK(resp.getBool("ok") && resp.getBool("applied") &&
+            resp.getString("reason").find(std::string("button ") + k + " shift") != std::string::npos,
+            "0.3.34 shift one-tap strip trigger sent as-is");
+    }
     resp = runCmd(state, "{\"command\":\"mirror_status\"}");
     CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
               resp.getString("reason").find("never stored") != std::string::npos,
           "mirror status honest, password never stored");
     resp = runCmd(state, "{\"command\":\"stop_all\"}");
-    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
+    CHECK(resp.getBool("ok") && resp.getBool("applied") &&
               resp.getString("reason").find("double STOP") != std::string::npos,
-          "stop_all sends synthetic double STOP, verify pending");
+          "stop_all sends synthetic double STOP");
     resp = runCmd(state, "{\"command\":\"stop\"}");
     CHECK(resp.getBool("applied"), "plain stop still applied:true");
   }
@@ -2605,14 +2445,14 @@ int main() {
     }
   }
 
-  // 0.3.16 version + HTTPS companion transport.
+  // 0.3.35 version + HTTPS-only transport (http 7411 removed).
   {
-    CHECK(std::string(kModVersion) == "0.3.32",
-          "version is 0.3.32");
+    CHECK(std::string(kModVersion) == "0.3.35",
+          "version is 0.3.35");
     StateModel versionState;
     CHECK(versionState.toJson().find("unit")->getString("modVersion") ==
-              "0.3.32",
-          "state reports modVersion 0.3.32");
+              "0.3.35",
+          "state reports modVersion 0.3.35");
     fs::path root = fs::temp_directory_path() / "wingman-https-test-card";
     fs::remove_all(root);
     fs::create_directories(root / "WingmanQOL" / "companion");
@@ -2621,17 +2461,14 @@ int main() {
     ServiceConfig config;
     config.cardRoot = root.string();
     config.bindAddress = "127.0.0.1";
-    config.port = 0;       // ephemeral HTTP
-    config.httpsPort = 0;  // ephemeral HTTPS
+    config.httpsPort = 0;  // ephemeral HTTPS; no http port exists
     std::string certFirst;
     {
       Service service(config, nullptr);
-      CHECK(service.start(), "https: service starts with http+https");
-      Json tls = service.tlsStatusJson();
+      bool started = service.start();
       if (service.tlsAvailable()) {
-        CHECK(service.httpsPort() > 0 && service.port() > 0 &&
-                  tls.getBool("httpsAvailable"),
-              "https: tls available on its own port beside http");
+        CHECK(started && service.httpsPort() > 0,
+              "https: service starts on its https port");
         std::string cert, key;
         CHECK(readFile((root / "WingmanQOL" / "tls" /
                         "companion-cert.pem").string(), cert) &&
@@ -2644,11 +2481,18 @@ int main() {
         std::string resp = service.handleRequest(
             "GET /api/tls/status HTTP/1.1\r\nHost: 192.168.155.1\r\n\r\n");
         CHECK(resp.find("httpsAvailable") != std::string::npos &&
-                  resp.find("PRIVATE KEY") == std::string::npos,
-              "https: tls status route honest, never leaks key");
+                  resp.find("PRIVATE KEY") == std::string::npos &&
+                  resp.find("httpUrl") == std::string::npos &&
+                  resp.find("7411") == std::string::npos,
+              "https: tls status honest, no key, no http fields");
       } else {
-        CHECK(!tls.getString("detail").empty() && service.port() > 0,
-              "https: unavailable tls reported honestly, http serves");
+        CHECK(!started,
+              "https: unavailable tls -> service not listening, "
+              "no http fallback port");
+        Json tls = service.tlsStatusJson();
+        CHECK(!tls.getString("detail").empty() &&
+                  tls.getBool("httpRemoved"),
+              "https: unavailable reported honestly, http removed");
       }
       service.stop();
     }
@@ -2666,7 +2510,35 @@ int main() {
             "https: certificate reused across restarts, not regenerated");
       service.stop();
     }
-    fs::remove_all(root);
+    // 0.3.35 settings rules: unreadable file keeps service/https
+    // defaults on; https off binds nothing (no silent http); the
+    // service.enabled key defaults on when absent.
+    {
+      fs::path cfg = root / "WingmanQOL" / "settings.conf";
+      // Missing file: defaults on (service.enabled default true).
+      Settings fresh;
+      CHECK(fresh.load(cfg.string()), "missing settings file loads ok");
+      CHECK(fresh.getBool("service.enabled", true),
+            "service defaults on when key absent");
+      // HTTPS off must not open any port.
+      writeFileAtomic(cfg.string(), "service.https_enabled=false\n");
+      ServiceConfig off = config;
+      off.cardRoot = root.string();
+      Service svcOff(off, nullptr);
+      CHECK(!svcOff.start(),
+            "https off in settings: service binds no port (no http)");
+      svcOff.stop();
+      // Unreadable settings: load reports false, defaults kept on.
+      fs::permissions(cfg, fs::perms::none);
+      Settings bad;
+      CHECK(!bad.load(cfg.string()),
+            "unreadable settings file reports false");
+      CHECK(bad.getBool("service.https_enabled", true) &&
+                bad.getBool("service.enabled", true),
+            "unreadable settings keep service/https defaults on");
+      fs::permissions(cfg, fs::perms::owner_read | fs::perms::owner_write);
+      fs::remove_all(root);
+    }
   }
 
 
@@ -2735,7 +2607,6 @@ int main() {
     config.cardRoot = root.string();
     config.modDir = mod.string();
     config.bindAddress = "127.0.0.1";
-    config.port = 0;
     config.httpsPort = 0;
     Service service(config, &logger);
     std::string index =
@@ -2784,7 +2655,10 @@ int main() {
               settingsText.find("layout.marker=" + rel) !=
                   std::string::npos,
           "layout: settings persisted in actual mod dir, keys kept");
-    CHECK(service.start(), "layout: service starts http+https");
+    bool layoutStarted = service.start();
+    CHECK(layoutStarted == service.tlsAvailable(),
+          "layout: service listens exactly when https is available "
+          "(no http port)");
     if (service.tlsAvailable()) {
       CHECK(fs::exists(mod / "tls" / "companion-cert.pem") &&
                 fs::exists(mod / "tls" / "companion-key.pem"),
@@ -2837,11 +2711,9 @@ int main() {
 
     Config hcfg = configFromEnv();
     hcfg.enabled = true;
-    hcfg.rebootB2 = true;
     hcfg.firmware = kExpectedFirmware;
     hcfg.stockHash = kExpectedStockHashPrefix;
     Helper h(hcfg);
-    CHECK(!h.rebootB2Armed(), "Reboot B2 stays strictly disabled in Helper");
 
     uint8_t txLed[] = {0xb0, 0x06, 0x7f, 0xb0, 0x35, 0x01};
     h.feedSurfaceTx(txLed, sizeof(txLed), 1000);
@@ -2933,15 +2805,7 @@ int main() {
       }
       clog << "t=" << t << " dir=rx len=3 hex=b0 13 40\n";
     }
-    Json planResp = runCmd(synced, "{\"command\":\"capture_buttons_plan\"}");
-    const Json* planRes = planResp.find("result");
-    CHECK(planResp.getBool("ok") && planRes &&
-          planRes->find("observedNotes")->arr.size() == 11 &&
-          planRes->find("missingNotes")->arr.empty() &&
-          planRes->getBool("cc19Observed") &&
-          planRes->find("correlatedTxLeds")->find("9")->arr.size() == 1 &&
-          planRes->find("protocol")->arr.size() == 16 && planRes->getBool("complete") && planRes->find("unmeasuredNotes")->arr.empty() && planRes->find("measuredButtons")->arr.size() == 11 && planRes->getNumber("mainVolumeCc") == 19 && planRes->find("remainingCaptureRoutes")->arr.size() == 5,
-          "capture_buttons_plan complete measured buttons + CC19 + remaining routes");
+
 
     ::unsetenv("WINGMAN_PAD_BANK_STATE_PATH");
     ::unsetenv("WINGMAN_POPUP_STATE_PATH");
@@ -2949,6 +2813,276 @@ int main() {
     ::unsetenv("WINGMAN_SURFACE_STATE_PATH");
     ::unsetenv("WINGMAN_HELPER_CAPTURE_LOG");
     fs::remove_all(syncTmp);
+  }
+
+  // ---- 0.3.32 G8 disconnect watchdog: stale surface fails closed
+  {
+    fs::path wdTmp = fs::temp_directory_path() / "wingman-watchdog-test";
+    fs::remove_all(wdTmp);
+    fs::create_directories(wdTmp);
+    std::string wdSurf = (wdTmp / "surface").string();
+    std::string wdBank = (wdTmp / "bank").string();
+    std::string wdTrig = (wdTmp / "trigger").string();
+    ::setenv("WINGMAN_SURFACE_STATE_PATH", wdSurf.c_str(), 1);
+    ::setenv("WINGMAN_PAD_BANK_STATE_PATH", wdBank.c_str(), 1);
+    ::setenv("WINGMAN_HELPER_TRIGGER_PATH", wdTrig.c_str(), 1);
+    { std::ofstream out(wdSurf); out << "seq=3\nselectedPad=1\n"; }
+    { std::ofstream out(wdBank); out << "A\n"; }
+    StateModel wd;
+    CHECK(wd.syncFromHelperFiles(), "G8 watchdog: fresh surface sync");
+    Json wj = wd.toJson();
+    CHECK(!wj.find("padBank")->getBool("disconnected") &&
+              wj.find("padBank")->getString("watchdog") == "connected",
+          "G8 watchdog connected while surface fresh");
+    runCmd(wd, "{\"command\":\"pad_bank_hold\",\"action\":\"down\"}");
+    CHECK(wd.toJson().find("padBank")->getBool("held"),
+          "G8 watchdog: held PAD BANK before stale sync");
+    std::this_thread::sleep_for(std::chrono::milliseconds(5100));
+    wd.syncFromHelperFiles();
+    wj = wd.toJson();
+    CHECK(wj.find("padBank")->getBool("disconnected") &&
+              wj.find("padBank")->getString("watchdog") ==
+                  "disconnected-fail-closed" &&
+              !wj.find("padBank")->getBool("held"),
+          "G8 watchdog stale surface: fail-closed, held PAD BANK released");
+    Json bankResp = runCmd(wd, "{\"command\":\"get_pad_bank\"}");
+    CHECK(bankResp.find("result")->getString("letter") == "unknown" &&
+              bankResp.find("result")->getBool("disconnected"),
+          "G8 watchdog: bank letter unknown while disconnected");
+    ::unsetenv("WINGMAN_SURFACE_STATE_PATH");
+    ::unsetenv("WINGMAN_PAD_BANK_STATE_PATH");
+    ::unsetenv("WINGMAN_HELPER_TRIGGER_PATH");
+    fs::remove_all(wdTmp);
+  }
+
+  // ---- 0.3.35 feedback loop detection (approved spec)
+  {
+    // Layer 1: route graph cycle check.
+    Json routing = Json::makeObject();
+    routing.set("direction", Json::makeString("both"));
+    routing.set("source", Json::makeString("mpc-out"));
+    routing.set("destination", Json::makeString("pc-in"));
+    routing.set("monitorPath", Json::makeString("open"));
+    RouteGraph g = routeGraphFromSettings(routing);
+    CHECK(g.valid, "feedback L1: graph valid with direction + nodes");
+    auto cycle = g.findCycle();
+    CHECK(cycle.has_value() && cycle->size() >= 3 &&
+              cycle->front() == cycle->back(),
+          "feedback L1: both-ways route with monitor path finds cycle");
+    Json oneWay = Json::makeObject();
+    oneWay.set("direction", Json::makeString("mpc_to_pc"));
+    oneWay.set("source", Json::makeString("mpc-out"));
+    oneWay.set("destination", Json::makeString("pc-in"));
+    RouteGraph g2 = routeGraphFromSettings(oneWay);
+    CHECK(!g2.findCycle().has_value(),
+          "feedback L1: one-way route has no cycle");
+    Json missing = Json::makeObject();
+    RouteGraph g3 = routeGraphFromSettings(missing);
+    CHECK(!g3.valid && !g3.missingNodes.empty(),
+          "feedback L1: missing direction marks graph missing, no guess");
+    // Layer 2: level growth / sustained overload (synthetic frames).
+    {
+      LevelGrowthDetector d;
+      // Six rising frames, 15 dB total rise -> sign.
+      bool sign = false;
+      double lvl = -40;
+      for (int i = 0; i < 6; ++i) {
+        LevelFrame f;
+        f.tMs = i * 25;
+        f.inRmsDb = lvl; f.outRmsDb = lvl;
+        f.inPeakDbfs = lvl + 3; f.outPeakDbfs = lvl + 3;
+        sign = d.feed(f) || sign;
+        lvl += 2.5;  // +15 dB total over the streak
+      }
+      CHECK(sign, "feedback L2: 12 dB+ rise over 6 frames detected");
+      LevelGrowthDetector o;
+      // Sustained overload: peak >= -1 dBFS for 150 ms.
+      bool ov = false;
+      for (int i = 0; i < 8; ++i) {
+        LevelFrame f;
+        f.tMs = i * 25;
+        f.inPeakDbfs = -0.5; f.outPeakDbfs = -0.5;
+        ov = o.feed(f) || ov;
+      }
+      CHECK(ov, "feedback L2: sustained overload >= 150 ms detected");
+      LevelGrowthDetector n;
+      // Small rise below thresholds must not fire.
+      bool no = false;
+      lvl = -40;
+      for (int i = 0; i < 6; ++i) {
+        LevelFrame f;
+        f.tMs = i * 25;
+        f.inRmsDb = lvl; f.outRmsDb = lvl;
+        no = n.feed(f) || no;
+        lvl += 0.5;  // 3 dB total: below 12 dB
+      }
+      CHECK(!no, "feedback L2: 3 dB rise below threshold does not fire");
+    }
+    // Layer 3: narrowband howl (synthetic spectrum frames).
+    {
+      HowlDetector d;
+      bool sign = false;
+      for (int i = 0; i < 4; ++i) {
+        SpectrumFrame f;
+        f.tMs = i * 50;
+        f.binHz = 10.0;  // 1024-point-ish window
+        f.magDb.assign(128, -60.0);
+        int peakBin = 50;
+        f.magDb[peakBin] = 10.0 + i;          // rising, prominent
+        f.magDb[peakBin - 1] = -40.0;         // narrow: Q > 10
+        f.magDb[peakBin + 1] = -40.0;
+        sign = d.feed(f) || sign;
+      }
+      CHECK(sign, "feedback L3: rising narrowband peak detected");
+      HowlDetector wide;
+      bool no = false;
+      for (int i = 0; i < 4; ++i) {
+        SpectrumFrame f;
+        f.tMs = i * 50;
+        f.binHz = 10.0;
+        f.magDb.assign(128, -20.0 + i);  // broad rise, no narrow peak
+        no = wide.feed(f) || no;
+      }
+      CHECK(!no, "feedback L3: broad spectrum change is not a howl");
+    }
+    // Stop rule: 2 of 3 signs; never narrowband alone.
+    FeedbackSigns two;
+    two.cycleRouteActive = true; two.narrowbandHowl = true;
+    CHECK(shouldStopRoute(two), "stop rule: cycle + howl stops");
+    FeedbackSigns twoB;
+    twoB.levelGrowthOrOverload = true; twoB.narrowbandHowl = true;
+    CHECK(shouldStopRoute(twoB), "stop rule: level + howl stops");
+    FeedbackSigns narrowOnly;
+    narrowOnly.narrowbandHowl = true;
+    CHECK(!shouldStopRoute(narrowOnly),
+          "stop rule: narrowband alone never stops");
+    FeedbackSigns levelOnly;
+    levelOnly.levelGrowthOrOverload = true;
+    CHECK(!shouldStopRoute(levelOnly),
+          "stop rule: level rise alone never stops");
+    FeedbackSigns clip;
+    clip.cycleRouteActive = true; clip.sustainedClipping = true;
+    CHECK(immediateStopFromClipping(clip),
+          "stop rule: sustained clipping + cycle stops immediately");
+    FeedbackSigns clipNoCycle;
+    clipNoCycle.sustainedClipping = true;
+    CHECK(!immediateStopFromClipping(clipNoCycle),
+          "stop rule: clipping without cycle does not immediate-stop");
+    // Missing data status: never silently safe.
+    CHECK(feedbackDetectorStatusText(false, false) ==
+              "Feedback detector unavailable: no level or audio sample "
+              "data.",
+          "status: no data reports unavailable");
+    CHECK(feedbackDetectorStatusText(true, false) ==
+              "Feedback detector partial: audio sample data missing.",
+          "status: level-only partial reported");
+    CHECK(feedbackDetectorStatusText(false, true) ==
+              "Feedback detector partial: level data missing.",
+          "status: samples-only partial reported");
+    CHECK(feedbackDetectorStatusText(true, true) ==
+              "Feedback detector active.",
+          "status: active only when both data sources exist");
+    // State model carries the honest status; no level/sample source
+    // exists in this build, so it must report unavailable.
+    StateModel fb;
+    const Json* fbj = fb.toJson().find("feedback");
+    CHECK(fbj && fbj->getString("status") ==
+              "Feedback detector unavailable: no level or audio sample "
+              "data.",
+          "state: feedback status unavailable without data sources");
+    CHECK(fbj && fbj->getBool("routeStoppedByFeedback") == false,
+          "state: route not stopped without detection");
+    // Route stop state is model-only: set_routing with a confirmed
+    // both-ways route records the cycle path, never blocks.
+    Json cmd = Json::makeObject();
+    cmd.set("command", Json::makeString("set_routing"));
+    Json r = Json::makeObject();
+    r.set("direction", Json::makeString("both"));
+    r.set("source", Json::makeString("mpc-out"));
+    r.set("destination", Json::makeString("pc-in"));
+    r.set("monitorPath", Json::makeString("open"));
+    cmd.set("routing", r);
+    cmd.set("confirm", Json::makeBool(true));
+    Json resp = fb.applyCommand(cmd);
+    CHECK(resp.getBool("ok"), "feedback: confirmed both-ways route not blocked");
+    CHECK(!fb.feedbackCyclePath().empty(),
+          "feedback: cycle path recorded in state for confirmed route");
+  }
+
+  // ---- 0.3.35 internal memory /data allow-list
+  {
+    fs::path root = fs::temp_directory_path() / "wingman-internal-test";
+    fs::remove_all(root);
+    // Fixture /data: allowed + blocked + evidence + card-style
+    // trap folder.
+    fs::path data = root / "data";
+    fs::create_directories(data / "Projects");
+    fs::create_directories(data / "Samples" / "User");
+    fs::create_directories(data / "TempProjects");
+    fs::create_directories(data / "factory");
+    fs::create_directories(data / "etc");
+    { std::ofstream out(data / "Projects" / "song.wmqol"); out << "{}"; }
+    { std::ofstream out(data / "TempProjects" / "temp.wav"); out << "x"; }
+    setenv("WINGMAN_INTERNAL_ROOT", data.string().c_str(), 1);
+    InternalGuard ig;
+    InternalGuard::Discovery d = ig.discover();
+    CHECK(d.rootReadable && d.status == "ok",
+          "internal: fixture root readable, status ok");
+    CHECK(d.allowedFound.size() >= 2,
+          "internal: Projects and Samples discovered as allowed");
+    CHECK(d.blockedSkipped >= 2,
+          "internal: factory/etc/TempProjects counted as skipped");
+    // Card-style Internal folder must never be internal memory.
+    fs::create_directories(root / "Internal");
+    { std::ofstream out(root / "Internal" / "fake.wav"); out << "x"; }
+    CHECK(!ig.resolveRead("Internal/fake.wav").has_value(),
+          "internal: card Internal folder is not internal memory");
+    CHECK(ig.resolveRead("Projects/song.wmqol").has_value(),
+          "internal: /data/Projects readable when present");
+    CHECK(ig.resolveRead("Samples/User").has_value(),
+          "internal: /data/Samples/User readable when present");
+    CHECK(!ig.resolveWrite("TempProjects/x.wav").has_value(),
+          "internal: TempProjects write blocked");
+    CHECK(!ig.resolveWrite("factory/lib.so").has_value(),
+          "internal: /factory write blocked");
+    CHECK(!ig.resolveWrite("../escape.wav").has_value(),
+          "internal: .. traversal write blocked");
+    CHECK(!ig.resolveRead("../escape.wav").has_value(),
+          "internal: .. traversal read blocked");
+    CHECK(ig.resolveWrite("Projects/song.wmqol").has_value(),
+          "internal: sidecar write beside project allowed");
+    CHECK(ig.resolveWrite("WingmanQOL/data.json").has_value(),
+          "internal: WingmanQOL folder write allowed");
+    CHECK(!ig.resolveWrite("Projects/evil.txt").has_value(),
+          "internal: non-sidecar write inside Projects blocked");
+    CHECK(!ig.listableName("TempProjects"),
+          "internal: TempProjects hidden from normal list");
+    // Symlink escape: link inside the allowed area pointing outside.
+    {
+      std::error_code ec;
+      fs::path link = data / "Projects" / "escape-link";
+      fs::create_directory_symlink(root, link, ec);
+      if (!ec) {
+        CHECK(!ig.resolveRead("Projects/escape-link/x.wav").has_value(),
+              "internal: symlink escape refused");
+        fs::remove(link, ec);
+      }
+    }
+    // Unavailable + no-user-area messages.
+    setenv("WINGMAN_INTERNAL_ROOT", (root / "missing-data").string().c_str(), 1);
+    InternalGuard gone;
+    CHECK(gone.discover().status == "unavailable" &&
+              std::string(InternalGuard::unavailableMessage()) ==
+                  "Internal memory unavailable: /data not readable",
+          "internal: unavailable message exact");
+    InternalGuard empty(root.string());
+    CHECK(empty.discover().status == "no-user-area" &&
+              std::string(InternalGuard::noUserAreaMessage()) ==
+                  "Internal memory user area not found. No allowed "
+                  "Projects or Samples folder under /data.",
+          "internal: no-user-area message exact");
+    unsetenv("WINGMAN_INTERNAL_ROOT");
+    fs::remove_all(root);
   }
 
   std::printf("%d checks, %d failures\n", checks, failures);

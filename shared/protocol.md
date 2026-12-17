@@ -30,7 +30,9 @@ Phase 2 is a testable model + pure DSP only:
   - The mDNS A-record response builder/parser exists in the mod
     core (`buildMdnsResponse` / `parseMdnsResponse`), labelled
     untested on unit; state reports it under `mod.mdns`.
-- Port: 7411 by default, `service.port` in settings.
+- Transport: HTTPS only, 7443 by default (`service.https_port` in
+  settings). 0.3.35 removed HTTP 7411 completely; the service binds
+  no port when HTTPS is unavailable (no fallback).
 - Auth: none. The service is reachable only via the USB network
   link (192.168.155.1); anyone with USB access to the unit can
   use the API. Path guards and destructive-confirm gates remain.

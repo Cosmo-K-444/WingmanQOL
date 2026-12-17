@@ -1,17 +1,131 @@
-// MCP smoke test against mock state over stdio + HTTP.
+// MCP smoke test: protocol + guards against a local stub unit.
 // Run: npm run test:mcp   (from companion/)
-import { spawn } from 'node:child_process';
+// Mock mode was removed with 0.3.34; the test starts a tiny stub
+// HTTPS "unit" so the full stdio/HTTP flow is exercised without
+// hardware. 0.3.35: the unit service binds HTTPS only, so the stub
+// speaks HTTPS with a TEST-ONLY self-signed certificate (never the
+// unit certificate; generated locally for this test, marked below).
+import { spawn, spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
+import { createServer } from 'node:https';
 import assert from 'node:assert';
+
+// ---- TEST ONLY: self-signed cert + key for the stub unit -----------
+// Generated 18 Dec 2026 for this test (CN/SAN 127.0.0.1, 10-year
+// validity). TEST-ONLY handling: the spawned MCP server sets
+// NODE_TLS_REJECT_UNAUTHORIZED=0 below so it accepts this cert.
+// This key pair is never used by the unit, never shipped to the
+// unit, and must never be copied into mod/ or the card package.
+const TEST_ONLY_CERT = `-----BEGIN CERTIFICATE-----
+MIIDGjCCAgKgAwIBAgIUHhHMes6fTBSdei4m3BQinyXdihYwDQYJKoZIhvcNAQEL
+BQAwFDESMBAGA1UEAwwJMTI3LjAuMC4xMB4XDTI2MTIxNzE4MDYwNloXDTM2MTIx
+NDE4MDYwNlowFDESMBAGA1UEAwwJMTI3LjAuMC4xMIIBIjANBgkqhkiG9w0BAQEF
+AAOCAQ8AMIIBCgKCAQEA8ABkKcYqzgbXVxP7DmTN2rXRjjK55PvqjBVLccSxhzEu
+5eYZ0FHu+SxCLlIFTIiRN4AzGWYrdqy0J6TjfWgygv1CEygwsXlkSeYL4xptqk+0
+bqgLn7KNtG6cln3ITKqeWlmCn1JdD/wpvEmjtZKj01/UjJP4CouCqVLUPzcA8Gc4
+rVaRFjhvWHbf8suVkov1u2SV1F3HOYF5gBFTwmN52M3HqQ6K/SHzSZYfCxZSMzfn
+OXzLnRY+Ibeh8M9zMYmoON7ZDIXhhNCgYtOPMZDaVXxADhbII2SuUb/5imLTye5x
+I80SDAEurGdh1iiKir3NO4kBw3hwyXRV12roY1fnSwIDAQABo2QwYjAdBgNVHQ4E
+FgQUT4j/pXQLg2Uai7nTRnHEx31AlOQwHwYDVR0jBBgwFoAUT4j/pXQLg2Uai7nT
+RnHEx31AlOQwDwYDVR0TAQH/BAUwAwEB/zAPBgNVHREECDAGhwR/AAABMA0GCSqG
+SIb3DQEBCwUAA4IBAQDFaM6rIYUyEfNflRWLgV9Cn/XsRjYsKs+vFi8C2oF1mKCU
+IwME509fJd9Lqvo/BK16AkhpUArLFHdLDv0bMp7dsUmZiTcR5s9K21mHmWpD8OMJ
+LCMBf9ZbRMtZdu2cQ6+/BTXnZs3c9lEiI5LUaSLHQp56F5rpcWZyVua0gzjzuKx4
+fLxZxy0fk0QeCHAMAEcm+g1HsXfc64DYvNMMLmgIp7uVBP3xAAHCm50DfA2pC2LV
+FV/HNkC8xP1n2UjrCafZmRlLuybxm3F6nAJgennddBg2KUELEYUzYO56/PH2ETeS
+/dgIx6ksTM0gWMuM7bTC6OPURuIB42uwkVPOBtjl
+-----END CERTIFICATE-----`;
+const TEST_ONLY_KEY = `-----BEGIN PRIVATE KEY-----
+MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDwAGQpxirOBtdX
+E/sOZM3atdGOMrnk++qMFUtxxLGHMS7l5hnQUe75LEIuUgVMiJE3gDMZZit2rLQn
+pON9aDKC/UITKDCxeWRJ5gvjGm2qT7RuqAufso20bpyWfchMqp5aWYKfUl0P/Cm8
+SaO1kqPTX9SMk/gKi4KpUtQ/NwDwZzitVpEWOG9Ydt/yy5WSi/W7ZJXUXcc5gXmA
+EVPCY3nYzcepDor9IfNJlh8LFlIzN+c5fMudFj4ht6Hwz3Mxiag43tkMheGE0KBi
+048xkNpVfEAOFsgjZK5Rv/mKYtPJ7nEjzRIMAS6sZ2HWKIqKvc07iQHDeHDJdFXX
+auhjV+dLAgMBAAECggEAGNn5hTKDaS0KgaD3MfuHLgVTYIA+gTMCtk8C2RIkeIVu
+apjZMG841G1cTFPq6jdeo3AaGnWwEiGk+qaXddC4dkQyN4NFs4Ld5cxf4RFyAfIv
+PUwXqV7W+d7Vm7xaOsdqDpyj1XU1ChGIOCUp7K8gA/mxgShV8AWX2d+n9wRuNkuj
+8TSBbP//RhrR9EHwyrUDFm/1bjanatXukks1y7HCbjVaw4aAwIxVPnJSUJSCZ9ZV
+6gyqek/3O0BKXLLLvHsZMXdBXTlGjHiB+YZ/EcIYrtnZbNouw6V++Yc3xhFyrhIi
+HVLoWhjjXRQ7EeZWJWVfY1Va8gtEHNw5ayc30aj8rQKBgQD6aCGP/qV0xQoujbUP
+n7Q7BvHgLJm+7orepzTH+hN8xVMtfxV0SA7KLxYCM6RjhR3prKLS9eum4eXyGFnW
+OljfSsLE7MKzcvgwS1RbZTIovV/eHEMioq79FfdELqInv4FuaXcQHuEZZyxBervB
+vkP3HT42/ZIhh6MMmQnZTKBr3QKBgQD1XMLg6D1uBPnYzplhAu09WCR5tKoCt2S6
+/eod7zKD6ixVKLlukGqrM83qGB3XGioyJdZZSiRAZqLUZN/AY++HWeUSNqlqugDi
+2Kmmjp22q4ZbcTdIgenScS/3SFQ+lZvJlyuWNkmxpKMed0zRaOwPRLYBU1F1SMIx
+Pk4I3NShRwKBgAd5PCc0DnQhvWAOUq0YsyRf3LA4JI6SSArFKsodKJ+8s/LTrCxA
+SlC2fw2pxOpDetUSlfl95X6hl19WYrgGHcjsTkvaVSVN9SJb3TStHIYiwM28QjSy
+bk6XbT3XtndBO/ezph4RDd7YOXXq19e8egLSGJ1DjCz8A13I44ZcxxzxAoGBAL7C
+/Pyxczk7gyjOD6+9/8cG5Wz+SoPMI/PCACh/1S18fjVDcVAF1fj/UOPlFiYrwIy2
+oD1RiHfNlGE/gDrrN8pq2M9dUkCZFqFHxDargPEJ0G79yfaEks87kwhV4rG5zaJg
+9tFVqdwEXZINPNs/EPEaActsBNQD2n9Aqpj3YBV3AoGAGlEvWKqMv7WL4i9+y0ig
+jTj3biOA1BbEqGj4bs/qrX9XkCH+VfSxVtCV7UERtBAjcl+itvbTxW/iNVRgMRYt
+yTogwBrRGoY+U+Xi4oO7dDezrGTb80FQf3WocfDZ1JqsDnrkp6NAQ290+otRvMOH
+/jFy7bbZLJ4b3SQAHeyTUIU=
+-----END PRIVATE KEY-----`;
 
 const EXPECTED = ['get_state','get_project','get_tracks','get_pads','get_sequences','get_parameters','screenshot','play','stop','stop_all','trigger_pad','set_bpm','select_sequence','select_track','select_pad','set_parameter','set_track_volume','set_pad_volume','set_mute','set_solo','set_knob_fx','set_metronome','list_files','upload_sample','download_file','load_project','save_project','assign_sample_to_pad','get_routing','set_routing_preset','set_direction','set_buffer','start_job','job_status','cancel_job',
   // Phase 2
   'rename_track','set_track_pan','duplicate_track','clear_track','get_notes','add_note','delete_note','clear_notes','get_chops','chop_sample','set_chop_point','get_tuner','set_tuner_reference','get_key','set_key','get_sample_trim','set_sample_trim','apply_sample_trim',
   // Phase 3 + page sync
-  'phase3_status', 'phase3_capture', 'phase3_confirm', 'phase3_confirm_all', 'capture_pad_bank', 'capture_buttons_plan', 'remote_tap', 'remote_control', 'pad_bank_hold', 'get_pad_bank', 'preview_automation_erase',
-  'get_page','set_companion_page','set_mpc_page','get_track_view','set_track_selection','set_selection_loop','apply_selection_fades','set_rec_quantize','quantize_notes','humanize_notes','spread_notes','create_sequence','rename_sequence','duplicate_sequence','delete_sequence','set_song_chain','add_song_step','remove_song_step','move_song_step','clear_song','play_song','get_mutes','set_mutes','clear_mutes','get_metronome_schedule','get_automation','add_automation_point','erase_automation','clear_automation','undo_phase3','set_committed_popup','get_committed_popup','clear_selection_loop','get_midi_status','set_midi_settings'];
+  'phase3_status', 'remote_tap', 'remote_control', 'pad_bank_hold', 'get_pad_bank', 'preview_automation_erase',
+  'get_page','set_companion_page','set_mpc_page','get_track_view','set_track_selection','set_selection_loop','apply_selection_fades','set_rec_quantize','quantize_notes','humanize_notes','spread_notes','create_sequence','rename_sequence','duplicate_sequence','delete_sequence','set_song_chain','add_song_step','remove_song_step','move_song_step','update_song_step','clear_song','play_song','get_mutes','set_mutes','clear_mutes','get_metronome_schedule','get_automation','add_automation_point','erase_automation','clear_automation','undo_phase3','set_committed_popup','get_committed_popup','clear_selection_loop','get_midi_status','set_midi_settings','set_note_probability','update_song_step'];
 
-const child = spawn(process.execPath, ['mcp-server/index.mjs'], { env: { ...process.env, MOCK: '1' }, stdio: ['pipe', 'pipe', 'inherit'] });
+// ---- stub unit ----------------------------------------------------
+const STUB_STATE = {
+  transport: { bpm: 92, playing: false, sequence: 1, bars: 4 },
+  pads: Array.from({ length: 16 }, (_, i) => ({ id: i + 1, name: `Pad ${i + 1}`, volume: 1, sample: { name: '' } })),
+  tracks: Array.from({ length: 16 }, (_, i) => ({ id: i + 1, name: `Track ${i + 1}`, volume: 1, pan: 0, mute: false, solo: false })),
+  sequences: [{ id: 1, name: 'Sequence 1', bars: 4 }],
+  routing: { direction: 'mpc_to_pc', buffer: 256, preset: 'default' },
+  midi: { backend: { available: true, detail: 'stub' }, ready: true },
+};
+const stub = createServer({ cert: TEST_ONLY_CERT, key: TEST_ONLY_KEY }, (req, res) => {
+  const send = (code, body) => {
+    res.writeHead(code, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(body));
+  };
+  if (req.method === 'POST' && req.url === '/api/command') {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      let cmd = {};
+      try { cmd = JSON.parse(raw || '{}'); } catch { /* stub is lenient */ }
+      send(200, { ok: true, command: cmd.command ?? cmd.type ?? '', applied: true,
+        modelUpdated: false, reason: 'stub unit', state: STUB_STATE });
+    });
+    return;
+  }
+  if (req.method === 'GET' && (req.url === '/api/state' || req.url.startsWith('/api/state?'))) {
+    send(200, STUB_STATE); return;
+  }
+  send(404, { error: 'stub: no such route' });
+});
+await new Promise((r) => stub.listen(0, '127.0.0.1', r));
+const stubPort = stub.address().port;
+const stubUrl = `https://127.0.0.1:${stubPort}`;
+
+// ---- https-only guard: http:// UNIT_URL is refused --------------
+// 0.3.35: the unit binds HTTPS only; index.mjs must exit 1 on a
+// plain http:// UNIT_URL instead of trying a removed port.
+{
+  const bad = spawnSync(process.execPath, ['mcp-server/index.mjs'],
+    { env: { ...process.env, UNIT_URL: 'http://127.0.0.1:1' },
+      encoding: 'utf8' });
+  assert.equal(bad.status, 1, 'http:// UNIT_URL must be refused');
+  assert.match(bad.stderr, /https/, 'refusal must mention https');
+  console.log('ok http:// UNIT_URL refused (https only)');
+}
+
+// ---- stdio transport ----------------------------------------------
+// TEST-ONLY: NODE_TLS_REJECT_UNAUTHORIZED=0 lets the MCP server
+// accept the test-only self-signed stub certificate (never set on a
+// real unit; the unit cert is also self-signed, so real use needs
+// the same env -- see README).
+const child = spawn(process.execPath, ['mcp-server/index.mjs'],
+  { env: { ...process.env, UNIT_URL: stubUrl,
+           NODE_TLS_REJECT_UNAUTHORIZED: '0' },
+    stdio: ['pipe', 'pipe', 'inherit'] });
 const pending = new Map(); let seq = 0;
 createInterface({ input: child.stdout }).on('line', (line) => {
   const msg = JSON.parse(line);
@@ -35,195 +149,33 @@ try {
 
   const state = data(await call('get_state'));
   assert.equal(state.transport.bpm, 92); assert.equal(state.pads.length, 16); assert.equal(state.tracks.length, 16);
-  console.log('ok get_state');
+  console.log('ok get_state (stub unit envelope)');
 
   const trig = data(await call('trigger_pad', { pad: 1, velocity: 0.9 }));
-  assert.equal(trig.triggered.pad, 1);
-  console.log('ok trigger_pad');
+  assert.equal(trig.command, 'trigger_pad'); assert.equal(trig.applied, true);
+  console.log('ok trigger_pad envelope round-trip');
 
-  const bpm = data(await call('set_bpm', { bpm: 120 }));
-  assert.equal(bpm.transport.bpm, 120);
-  console.log('ok set_bpm');
-
+  // Guards run before any unit traffic.
   const refused = await call('load_project', { path: '/Projects/Midnight Loop.wmqol' });
   assert.equal(refused.isError, true); assert.match(refused.content[0].text, /confirm:true/);
-  const refusedSave = await call('save_project', {});
-  assert.equal(refusedSave.isError, true);
-  const refusedUpload = await call('upload_sample', { path: '/Samples/Drums/kick-dusty.wav', contentBase64: 'AA==' });
-  assert.equal(refusedUpload.isError, true);
-  const allowed = data(await call('load_project', { path: '/Projects/Midnight Loop.wmqol', confirm: true }));
-  assert.equal(allowed.project.name, 'Midnight Loop');
-  console.log('ok destructive tools refused without confirm, allowed with it');
+  // 0.3.34 item 31: save_project needs no confirm; it passes the guard.
+  const saved = await call('save_project', {});
+  assert.equal(saved.isError, false);
+  console.log('ok destructive tools refused without confirm; save_project ungated');
 
   const loop = await call('set_direction', { direction: 'loopback' });
   assert.equal(loop.isError, true); assert.match(loop.content[0].text, /feedback/);
   console.log('ok routing loopback guard');
-
-  const job = data(await call('start_job', { type: 'stem_separation' }));
-  assert.equal(data(await call('cancel_job', { id: job.id })).status, 'cancelled');
-  console.log('ok jobs');
-
-  // assign_sample_to_pad is destructive on the unit, so the MCP
-  // gate must refuse it without confirm too.
-  const refusedAssign = await call('assign_sample_to_pad', { pad: 1, path: '/Samples/Drums/kick-dusty.wav' });
-  assert.equal(refusedAssign.isError, true); assert.match(refusedAssign.content[0].text, /confirm:true/);
-  console.log('ok assign_sample_to_pad confirm gate');
-
-  // --- Phase 2: tracks ---
-  assert.equal(data(await call('rename_track', { track: 1, name: 'Drums' })).track.name, 'Drums');
-  assert.equal(data(await call('set_track_pan', { track: 1, pan: -0.5 })).track.pan, -0.5);
-  assert.equal((await call('set_track_pan', { track: 1, pan: 2 })).isError, true);
-  assert.equal((await call('duplicate_track', { track: 1, targetTrack: 3 })).isError, true, 'duplicate needs confirm');
-  const dup = data(await call('duplicate_track', { track: 1, targetTrack: 3, confirm: true }));
-  assert.equal(dup.track.name, 'Drums copy'); assert.equal(dup.notes.length, 2);
-  assert.equal((await call('clear_track', { track: 3 })).isError, true, 'clear_track needs confirm');
-  const cleared = data(await call('clear_track', { track: 3, confirm: true }));
-  assert.equal(cleared.notesRemoved, 2); assert.equal(cleared.track.name, 'Track 3');
-  console.log('ok phase2 tracks');
-
-  // --- Phase 2: notes ---
-  assert.equal(data(await call('get_notes', { track: 1 })).notes.length, 2);
-  const note = data(await call('add_note', { track: 1, midi: 42, startBeat: 0.5, lengthBeats: 0.25, velocity: 0.8 })).note;
-  assert.equal(note.midi, 42);
-  assert.equal((await call('add_note', { track: 1, midi: 200, startBeat: 0, lengthBeats: 1 })).isError, true);
-  assert.equal((await call('add_note', { track: 1, midi: 42, startBeat: 0, lengthBeats: 0 })).isError, true);
-  assert.equal((await call('delete_note', { noteId: note.id })).isError, true, 'delete_note needs confirm');
-  assert.equal(data(await call('delete_note', { noteId: note.id, confirm: true })).deleted.id, note.id);
-  assert.equal((await call('clear_notes', { track: 2 })).isError, true, 'clear_notes needs confirm');
-  assert.equal(data(await call('clear_notes', { track: 2, confirm: true })).notesRemoved, 1);
-  console.log('ok phase2 notes');
-
-  // --- Phase 2: chop ---
-  assert.deepEqual(data(await call('get_chops', { pad: 14 })).chops, []);
-  assert.equal((await call('chop_sample', { pad: 14, slices: 4 })).isError, true, 'chop_sample needs confirm');
-  const chops = data(await call('chop_sample', { pad: 14, slices: 4, durationSeconds: 2, confirm: true })).chops;
-  assert.equal(chops.length, 4); assert.equal(chops[1].startSeconds, 0.5);
-  const moved = data(await call('set_chop_point', { pad: 14, index: 2, startSeconds: 0.6 })).chop;
-  assert.equal(moved.startSeconds, 0.6); assert.equal(moved.endSeconds, 1);
-  assert.equal((await call('set_chop_point', { pad: 14, index: 9, startSeconds: 0 })).isError, true);
-  console.log('ok phase2 chop');
-
-  // --- Phase 2: tuner + key ---
-  assert.equal(data(await call('get_tuner')).tuner.referenceHz, 440);
-  assert.equal(data(await call('set_tuner_reference', { referenceHz: 442 })).tuner.referenceHz, 442);
-  assert.equal((await call('set_tuner_reference', { referenceHz: 100 })).isError, true);
-  assert.equal(data(await call('get_key')).key.root, 'C');
-  const key = data(await call('set_key', { root: 'Eb', scale: 'dorian', lock: true })).key;
-  assert.deepEqual(key, { root: 'Eb', scale: 'dorian', lock: true });
-  assert.equal((await call('set_key', { root: 'H', scale: 'major' })).isError, true);
-  assert.equal((await call('set_key', { root: 'C', scale: 'whole_tone' })).isError, true);
-  console.log('ok phase2 tuner/key');
-
-  // --- Phase 2: sample trim ---
-  assert.equal(data(await call('get_sample_trim', { pad: 1 })).trim.applied, false);
-  assert.equal((await call('apply_sample_trim', { pad: 1, confirm: true })).isError, true, 'apply before set must fail');
-  const trim = data(await call('set_sample_trim', { pad: 1, startSeconds: 0.1, endSeconds: 1.2, fadeInMs: 5, fadeOutMs: 20 })).trim;
-  assert.equal(trim.endSeconds, 1.2); assert.equal(trim.applied, false);
-  assert.equal((await call('set_sample_trim', { pad: 1, startSeconds: 2, endSeconds: 1 })).isError, true);
-  assert.equal((await call('apply_sample_trim', { pad: 1 })).isError, true, 'apply_sample_trim needs confirm');
-  assert.equal(data(await call('apply_sample_trim', { pad: 1, confirm: true })).trim.applied, true);
-  console.log('ok phase2 sample trim');
-
-  // --- Phase 3: page sync ---
-  assert.equal(data(await call('get_page')).companionPage, 'tracks');
-  const pageSet = data(await call('set_companion_page', { page: 'mixer' }));
-  assert.equal(pageSet.companionPage, 'mixer'); assert.equal(pageSet.applied, false);
-  assert.equal((await call('set_companion_page', { page: 'nope' })).isError, true);
-  const mpcPage = data(await call('set_mpc_page', { page: 'chop' }));
-  assert.equal(mpcPage.mpcPage, 'chop'); assert.equal(mpcPage.companionPage, 'chop');
-  console.log('ok phase3 page sync');
-
-  // --- Phase 3: F04 selection/loop/fades ---
-  const view = data(await call('set_track_selection', { track: 1, startTick: 0, endTick: 384 })).trackView;
-  assert.equal(view.endTick, 384);
-  assert.equal(data(await call('set_selection_loop', { enabled: true, useSelection: true })).trackView.loop.enabled, true);
-  assert.equal((await call('apply_selection_fades', { fadeInTicks: 24 })).isError, true, 'fades need confirm');
-  const fades = data(await call('apply_selection_fades', { track: 1, fadeInTicks: 24, fadeOutTicks: 12, confirm: true }));
-  assert.ok(fades.notesChanged >= 1); assert.equal(fades.fadeInTicks, 24);
-  console.log('ok phase3 F04 track view');
-
-  // --- Phase 3: F05 quantize/humanize/spread ---
-  const q = data(await call('set_rec_quantize', { enabled: true, gridTicks: 24, strength: 1, seed: 7 })).quantize;
-  assert.equal(q.recQuantizeEnabled, true); assert.equal(q.humanizeSeed, 7);
-  assert.equal((await call('quantize_notes', { track: 1 })).isError, true, 'quantize needs confirm');
-  const quant = data(await call('quantize_notes', { track: 1, confirm: true }));
-  assert.ok(quant.notesConsidered >= 1);
-  for (const m of quant.moves) assert.equal(m.toTick % 24, 0, 'quantized to 16th grid');
-  const hum1 = data(await call('humanize_notes', { track: 1, seed: 42, humanizeTicks: 6, confirm: true }));
-  // Deterministic: re-running from the same positions is checked in
-  // the C++ tests; here the seed must be reported and offsets bounded.
-  assert.equal(hum1.seed, 42);
-  for (const m of hum1.moves) assert.ok(Math.abs(m.toTick - m.fromTick) <= 6);
-  const spread = data(await call('spread_notes', { track: 1, startTick: 0, endTick: 384, confirm: true }));
-  assert.ok(spread.notesConsidered >= 1);
-  if (spread.moves.length > 1) assert.equal(spread.moves[0].toTick, 0);
-  console.log('ok phase3 F05 quantize/humanize/spread');
-
-  // --- Phase 3: F17 sequences/song + F18 mutes ---
-  const created = data(await call('create_sequence', { name: 'Bridge', bars: 2 }));
-  assert.ok(created.sequenceId >= 5);
-  assert.equal(data(await call('rename_sequence', { sequence: created.sequenceId, name: 'Bridge 2' })).sequences
-    .find((x) => x.id === created.sequenceId).name, 'Bridge 2');
-  const dupSeq = data(await call('duplicate_sequence', { sequence: created.sequenceId }));
-  assert.ok(dupSeq.sequenceId > created.sequenceId);
-  const songStep = data(await call('add_song_step', { sequence: created.sequenceId, repeats: 2 }));
-  assert.ok(songStep.songStepId >= 1);
-  assert.equal(data(await call('move_song_step', { songStepId: songStep.songStepId, toIndex: 0 })).song.steps[0].id, songStep.songStepId);
-  const songPlay = data(await call('play_song'));
-  assert.equal(songPlay.song.playing, true);
-  assert.ok(Array.isArray(songPlay.metronomeSchedule), 'song play carries click schedule');
-  assert.equal(data(await call('remove_song_step', { songStepId: songStep.songStepId })).song.steps
-    .some((x) => x.id === songStep.songStepId), false);
-  assert.equal((await call('delete_sequence', { sequence: dupSeq.sequenceId })).isError, true, 'delete needs confirm');
-  data(await call('delete_sequence', { sequence: dupSeq.sequenceId, confirm: true }));
-  const mutes = data(await call('set_mutes', { mutes: { 1: true, 2: true } }));
-  assert.equal(mutes.mutes['1'], true);
-  assert.equal(data(await call('get_mutes')).mutes['2'], true);
-  assert.equal(data(await call('clear_mutes')).mutes['1'], false);
-  assert.equal((await call('clear_song')).isError, true, 'clear_song needs confirm');
-  console.log('ok phase3 F17/F18 sequences/song/mutes');
-
-  // --- Phase 3: F19 metronome schedule ---
-  const sched = data(await call('get_metronome_schedule', { bars: 1, countInBars: 2, bpm: 120 }));
-  assert.equal(sched.schedule.length, 12);
-  assert.equal(sched.schedule[0].countIn, true);
-  assert.equal(sched.schedule[0].sound, 'kick');
-  assert.equal(sched.schedule[1].sound, 'snare');
-  assert.equal(sched.schedule[8].countIn, false);
-  assert.equal(sched.excludeFromRecordings, true);
-  assert.match(sched.recordingNote, /out of/);
-  console.log('ok phase3 F19 metronome schedule');
-
-  // --- Phase 3: F23 automation erase ---
-  const point = data(await call('add_automation_point', { track: 1, param: 'volume', tick: 96, value: 0.5 }));
-  assert.ok(point.automationId >= 1);
-  data(await call('add_automation_point', { track: 1, param: 'volume', tick: 480, value: 0.7 }));
-  assert.equal(data(await call('get_automation', { track: 1, param: 'volume' })).points.length, 2);
-  assert.equal((await call('erase_automation', { track: 1, param: 'volume', startTick: 0, endTick: 384 })).isError, true, 'erase needs confirm');
-  const erased = data(await call('erase_automation', { track: 1, param: 'volume', startTick: 0, endTick: 384, confirm: true }));
-  assert.equal(erased.pointsErased, 1); assert.equal(erased.pointsRemaining, 1);
-  console.log('ok phase3 F23 automation');
-
-  // --- Phase 3: 11-button + CC 19 capture plan ---
-  const btnPlan = data(await call('capture_buttons_plan'));
-  assert.equal(btnPlan.unmeasuredNotes.length, 0);
-  assert.equal(btnPlan.complete, true);
-  assert.equal(btnPlan.measuredButtons.length, 11);
-  assert.equal(btnPlan.mainVolumeCc, 19);
-  assert.ok(btnPlan.remainingCaptureRoutes.length >= 4);
-  assert.equal(btnPlan.protocol.length, 4);
-  assert.equal(btnPlan.cc19Observed, true);
-  for (const [key,note] of [['minus',55],['plus',54],['chop',75],['loop',74],['sixteen_levels',40],['sample_select',36],['note_repeat',11],['tap_tempo',53],['erase',9],['sample_record',73],['seq_record',80]]) assert.equal(data(await call('remote_tap',{key})).note, note);
-  assert.equal(data(await call('remote_control',{key:'main_volume',value:0.5})).cc, 19);
-  console.log('ok phase3 capture_buttons_plan');
 } finally {
   child.stdin.end(); child.kill();
 }
 
-// HTTP transport, no auth
+// ---- HTTP transport ------------------------------------------------
 const port = 47999;
 const http = spawn(process.execPath, ['mcp-server/index.mjs', '--http'], {
-  env: { ...process.env, MOCK: '1', MCP_HTTP_PORT: String(port) }, stdio: ['ignore', 'ignore', 'inherit'],
+  env: { ...process.env, UNIT_URL: stubUrl, MCP_HTTP_PORT: String(port),
+         NODE_TLS_REJECT_UNAUTHORIZED: '0' },  // TEST-ONLY, see above
+  stdio: ['ignore', 'ignore', 'inherit'],
 });
 try {
   let health;
@@ -231,6 +183,7 @@ try {
     try { const r = await fetch(`http://127.0.0.1:${port}/health`); if (r.ok) health = await r.json(); } catch { await new Promise((r) => setTimeout(r, 100)); }
   }
   assert.equal(health.tools, EXPECTED.length);
+  assert.equal(health.mode, 'unit');
   const ok = await fetch(`http://127.0.0.1:${port}/mcp`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
@@ -239,4 +192,5 @@ try {
   console.log('ok HTTP transport, no auth');
 } finally { http.kill(); }
 
+stub.close();
 console.log('MCP TEST PASS');

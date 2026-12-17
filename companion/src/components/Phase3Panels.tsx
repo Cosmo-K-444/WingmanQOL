@@ -3,86 +3,76 @@ import { useStore } from '../store';
 import { MCP_TOOLS } from '../types';
 import { previewMetronomeSchedule } from '../audio';
 import Knob from './Knob';
+import { TunerPanel } from './Phase2Panels';
+import { DebugBlackBoxPanel } from './Pages';
 
 /* Phase 3 panels: F04 Track View selection/loop/fades, F05 rec
  * quantize/humanize/spread, F17 sequences/song, F18 mutes, F19
  * global metronome, F23 erasing automation, plus Settings with MCP
- * discoverability. All stock-facing changes are model-only until
- * the unit hooks are pinned; the banner reports applied:false. */
+ * discoverability. Status reports real / model / partial plainly. */
 
 const stepOf = (tick: number) => Math.floor(tick / 24);
 
-interface ButtonsCapturePlan {
-  markerSent?: boolean;
-  logPath?: string;
-  observedNotes?: number[];
-  missingNotes?: number[];
-  cc19Observed?: boolean;
-  correlatedTxLeds?: Record<string, number[]>;
-  protocol?: { step: number; label: string; safety: string; instruction: string }[];
-  safety?: string;
+interface Phase3StatusItem {
+  item: number; title: string; status: string;
 }
 
 export function Phase3StatusPanel() {
   const command = useStore((s) => s.command);
   const note = useStore((s) => s.note);
   const padBank = useStore((s) => s.state.padBank);
-  const unmeasured = useStore((s) => s.state.surface.unmeasuredObserved);
-  const [capture, setCapture] = useState('');
-  const [confirmText, setConfirmText] = useState('');
-  const [buttonsPlan, setButtonsPlan] = useState<ButtonsCapturePlan | null>(null);
-  const items: [number, string, string, string][] = [
-    [1,'Track View selection/loop/fades','model-only','Throwaway: SEQ, select small range, loop it, fade only if labelled, save/reload throwaway, report screen each step.'],
-    [2,'Rec Quantize/Humanize/Spread','model-only','Throwaway: record PAD1 off-grid, open stock Time Correct/quantize as labelled, apply 1/16, play back, report timing.'],
-    [3,'Sequences and Song','partial: MIDI start','Throwaway Seq1+Seq2, stock Song chain Seq1 x1 then Seq2 x1, PLAY, report sequence at each bar, STOP.'],
-    [4,'Mutes per sequence','model-only','Throwaway: mute PAD1 in Seq1, switch Seq2, mute PAD2, switch back, report lights each time.'],
-    [5,'Metronome and count-in','model + browser preview','Throwaway: enable stock click/count-in as labelled, PLAY 1-bar then 2-bar count-in, record throwaway take, report click in take.'],
-    [6,'Erasing automation','model-only','Throwaway: record K1 movement, play back, hold ERASE + move K1, play back, report movement gone/notes remain.'],
-    [7,'Page following','partial: Sample/Sequence proven','Stop playback. One button at a time: SAMPLE, SEQ, PAD FX, KNOB FX, then labelled page buttons only if chosen. Report screen each press.'],
-    [8,'PAD BANK + pad bank','partial: synthetic hold built','Note bank, companion hold PAD BANK, tap PAD5, release, report bank/screen/lights/indicator. Physical tap cycles.'],
-  ];
+  const surface = useStore((s) => s.state.surface);
+  const state = useStore((s) => s.state);
+  const [items, setItems] = useState<Phase3StatusItem[]>([]);
+  // Mirror LED states from surface LEDs, measured identities only.
+  const ledEntries = Object.entries(surface.leds)
+    .filter(([, v]) => v > 0)
+    .map(([cc, v]) => `CC${cc}:${v}`);
+  const checkStatus = () => {
+    void command({ type: 'phase3_status' }, (s) => s).then((res) => {
+      const r = res?.result && typeof res.result === 'object'
+        ? res.result as Record<string, unknown> : null;
+      if (r && Array.isArray(r.items)) {
+        setItems(r.items.map((it) => {
+          const o = it as Record<string, unknown>;
+          return {
+            item: Number(o.item ?? 0), title: String(o.title ?? ''),
+            status: String(o.status ?? ''),
+          };
+        }));
+      }
+      note('Phase 3 status requested from the unit.');
+    });
+  };
   return <section className="panel" aria-label="Phase 3 status">
-    <div className="panel-head"><h2>Phase 3 items 1–8</h2><span className="muted">honest route status · capture + confirmation · Reboot B2 disabled</span></div>
-    <p className="muted">Device bank: <strong>{padBank.letter}</strong> · {padBank.source}. PAD BANK measured ch1 note 35; held pads 1–8 choose A–H.</p>
-    <ol className="song-list">{items.map(([n,title,status,actions])=>(
-      <li key={n} className="song-row"><span>{n}. {title}<br/><small className="muted">{actions}</small></span>
-      <span className="row wrap"><span className="badge">{status}</span>
-      <button type="button" onClick={()=>{setCapture(`Capture item ${n} marker sent. Safety: throwaway only where stated. ${actions} Report screen/lights exactly; log evidence is read after marker.`);void command({type:'phase3_capture',item:n},(s)=>s);note(`Phase 3 capture item ${n} marker sent; no identity guessed.`);}}>Capture {n}</button>
-      <button type="button" onClick={()=>{setConfirmText(`Confirm item ${n}: verdict unknown until evidence. Automated where safe: synthetic measured presses, Mirror, LED/surface log, API state, project compare, audio timing/level. Manual prompts: screen names, lights, ear timing, conditional setup, first throwaway proof. Safety: ${actions}`);void command({type:'phase3_confirm',item:n},(s)=>s);note(`Phase 3 confirmation item ${n} plan requested; verdict unknown until evidence.`);}}>Confirm {n}</button></span></li>))}
+    <div className="panel-head"><h2>Phase 3 items 1–8</h2>
+      <span className="muted">real / model / partial status</span></div>
+    <p className="muted">Device bank: <strong>{padBank.letter}</strong> · {padBank.source} ·
+      {padBank.disconnected ? 'surface stale — last known bank kept until a fresh LED returns' : `watchdog ${padBank.watchdog}`}.
+      PAD BANK measured ch1 note 35; pads while held choose A–H.</p>
+    <ol className="song-list">{items.map((it) => (
+      <li key={it.item} className="song-row">
+        <span>{it.item}. {it.title}</span>
+        <span className="badge">{it.status}</span>
+      </li>))}
+      {items.length === 0 && <li className="song-row muted">
+        Press Check Phase 3 status for the item list.</li>}
     </ol>
-    <div className="row wrap"><button type="button" onClick={()=>{void command({type:'phase3_status'},(s)=>s);note('Phase 3 status requested; nothing sent to unit.');}}>Check Phase 3 status</button>
-    <button type="button" onClick={()=>{setConfirmText('Confirm all groups 1-8: manual-first consolidated confirmation. Documented stock behaviour and prior proof are not retested. Only unknown Wingman claims need evidence; verdict unknown until evidence. Model-only stays not applied until unit evidence proves change.');void command({type:'phase3_confirm_all'},(s)=>s);note('Phase 3 confirmation for all groups requested; verdicts unknown until evidence.');}}>Confirm all 1–8</button>
-    <button type="button" onClick={()=>{void command({type:'get_pad_bank'},(s)=>s);note('Device bank requested from stock LED truth.');}}>Check device bank</button>
-    <button type="button" onClick={()=>{void command({type:'capture_buttons_plan'},(s)=>s).then((res)=>{if(res?.result)setButtonsPlan(res.result as ButtonsCapturePlan);});note('Capture complete; remaining routes requested.');}}>Capture Plan / Remaining Routes</button></div>
-    {capture && <p role="status">{capture}</p>}
-    {confirmText && <p role="status">{confirmText}</p>}
-    <div className="callout" aria-label="11-button capture status">
-      <strong>11-Button &amp; MAIN VOLUME CC19 — capture complete</strong>
-      <p className="muted">
-        Live observed Ch1 notes: {unmeasured.notes.length ? unmeasured.notes.join(', ') : 'none yet'} ·
-        Missing: {unmeasured.missingNotes.length ? unmeasured.missingNotes.join(', ') : 'none'} ·
-        MAIN VOLUME CC19 measured · Remaining: REC GAIN unknown-CC, SHIFT+button, LED TX, popup/mode/overlay, synthetic proof
-      </p>
-      {buttonsPlan && (
-        <div>
-          <p className="muted">{buttonsPlan.safety}</p>
-          <p className="muted">
-            Log scan ({buttonsPlan.logPath ?? 'none'}): observed [{buttonsPlan.observedNotes?.join(', ') || 'none'}],
-            missing [{buttonsPlan.missingNotes?.join(', ') || 'none'}],
-            CC 19: {buttonsPlan.cc19Observed ? 'seen' : 'missing'}
-            {buttonsPlan.correlatedTxLeds && Object.keys(buttonsPlan.correlatedTxLeds).length > 0
-              ? ` · TX LED CCs: ${JSON.stringify(buttonsPlan.correlatedTxLeds)}`
-              : ''}
-          </p>
-          {buttonsPlan.protocol && (
-            <ol className="song-list">{buttonsPlan.protocol.map((st) => (
-              <li key={st.step} className="song-row">
-                <span><strong>{st.step}. {st.label}</strong> <small className="badge">{st.safety}</small><br /><small className="muted">{st.instruction}</small></span>
-              </li>))}
-            </ol>)}
-        </div>)}
+    <div className="row wrap"><button type="button" onClick={checkStatus}>
+      Check Phase 3 status</button>
+    <button type="button" onClick={() => { void command({ type: 'get_pad_bank' }, (s) => s); note('Device bank requested from stock LED truth.'); }}>
+      Check device bank</button></div>
+    <div className="callout" aria-label="Follow status">
+      <strong>Follow status</strong>
+      <ul className="settings-steps">
+        <li>Mode: {state.mpcMode} ({state.mpcModeId})</li>
+        <li>Time Correct popup: {state.committedPopup === 'time-correct' ? 'showing' : 'none'}</li>
+        <li>Sample Save popup: {state.committedPopup === 'sample-save' ? 'showing' : 'none'}</li>
+        <li>Project Save pending: {state.committedPopup === 'project-save' ? 'pending' : 'none'}</li>
+        <li>Overlay: {state.mpcOverlay} (fail-closed)</li>
+        <li>Mirror LEDs (surface): {ledEntries.length ? ledEntries.join(' ') : 'none lit'}</li>
+      </ul>
     </div>
-    <p className="muted">Capture and confirmation markers send no control and are queued so rapid markers are not lost. Manuals and prior proof are checked first; documented stock behaviour is not retested. Confirmation verdict is pass, fail, or unknown only after evidence for the unknown Wingman claim. Model-only stays model-only until throwaway hardware proof.</p>
   </section>;
 }
 
@@ -92,14 +82,18 @@ export function TrackViewPhase3Panel() {
   const bars = useStore((s) => s.state.transport.bars);
   const setTrackSelection = useStore((s) => s.setTrackSelection);
   const applySelectionFades = useStore((s) => s.applySelectionFades);
+  const setNoteProbability = useStore((s) => s.setNoteProbability);
+  const undoPhase3 = useStore((s) => s.undoPhase3);
+  const [probability, setProbability] = useState(1);
   const totalSteps = bars * 16;
   const track = tracks.find((t) => t.id === view.track);
   const selected = track?.notes.filter(
     (n) => n.startTick >= view.startTick && n.startTick < view.endTick) ?? [];
+  const mutedSelected = selected.filter((n) => n.probability === 0).length;
   return (
     <section className="panel" aria-label="Track View selection">
       <div className="panel-head"><h2>Track View — selection, loop, fades</h2>
-        <span className="muted">F04 · track {view.track} {track?.name ?? ''} · {selected.length} notes selected</span></div>
+        <span className="muted">F04 · track {view.track} {track?.name ?? ''} · {selected.length} notes selected{mutedSelected > 0 ? ` · ${mutedSelected} probability-zero muted` : ''}</span></div>
       <div className="knob-grid">
         <Knob label="Selection start" size="small" value={stepOf(view.startTick)}
           min={0} max={totalSteps - 1} step={1} defaultValue={0}
@@ -122,6 +116,13 @@ export function TrackViewPhase3Panel() {
           onChange={(v) => setTrackSelection({ fadeOutTicks: Math.round(v) })} />
       </div>
       <div className="row wrap">
+        <label className="inline">Fade target
+          <select value={view.fadeTarget}
+            onChange={(e) => setTrackSelection({ fadeTarget: e.target.value as typeof view.fadeTarget })}>
+            <option value="volume">Volume</option>
+            <option value="filter">Filter</option>
+            <option value="both">Both</option>
+          </select></label>
         <button type="button" className={view.loopEnabled ? 'toggle on' : 'toggle'}
           aria-pressed={view.loopEnabled}
           onClick={() => setTrackSelection({
@@ -133,13 +134,33 @@ export function TrackViewPhase3Panel() {
         <span className="muted">
           Loop {stepOf(view.loopStartTick) + 1}–{stepOf(view.loopEndTick)} steps
         </span>
-        <button type="button" onClick={applySelectionFades}>
+        <button type="button" onClick={() => applySelectionFades()}>
           Apply fades to {selected.length} selected notes
         </button>
+        <button type="button" onClick={() => applySelectionFades(true)}>
+          Preview fades
+        </button>
+        <button type="button" onClick={undoPhase3}>Undo last edit</button>
       </div>
-      <p className="muted">Selection, loop and fades edit the shared model
-        (sent as <code>set_track_selection</code> / <code>set_selection_loop</code> /
-        <code>apply_selection_fades</code>); the banner says whether the unit applied them.</p>
+      <div className="row wrap">
+        <Knob label="Note probability" size="small" value={probability}
+          min={0} max={1} step={0.01} defaultValue={1}
+          format={(v) => `${Math.round(v * 100)}%${v === 0 ? ' (muted)' : ''}`}
+          onChange={setProbability} />
+        <button type="button"
+          onClick={() => setNoteProbability(view.track, probability)}>
+          Apply probability to selection
+        </button>
+        <button type="button"
+          onClick={() => setNoteProbability(view.track, probability, true)}>
+          Preview probability
+        </button>
+      </div>
+      <p className="muted">Selection, loop, fades and probability edit the shared
+        model (sent as <code>set_track_selection</code> / <code>set_selection_loop</code> /
+        <code>apply_selection_fades</code> / <code>set_note_probability</code>);
+        the banner says whether the unit applied them. Undo restores the last
+        transform/range edit (one level).</p>
     </section>
   );
 }
@@ -148,6 +169,7 @@ export function QuantizePanel() {
   const q = useStore((s) => s.state.quantize);
   const setQuantize = useStore((s) => s.setQuantize);
   const quantizeNotes = useStore((s) => s.quantizeNotes);
+  const undoPhase3 = useStore((s) => s.undoPhase3);
   const view = useStore((s) => s.state.trackView);
   return (
     <section className="panel" aria-label="Quantize humanize spread">
@@ -181,20 +203,41 @@ export function QuantizePanel() {
         <Knob label="Humanize velocity" value={q.humanizeVelocity} min={0} max={32}
           step={1} defaultValue={8} format={(v) => `±${Math.round(v)}`}
           onChange={(v) => setQuantize({ humanizeVelocity: Math.round(v) })} />
+        <Knob label="Humanize length" value={q.humanizeLengthTicks} min={0} max={48}
+          step={1} defaultValue={0} format={(v) => `±${Math.round(v)} ticks`}
+          onChange={(v) => setQuantize({ humanizeLengthTicks: Math.round(v) })} />
         <Knob label="Humanize seed" value={q.humanizeSeed} min={1} max={999}
           step={1} defaultValue={1} format={(v) => String(Math.round(v))}
           onChange={(v) => setQuantize({ humanizeSeed: Math.round(v) })} />
       </div>
       <div className="row wrap">
+        <label className="inline">Spread mode
+          <select value={q.spreadMode}
+            onChange={(e) => setQuantize({ spreadMode: e.target.value as typeof q.spreadMode })}>
+            <option value="tick">Tick (even redistribution)</option>
+            <option value="tune">Tune (semitone spread)</option>
+            <option value="slice">Slice</option>
+          </select></label>
+        {q.spreadMode === 'tune' && (
+          <Knob label="Semitone spread" size="small" value={q.spreadSemitones}
+            min={-24} max={24} step={1} defaultValue={12}
+            format={(v) => `${Math.round(v)} st`}
+            onChange={(v) => setQuantize({ spreadSemitones: Math.round(v) })} />)}
+      </div>
+      <div className="row wrap">
         <button type="button" onClick={() => quantizeNotes('quantize')}>Quantize selection</button>
         <button type="button" onClick={() => quantizeNotes('humanize')}>Humanize selection</button>
-        <button type="button" onClick={() => quantizeNotes('spread')}>Spread selection evenly</button>
+        <button type="button" onClick={() => quantizeNotes('spread')}>Spread selection</button>
+        <button type="button" onClick={() => quantizeNotes('quantize', true)}>Preview quantize</button>
+        <button type="button" onClick={() => quantizeNotes('humanize', true)}>Preview humanize</button>
+        <button type="button" onClick={() => quantizeNotes('spread', true)}>Preview spread</button>
+        <button type="button" onClick={undoPhase3}>Undo last edit</button>
       </div>
       <p className="muted">Humanize is deterministic: the same seed always
         gives the same offsets, so a take can be reproduced exactly.
-        Spread redistributes the selected notes evenly across the
-        selection, keeping their order. All three are model edits until
-        the unit sequence hook is pinned.</p>
+        Spread redistributes the selected notes by tick, tune or slice,
+        keeping their order. All three are model edits until the unit
+        sequence hook is pinned.</p>
     </section>
   );
 }
@@ -209,9 +252,11 @@ export function SequencesSongPanel() {
   const addSongStep = useStore((s) => s.addSongStep);
   const removeSongStep = useStore((s) => s.removeSongStep);
   const moveSongStep = useStore((s) => s.moveSongStep);
+  const updateSongStep = useStore((s) => s.updateSongStep);
   const clearSong = useStore((s) => s.clearSong);
   const playSong = useStore((s) => s.playSong);
   const setMutes = useStore((s) => s.setMutes);
+  const setSolo = useStore((s) => s.setSolo);
   const clearMutes = useStore((s) => s.clearMutes);
   const [nameDraft, setNameDraft] = useState('');
   const current = state.sequences.find((q) => q.id === state.transport.sequence);
@@ -237,11 +282,8 @@ export function SequencesSongPanel() {
               <button type="button" onClick={() => addSongStep(seq.id)}>Add to song</button>
               <button type="button" className="danger"
                 disabled={state.sequences.length <= 1}
-                onClick={() => {
-                  if (window.confirm(`Delete sequence ${seq.id} (${seq.name})? Song steps using it are removed too.`)) {
-                    deleteSequence(seq.id);
-                  }
-                }}>Delete</button>
+                onClick={() => { deleteSequence(seq.id); }}>
+                Delete</button>
             </span>
           </div>
         ))}
@@ -267,11 +309,43 @@ export function SequencesSongPanel() {
         : <ol className="song-list">
             {state.song.map((step, i) => {
               const seq = state.sequences.find((q) => q.id === step.sequence);
+              const isCurrent = state.songPlaying && state.songCurrent === step.id;
+              const isNext = state.songNext === step.id;
+              const isSelected = state.songSelected === step.id;
               return (
                 <li key={step.id} className="song-row">
                   <span>{i + 1}. {seq ? seq.name : `Sequence ${step.sequence}`}
-                    {' '}×{step.repeats}{seq ? ` · ${seq.bars * step.repeats} bars` : ''}</span>
-                  <span className="row small">
+                    {' '}×{step.repeats}{seq ? ` · ${seq.bars * step.repeats} bars` : ''}
+                    {step.hold ? ' · hold' : ''}{step.tempoBpm > 0 ? ` · ${step.tempoBpm} BPM` : ''}
+                    {step.mode === 'once' ? ' · once' : ' · loop'}
+                    {isCurrent && <span className="badge ok"> current</span>}
+                    {isNext && <span className="badge"> next</span>}
+                    {isSelected && <span className="badge"> selected</span>}</span>
+                  <span className="row small wrap">
+                    <label className="inline">×
+                      <input type="number" min={1} max={64} value={step.repeats}
+                        aria-label={`Repeats for song step ${i + 1}`}
+                        onChange={(e) => updateSongStep(step.id, {
+                          repeats: Math.max(1, Math.min(64, Number(e.target.value) || 1)),
+                        })} /></label>
+                    <button type="button" className={step.hold ? 'toggle on' : 'toggle'}
+                      aria-pressed={step.hold}
+                      onClick={() => updateSongStep(step.id, { hold: !step.hold })}>
+                      Hold {step.hold ? 'on' : 'off'}</button>
+                    <label className="inline">Tempo
+                      <input type="number" min={0} max={300} value={step.tempoBpm}
+                        aria-label={`Per-step tempo for song step ${i + 1}, 0 follows transport`}
+                        onChange={(e) => updateSongStep(step.id, {
+                          tempoBpm: Math.max(0, Math.min(300, Number(e.target.value) || 0)),
+                        })} /></label>
+                    <select value={step.mode}
+                      aria-label={`Mode for song step ${i + 1}`}
+                      onChange={(e) => updateSongStep(step.id, {
+                        mode: e.target.value === 'once' ? 'once' : 'loop',
+                      })}>
+                      <option value="loop">Loop</option>
+                      <option value="once">Once</option>
+                    </select>
                     <button type="button" disabled={i === 0}
                       onClick={() => moveSongStep(step.id, i - 1)}
                       aria-label={`Move song step ${i + 1} up`}>↑</button>
@@ -297,17 +371,26 @@ export function SequencesSongPanel() {
       <h3>Mutes — {current?.name ?? 'current sequence'}</h3>
       <div className="mute-grid">
         {state.tracks.map((t) => (
-          <button key={t.id} type="button"
-            className={t.mute ? 'toggle on' : 'toggle'} aria-pressed={t.mute}
-            title={`${t.name} mute (stored on this sequence)`}
-            onClick={() => setMutes({ [t.id]: !t.mute })}>
-            {t.id} {t.name}
-          </button>
+          <span key={t.id} className="row small">
+            <button type="button"
+              className={t.mute ? 'toggle on' : 'toggle'} aria-pressed={t.mute}
+              title={`${t.name} mute (stored on this sequence)`}
+              onClick={() => setMutes({ [t.id]: !t.mute })}>
+              {t.id} {t.name}
+            </button>
+            <button type="button" className={t.solo ? 'toggle on' : 'toggle'}
+              aria-pressed={t.solo}
+              title={`${t.name} solo (stored on this sequence)`}
+              onClick={() => setSolo(t.id, !t.solo)}>
+              S
+            </button>
+          </span>
         ))}
       </div>
       <div className="row wrap">
         <button type="button" onClick={clearMutes}>Clear all mutes</button>
-        <span className="muted">Switch sequence and back: these mutes recall.</span>
+        <span className="muted">Switch sequence and back: these mutes and solos recall.
+          Queue timing: at-sequence-switch (model).</span>
       </div>
     </section>
   );
@@ -400,7 +483,12 @@ export function AutomationPanel() {
   const view = useStore((s) => s.state.trackView);
   const addAutomationPoint = useStore((s) => s.addAutomationPoint);
   const eraseAutomation = useStore((s) => s.eraseAutomation);
+  const previewAutomationErase = useStore((s) => s.previewAutomationErase);
+  const clearAutomationLane = useStore((s) => s.clearAutomationLane);
   const [param, setParam] = useState('volume');
+  const [name, setName] = useState('');
+  const [type, setType] = useState('');
+  const [owner, setOwner] = useState('');
   const [tick, setTick] = useState(0);
   const [value, setValue] = useState(0.8);
   const track = tracks.find((t) => t.id === view.track) ?? tracks[0];
@@ -416,6 +504,41 @@ export function AutomationPanel() {
             {['volume', 'pan', 'filter', 'resonance'].map((p) => (
               <option key={p} value={p}>{p}</option>))}
           </select></label>
+        {/* 0.3.34 item 37: selecting a parameter selects its lane when
+            the lane exists; the lane is auto-created by the first
+            added point. */}
+        <span className="muted" aria-live="polite">
+          {points.length > 0
+            ? `${param} lane selected (${points.length} point${points.length === 1 ? '' : 's'}).`
+            : `No ${param} lane yet — the first added point creates it.`}
+        </span>
+        {/* Click-to-add lane strip: click adds a point at that tick. */}
+        <div className="automation-lane-strip" role="group"
+          aria-label={`${param} lane — click to add a point`}
+          onClick={(e) => {
+            const el = e.currentTarget;
+            const r = el.getBoundingClientRect();
+            const frac = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+            const tick = Math.min(1536, Math.round(frac * 1536 / 24) * 24);
+            addAutomationPoint(track.id, param, tick, value,
+              name.trim() || undefined, type.trim() || undefined,
+              owner.trim() || undefined);
+          }}>
+          {points.map((a) => (
+            <span key={a.id} className="automation-lane-point"
+              style={{ left: `${Math.min(100, Math.max(0, a.tick / 1536 * 100))}%` }}
+              title={`step ${stepOf(a.tick) + 1} · ${Math.round(a.value * 100)}%`} />
+          ))}
+        </div>
+        <label className="inline">Name
+          <input value={name} maxLength={64} placeholder={param}
+            onChange={(e) => setName(e.target.value)} /></label>
+        <label className="inline">Type
+          <input value={type} maxLength={64} placeholder="unknown"
+            onChange={(e) => setType(e.target.value)} /></label>
+        <label className="inline">Owner
+          <input value={owner} maxLength={64} placeholder="unknown"
+            onChange={(e) => setOwner(e.target.value)} /></label>
         <Knob label="Tick" size="small" value={tick} min={0} max={1536} step={24}
           defaultValue={0} format={(v) => `step ${Math.round(v / 24) + 1}`}
           onChange={(v) => setTick(Math.round(v))} />
@@ -423,7 +546,9 @@ export function AutomationPanel() {
           defaultValue={0.8} format={(v) => `${Math.round(v * 100)}%`}
           onChange={setValue} />
         <button type="button"
-          onClick={() => addAutomationPoint(track.id, param, tick, value)}>
+          onClick={() => addAutomationPoint(track.id, param, tick, value,
+            name.trim() || undefined, type.trim() || undefined,
+            owner.trim() || undefined)}>
           Add point
         </button>
       </div>
@@ -432,23 +557,35 @@ export function AutomationPanel() {
         : <ul className="automation-list">
             {points.map((a) => (
               <li key={a.id}>
-                {a.param} · step {stepOf(a.tick) + 1} (tick {a.tick}) · {Math.round(a.value * 100)}%
+                {a.name} ({a.param}) · type {a.type} · owner {a.owner} ·
+                step {stepOf(a.tick) + 1} (tick {a.tick}) · {Math.round(a.value * 100)}%
               </li>
             ))}
           </ul>}
       <div className="row wrap">
+        <button type="button"
+          onClick={() => previewAutomationErase(track.id, param,
+            view.startTick, view.endTick)}>
+          Preview erase {param} in selection
+        </button>
         <button type="button" className="danger" disabled={points.length === 0}
           onClick={() => {
-            if (window.confirm(
-              `Erase ${param} automation on track ${track.id} between steps ${stepOf(view.startTick) + 1} and ${stepOf(view.endTick)}?`)) {
-              eraseAutomation(track.id, param, view.startTick, view.endTick);
-            }
+            eraseAutomation(track.id, param, view.startTick, view.endTick);
           }}>
           Erase {param} in selection
         </button>
-        <span className="muted">Erasing is a model edit (confirm-gated,
-          <code>erase_automation</code>) until the unit automation hook is pinned.</span>
+        <button type="button" className="danger" disabled={points.length === 0}
+          onClick={() => {
+            clearAutomationLane(track.id, param);
+          }}>
+          Clear {param} lane
+        </button>
       </div>
+      <p className="muted">Erasing filters by track + parameter only
+        (collision-safe); thinning is not supported and the count-in gate
+        is unmeasured. Model edits (<code>erase_automation</code> /
+        <code>clear_automation</code>) until the unit automation hook is
+        pinned.</p>
     </section>
   );
 }
@@ -460,11 +597,9 @@ export function SettingsPanel() {
   const unitUrl = useStore((s) => s.unitUrl);
   const setUnitUrl = useStore((s) => s.setUnitUrl);
   const connect = useStore((s) => s.connect);
-  const useMock = useStore((s) => s.useMock);
   const status = useStore((s) => s.status);
   const state = useStore((s) => s.state);
   const note = useStore((s) => s.note);
-  const setMidiSetting = useStore((s) => s.setMidiSetting);
   const [mcpStatus, setMcpStatus] = useState(
     'Not checked yet. The MCP server runs on this computer, so the unit cannot see MCP clients; press Check.');
   const unitBase = unitUrl.replace(/\/+$/, '');
@@ -511,7 +646,7 @@ export function SettingsPanel() {
         parts.push('Unit MCP status endpoint unreachable.');
       }
     } else {
-      parts.push('Unit not connected (mock mode), so unit-side MCP status is unavailable.');
+      parts.push('Unit not connected, so unit-side MCP status is unavailable.');
     }
     setMcpStatus(parts.join(' '));
   };
@@ -524,11 +659,10 @@ export function SettingsPanel() {
       <form className="row wrap" onSubmit={(e) => { e.preventDefault(); void connect(); }}>
         <label className="inline">Unit
           <input value={unitUrl} onChange={(e) => setUnitUrl(e.target.value)}
-            placeholder="http://192.168.155.1:7411" /></label>
+            placeholder="https://192.168.155.1:7443" /></label>
         <button type="submit">Connect</button>
-        <button type="button" onClick={useMock}>Use mock</button>
-        <span className={mode === 'connected' ? 'badge ok' : 'badge'}>
-          {mode === 'connected' ? 'Unit connected' : 'Mock mode'}</span>
+        <span className={mode === 'connected' ? 'badge ok' : 'badge warn-badge'}>
+          {mode === 'connected' ? 'Unit connected' : 'Disconnected — auto-retrying every 4 s'}</span>
       </form>
       <p className="muted" aria-live="polite">{status} · firmware {state.unit.firmware}
         {' '}· mod {state.unit.modVersion}. No auth: the API is reachable only
@@ -541,9 +675,10 @@ export function SettingsPanel() {
       <p>
         WingmanQOL triggers pads, transport and sequence select through
         the unit's own MIDI input — no internal hooks. Pads are channel 1
-        notes 36–51. This needs four stock settings, set <strong>on the
-        unit itself</strong> (Settings → MIDI); they stay in effect
-        standalone, with or without this companion:
+        notes 36–51. Stock MIDI settings (MIDI Port: USB, Pad MIDI In,
+        MIDI Sync In, Receive Program Change) are set once on the unit
+        itself (Settings → MIDI) and stay in effect standalone, with or
+        without this companion. The route to stock is auto-detected:
       </p>
       <div className="row wrap">
         <span className={state.midi.backendAvailable ? 'badge ok' : 'badge'}>
@@ -553,26 +688,11 @@ export function SettingsPanel() {
         <span className={state.midi.ready ? 'badge ok' : 'badge'}>
           {state.midi.ready ? 'MIDI control ready' : 'MIDI control not ready'}</span>
       </div>
-      <p className="muted">{state.midi.backendDetail}. Stock settings
-        cannot be read back by WingmanQOL, so confirm each one here after
-        setting it on the unit:</p>
-      <ul className="settings-steps">
-        {state.midi.requiredSettings.map((r) => (
-          <li key={r.key}>
-            <label className="inline">
-              <input type="checkbox" checked={r.confirmed}
-                onChange={(e) => setMidiSetting(r.key, e.target.checked)} />
-              {' '}{r.label}
-            </label>
-          </li>
-        ))}
-      </ul>
       <p className="muted">
         Standalone note: companion Play starts the unit following MIDI
         clock from the WingmanQOL service on the unit; press Stop here
-        (or in MCP) to end it. Everything else — pads, sequences, the
-        settings above — is plain stock behaviour and keeps working
-        without the companion.
+        (or in MCP) to end it. Everything else — pads, sequences — is
+        plain stock behaviour and keeps working without the companion.
       </p>
 
       <h3>MCP — control the unit from an AI client</h3>
@@ -583,8 +703,8 @@ export function SettingsPanel() {
         computer</strong> and talks to the unit over the USB network link at{' '}
         <code>{unitBase}</code>. Destructive tools need <code>confirm: true</code>;
         pads/transport/sequence report <code>applied: true</code> when the
-        MIDI route above is ready; other stock-facing changes report
-        <code>applied: false</code> until their hooks are pinned.
+        MIDI route above is ready; model-side changes report their status
+        plainly.
       </p>
       <div className="row wrap">
         <button type="button" onClick={() => void checkMcp()}>Check MCP connection status</button>
@@ -595,7 +715,7 @@ export function SettingsPanel() {
         <li>Download the installer package from the unit:
           {' '}<a href={installerUrl} download>wingman-mcp-pc.zip</a>
           {' '}(also on the card under <code>WingmanQOL/mcp-pc/</code>;
-          in mock mode the link only works once a unit is connected).</li>
+          the link only works once a unit is connected).</li>
         <li>Unzip it, keeping the folder layout, and read its README.</li>
         <li>Prerequisite: <strong>Node.js 18 or newer</strong> on this computer
           for the MCP server. If Node is missing, the installer offers a
@@ -628,6 +748,14 @@ export function SettingsPanel() {
         <summary>{MCP_TOOLS.length} MCP tools</summary>
         <ul className="tool-list">{MCP_TOOLS.map((t) => <li key={t}><code>{t}</code></li>)}</ul>
       </details>
+
+      <h3>Grouped settings</h3>
+      <p className="muted">Tuner, key detection, metronome, count-in and
+        FX lists moved here in 0.3.34; they no longer have their own
+        sidebar pages.</p>
+      <TunerPanel />
+      <MetronomePanel />
+      <DebugBlackBoxPanel />
     </section>
   );
 }

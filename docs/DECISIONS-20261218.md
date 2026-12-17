@@ -1,0 +1,114 @@
+# WingmanQOL decisions — 18 Dec 2026
+
+This document records Kramer decisions for next WingmanQOL build.
+No merge into main until Kramer says exact words: merge into main.
+No optional scope or implementation order decided by Muse, Gemini, OpenCode, or subagents.
+No proving gates. No adding gates without Kramer knowledge and approval.
+Zero brief mode. Plain layman explanation. Buttons for decisions.
+Builder prompt must include exact page tables, exact route per control, sidecar fields, confirm rules, failure messages, real/model/sidecar/placeholder/unavailable reporting.
+No generic decision-needed label without exact evidence.
+
+## Route boundaries
+
+- Stock button route where stock screen works.
+- Direct in-process hook where Companion must edit real unit data.
+- Sidecar where stock cannot store Wingman data.
+- Model-only labelled honestly, never called real.
+- Song: stock buttons open/select/insert/remove/play/stop/export; sidecar DFOS Arrange; direct hook Companion Arrange to unit; overlay/input hook device DFOS controls. Override stock SHIFT+PAD 12 only, no extra button maps.
+- Tracks: direct hook timeline notes/copy/paste/duplicate/explode/grid/probability/fades; stock data mutes/automation where evidenced; sidecar colour/selection/type/audio regions/layout.
+- Sequence: stock buttons Rec Quantize/Time Correct/Q/Swing where state known; direct hook strength/humanize/spread/chance/bars/BPM/name/tempo/locators; sidecar transform settings/capture/recall/silent marks.
+- Sample: real file fetch waveform; direct hook trim/loop/load/assign/slice assign; sidecar regions/slices/tail/warp/job history; engine stems/warp/process as decided below.
+- Chop: real fetch/detection; direct hook assign/extract/Link/remap; sidecar 128 slices/bank mapping/regions/tap/threshold; playback lights real state source.
+- Sample Select: real browse/search/sort/filter; direct hook load pad/bank/kit/Match Key apply; sidecar pool/tags/recent/Home Folder; FLAC/MP3 route below.
+- Mixer: direct hook volume/pan/mute/solo/inserts/sends/returns/output; meter route; automation parameter map; sidecar colour/Multi Select/mute groups/shape intent.
+- Pad FX: stock buttons open screens; direct hook select/stack/latch/hide/plugin/print/sends/returns/automation; sidecar hide/stack/Fixed/print intent.
+- Sample Record: stock buttons arm/play, button label Sample Record; direct hook/meter Input FX/To Seq/looper/skip-back/Flatten; sidecar target/threshold/looper metadata/keep-discard.
+- Seq Record: stock buttons transport/metronome/count-in, button label Seq Record; direct hook overdub-new-track/empty pass/tracks-full/recorded mutes/automation edit; sidecar toggle/history/names/extra data; snapshot before stock save.
+- File: real list/download/upload; new service commands rename/delete/move/copy/new folder/snapshot restore; path guard; delete behaviour below; sidecar reference updates.
+- Feedback/Routing: route-cycle from settings; helper audio tap level/sample first, meter fallback; direct route-stop hook; sidecar thresholds/graph/event/unavailable reason.
+
+## Warp and process
+
+- Warp main engine: Rubber Band.
+- Rubber Band R2 default on unit.
+- Rubber Band R3 on PC or high-quality job choice.
+- Signalsmith Stretch fallback for simple/modest warp and possible browser preview.
+- SoundTouch not main route.
+- Simple process jobs: Wingman DSP code, real WAV output, progress/cancel, no fake progress.
+- Builder prompt states exact engine version, licence notices, quality labels, failure messages.
+
+## Stems
+
+- On-unit stem choice: user chooses Spleeter or HT-Demucs on unit.
+- Both on-unit models included.
+- Spleeter: faster, less clean.
+- HT-Demucs: slower, cleaner.
+- Licence notes recorded in prompt/notices, not a progress block.
+- Spleeter code/models MIT statement from Deezer paper; exact source/version/hashes/notices recorded.
+- HT-Demucs code MIT; weights research/scientific statement recorded.
+- No silent fallback between engines.
+- Progress, cancel, memory guard, real WAV outputs, destination pads/banks, failure reason stated.
+- Companion stem choices: Spleeter, HT-Demucs, SCNet, Open-Unmix.
+- Companion job: ONNX Runtime Web, WebGPU/WebAssembly route stated, model files/hashes/licence notices stated, upload-back route stated, memory/upload/load failure shown plainly.
+- No cloud upload.
+
+## Kit and expansion
+
+- Kit layers: all layers kept, velocity/cycle/random/stack.
+- Sidecar stores layer mapping, velocity ranges, cycle/random/stack mode, tune/pan/volume per layer.
+- No silent layer drop; exact pad/layer/mode status reported if unit route cannot apply.
+- Kit missing files: partial load, missing pads marked empty with report.
+- Missing report lists pad, bank, layer, expected filename, searched folders.
+- No silent old sample left on missing pad.
+- Expansion .xpn: support unpack/list/load.
+- Extracted expansion folders also supported.
+- No bundling/uploading/sharing/committing user expansion WAVs, factory samples, cover art, demo sequences.
+- Keygroup kits: build keygroup-to-pads mapping.
+- Keygroup confirm shows source zones, root notes, target pads/banks, pitch change per pad, missing files, layers kept.
+- Sidecar stores original keygroup zones.
+- Demo .sxq: preview and load sequence choice.
+- .sxq load confirm shows target sequence, BPM, bars if known, pads used, missing samples, overwrite warning; snapshot/undo before load.
+- Expansion scan: card EXPANSIONS folder plus Kit Home plus current browse folder.
+- Internal factory Kits read-only listing where path guard allows.
+- Show source folder for duplicates; no silent duplicate hiding.
+- Formats in scope: stock .xpj plus ProjectData, .xpm drum/keygroup, .xtd, .xpn, extracted expansion folders, .mpcsample listing/load, .sxq demo.
+
+## FLAC and MP3
+
+- Stock MPC Sample import includes FLAC and MP3.
+- Stock Save Project writes decoded WAV into ProjectData through WaveFileWriter, forces .wav extension, does not copy/reference original FLAC/MP3.
+- Sample Save defaults to .wav output.
+- Wingman route: native stock load first.
+- Companion/service decode for preview, waveform, chop detect, key detect, Match Key analysis.
+- Decoder: dr_flac and dr_mp3 from dr_libs; exact version/commit and licence notice in builder prompt.
+- Fallback transcode to WAV when native load fails or Wingman editing job needs own WAV working file.
+- Original FLAC/MP3 untouched.
+- Sidecar records original source path, transcoded WAV path if created, preview settings, Match Key settings, pool/tags/recent, load mapping.
+- Report wording: native-loaded, transcoded-loaded, preview-only, failed, unavailable with exact reason.
+- Partial bank/kit load lists succeeded and failed pads separately.
+
+## File delete
+
+- DFOS-style Trash, never permanent from File delete action.
+- Confirm shows file/folder, count, size, Trash destination.
+- Restore route brings item back.
+- Loaded project folder and parents refuse delete.
+- System, root autorun, internal system blocked.
+- Sidecar references update after trash/restore.
+
+## Existing approved scope reminders
+
+- Sidebar: Follow Unit, Song, Tracks, Sample, Sequence, Mixer, Pad FX, Chop, Sample Select, Sample Record, Seq Record, File, Routing, Mirror, Phase 3, Settings.
+- Browser is File. Tuner and Metronome in Settings.
+- Save Project saves stock project plus Wingman sidecar data; no separate Save Wingman Project Data button.
+- Snapshot automatically before stock save; warning/block only if snapshot fails.
+- Disconnected Companion disabled totally except Connect button at top, shows Disconnected, auto-reconnect every 4 seconds, no mock state/mode.
+- HTTPS only, HTTP 7411 removed completely.
+- Remote Screen path: hold SHIFT + PAD 8, Dev Enhancements (Beta), turn on Remote Screen, unit shows Address and Password; Companion does not ask password entry.
+- Internal File tab maps to /data allow-list discovery, never card folder named Internal.
+- Test source colours: SampQOL purple, DFOS yellow, overlap teal, remove in later builds when Kramer says.
+- Debug Black Box and minidump plus stack trace approved, no full core dump, keep last 5 crash dumps.
+- Reboot B2 code removed; no asking/testing/gates related to it after removal.
+- Decoy protection remains inactive/doubly gated unless Kramer changes decision.
+- Touchscreen/handphone tests final pre-public only.
+- Remote Screen Share Audio logged future, not built unless Kramer says.

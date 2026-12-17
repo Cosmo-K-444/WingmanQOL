@@ -1,24 +1,32 @@
 import { create } from 'zustand';
 import {
-  PAD_PITCH, clamp, normalizeState,
-  type ChopSlice, type ChopState, type CommandResult, type FileNode,
+  DESTRUCTIVE_COMMANDS, PAD_PITCH, clamp, normalizeState,
+  type ChopState, type CommandResult, type FileNode,
   type MetronomeState, type Note, type PadSample, type PageId,
-  type QuantizeState, type Track, type TrackViewState,
+  type QuantizeState, type SongStep, type Track, type TrackViewState,
   type TunerState, type UnitState,
 } from './types';
-import { mockFiles, mockState, sequences } from './mock';
 import { downloadFileBytes, fetchState, openEvents, sendCommand } from './api';
-import { previewMetronomeSchedule, previewPad } from './audio';
+import { previewMetronomeSchedule, auditionSample } from './audio';
 
-export type Mode = 'mock' | 'connected';
+export type Mode = 'disconnected' | 'connected';
 
 /** This companion build. Shown right of "Companion" in the
  * header and compared with the unit mod version: a mismatch
  * means this tab is stale and must be hard-reloaded. */
-export const COMPANION_VERSION = '0.3.32';
+export const COMPANION_VERSION = '0.3.35';
 
-/** Last command verdict, shown in the applied/model-only banner. */
-export interface LastResult extends CommandResult { at: number; mock: boolean; }
+/** Last command verdict, shown in the result banner. */
+export interface LastResult extends CommandResult { at: number; }
+
+/** Debug Black Box (0.3.34): ring buffer of the last 500 companion
+ * actions. Never holds passwords, tokens or project audio. */
+export interface BlackboxEntry { at: number; command: string; ok: boolean; error?: string; }
+export const blackboxActions: BlackboxEntry[] = [];
+export function blackboxPush(entry: BlackboxEntry) {
+  blackboxActions.push(entry);
+  if (blackboxActions.length > 500) blackboxActions.splice(0, blackboxActions.length - 500);
+}
 
 interface Store {
   state: UnitState; mode: Mode; unitUrl: string; status: string;
@@ -26,7 +34,7 @@ interface Store {
   files: FileNode[];
   helperStatus: string; log: string[]; lastResult: LastResult | null;
   shiftHeld: boolean; shiftStatus: string; padBankStatus: string; sequenceFlash: string | null;
-  lastSeenAt: number | null; manualMock: boolean; autoFollowMpc: boolean;
+  lastSeenAt: number | null; autoFollowMpc: boolean;
   setShift: (v: boolean) => void; setAutoFollowMpc: (v: boolean) => void; shiftHold: (action: 'down' | 'up' | 'heartbeat') => void; padBankHold: (action: 'down' | 'up' | 'heartbeat') => void; remoteTap: (key: string) => void;
   remoteControl: (key: string, value: number) => void;
   remoteEncoder: (steps: number) => void;
@@ -49,7 +57,7 @@ interface Store {
   setPadVolume: (id: number, volume: number) => void;
   setPadSample: (id: number, patch: Partial<PadSample>) => void;
   setChop: (patch: Partial<ChopState>) => void;
-  detectChop: () => Promise<void>;
+  detectChop: () => Promise<string | null>;
   nudgeSlice: (sliceId: string, deltaMs: number) => void;
   assignSlice: (sliceId: string, pad: number | null) => void;
   autoAssignChop: (plan?: { sliceId: string; bank: string; pad: number }[]) => void;
@@ -57,9 +65,11 @@ interface Store {
   setMetronome: (patch: Partial<MetronomeState>) => void;
   setPage: (page: PageId) => void;
   setTrackSelection: (patch: Partial<TrackViewState>) => void;
-  applySelectionFades: () => void;
+  applySelectionFades: (preview?: boolean) => void;
+  setNoteProbability: (track: number, probability: number, preview?: boolean) => void;
+  undoPhase3: () => void;
   setQuantize: (patch: Partial<QuantizeState>) => void;
-  quantizeNotes: (kind: 'quantize' | 'humanize' | 'spread') => void;
+  quantizeNotes: (kind: 'quantize' | 'humanize' | 'spread', preview?: boolean) => void;
   createSequence: () => void;
   renameSequence: (id: number, name: string) => void;
   duplicateSequence: (id: number) => void;
@@ -67,22 +77,44 @@ interface Store {
   addSongStep: (sequence: number) => void;
   removeSongStep: (stepId: number) => void;
   moveSongStep: (stepId: number, toIndex: number) => void;
+  updateSongStep: (stepId: number,
+    patch: { repeats?: number; hold?: boolean; tempoBpm?: number;
+             mode?: 'loop' | 'once'; sequence?: number }) => void;
   clearSong: () => void;
+  setSongFromHistory: (steps: SongStep[]) => void;
   playSong: () => void;
   setMutes: (mutes: Record<number, boolean>) => void;
+  setSolo: (track: number, solo: boolean) => void;
   clearMutes: () => void;
-  addAutomationPoint: (track: number, param: string, tick: number, value: number) => void;
+  addAutomationPoint: (track: number, param: string, tick: number,
+    value: number, name?: string, type?: string, owner?: string) => void;
   eraseAutomation: (track: number, param: string, startTick: number, endTick: number) => void;
+  previewAutomationErase: (track: number, param: string, startTick: number, endTick: number) => void;
+  clearAutomationLane: (track: number, param: string) => void;
+  remoteTapShift: (key: string) => void;
   setRouting: (patch: Partial<UnitState['routing']>) => void;
-  setMidiSetting: (key: string, confirmed: boolean) => void;
-  setPlayhead: (beat: number) => void; addMockFile: (name: string) => void;
+  setPlayhead: (beat: number) => void;
   setHelperStatus: (s: string, present?: boolean) => void;
-  connect: () => Promise<void>; useMock: () => void;
+  connect: () => Promise<void>;
 }
 
 let ws: WebSocket | null = null;
 let cancelClickPreview: (() => void) | null = null;
 const stopClickPreview = () => { cancelClickPreview?.(); cancelClickPreview = null; };
+
+// 0.3.34 item 38: numeric clamp to range with a warning on clamp, and
+// identity check against the real current unit state with a warning on
+// missing identity.
+function clampWarn(v: number, lo: number, hi: number, label: string,
+    get: () => Store): number {
+  const c = clamp(v, lo, hi);
+  if (c !== v) get().note(`${label} clamped to ${lo}..${hi} (was ${v}).`);
+  return c;
+}
+function identityWarn(kind: string, id: number, exists: boolean,
+    get: () => Store): void {
+  if (!exists) get().note(`${kind} ${id} is not in the current unit state.`);
+}
 let commandSeq = 0;
 let pollTimer: number | null = null;
 let bankPollTimer: number | null = null;
@@ -97,22 +129,37 @@ function scheduleReconnect() {
   reconnectTimer = window.setTimeout(() => {
     reconnectTimer = null;
     const s = useStore.getState();
-    if (s.mode !== 'connected' && !s.manualMock) void s.connect();
+    if (s.mode !== 'connected') void s.connect();
   }, 4000);
 }
 
+// Disconnected: tear down timers/event stream (item 42), show
+// Disconnected, auto-retry every 4 s behind the disabled screen.
+function goDisconnected(status: string) {
+  stopClickPreview();
+  if (pollTimer) { window.clearInterval(pollTimer); pollTimer = null; }
+  if (bankPollTimer) { window.clearInterval(bankPollTimer); bankPollTimer = null; }
+  ws?.close();
+  ws = null;
+  // 0.3.34 item 42: held local leases (SHIFT) are torn down with the
+  // connection; the helper watchdog releases the unit-side lease.
+  useStore.setState({ mode: 'disconnected', status, playheadBeat: 0, shiftHeld: false });
+  scheduleReconnect();
+}
+
 export const useStore = create<Store>((set, get) => ({
-  state: mockState(), mode: 'mock',
+  state: normalizeState({}), mode: 'disconnected',
+  // 0.3.34 item 36: companion is HTTPS only; no HTTP fallback port.
   unitUrl: typeof window !== 'undefined' && window.location.protocol.startsWith('http')
-    ? window.location.origin : 'http://192.168.155.1:7411',
+    ? window.location.origin : 'https://192.168.155.1:7443',
   status: 'Connecting to unit…',
   selectedTrack: 1, selectedPad: 1, playheadBeat: 0, activePad: null,
-  files: mockFiles,
+  files: [],
   helperStatus: 'Not checked yet',
-  log: ['Connecting to the unit automatically; mock mode if unreachable.'],
+  log: ['Connecting to the unit automatically; auto-retry every 4 s while disconnected.'],
   lastResult: null, shiftHeld: false,
   shiftStatus: 'SHIFT status not confirmed yet', padBankStatus: 'PAD BANK status not confirmed yet', sequenceFlash: null,
-  lastSeenAt: null, manualMock: false,
+  lastSeenAt: null,
   autoFollowMpc: (() => {
     try { return typeof window !== 'undefined' && window.localStorage.getItem('wingman-auto-follow-mpc') !== '0'; }
     catch { return true; }
@@ -169,6 +216,12 @@ export const useStore = create<Store>((set, get) => ({
     void get().command({ type: 'remote_tap', key, shift: false }, (s) => s);
     get().note(`Remote tap: ${key}${get().shiftHeld ? ' with SHIFT truly held' : ''} (trigger sent, hardware verify pending)`);
   },
+  remoteTapShift: (key) => {
+    // One-tap SHIFT combo strip: same remote_tap shift route the
+    // Mirror uses, sent as shift+<key> in one command.
+    void get().command({ type: 'remote_tap', key: `shift+${key}` }, (s) => s);
+    get().note(`SHIFT + ${key} one-tap combo sent (trigger sent, hardware verify pending)`);
+  },
   remoteControl: (key, value) => {
     void get().command({ type: 'remote_control', key, value }, (s) => s);
     get().note(`Remote ${key}: ${Math.round(value * 127)} (trigger sent, hardware verify pending)`);
@@ -199,17 +252,24 @@ export const useStore = create<Store>((set, get) => ({
   command: (cmd, apply, onResult) => {
     const type = String(cmd.type ?? cmd.command ?? 'command');
     const seq = ++commandSeq;
-    // Optimistic local model update; the banner says whether it applied.
+    // Rollback target for item 40: previous unit state, restored
+    // when a connected command fails and the connection held.
+    const before = structuredClone(get().state);
+    // Optimistic local model update; the banner reports sent status.
     set((s) => ({ state: apply(structuredClone(s.state)) }));
     if (get().mode !== 'connected') {
       const result: CommandResult = {
-        ok: true, command: type, applied: false, modelUpdated: true,
-        reason: 'Mock mode — local model only, no unit connected, nothing was applied to a unit.',
+        ok: false, command: type, applied: false, modelUpdated: false,
+        error: 'disconnected',
+        reason: 'Disconnected — the companion is disabled until the unit is connected.',
       };
-      set({ lastResult: { ...result, mock: true, at: Date.now() } });
+      // Roll the optimistic change back; nothing reached a unit.
+      set({ state: before, lastResult: { ...result, at: Date.now() } });
+      blackboxPush({ at: Date.now(), command: type, ok: false, error: 'disconnected' });
       return Promise.resolve(result);
     }
-    return sendCommand(get().unitUrl, cmd)
+    return sendCommand(get().unitUrl, DESTRUCTIVE_COMMANDS.has(type)
+      ? { ...cmd, confirm: true } : cmd)
       .then((result) => {
         if (seq !== commandSeq) return result; // a newer command superseded this one
         set((s) => {
@@ -223,7 +283,7 @@ export const useStore = create<Store>((set, get) => ({
           const hasSelection = Boolean(result.state && typeof result.state === 'object'
             && 'selection' in (result.state as object));
           return {
-            lastResult: { ...result, mock: false, at: Date.now() },
+            lastResult: { ...result, at: Date.now() },
             state,
             ...(hasSelection && state.tracks.some((t) => t.id === state.selection.track)
               ? { selectedTrack: state.selection.track, selectedPad: state.selection.pad }
@@ -232,28 +292,37 @@ export const useStore = create<Store>((set, get) => ({
         });
         if (!result.ok) get().note(`${type} rejected: ${result.error ?? 'unknown error'}`);
         else if (result.warning) get().note(result.warning);
+        blackboxPush({ at: Date.now(), command: type, ok: result.ok, error: result.ok ? undefined : result.error });
         return result;
       })
       .catch((e: Error) => {
         if (seq === commandSeq) {
+          // Item 40: roll the local change back to the previous unit
+          // state, show the warning, stay connected unless the
+          // connection itself failed.
+          const stillConnected = get().mode === 'connected';
           set({
+            state: before,
             lastResult: {
-              ok: false, command: type, applied: false, modelUpdated: true, mock: false, at: Date.now(),
+              ok: false, command: type, applied: false, modelUpdated: false, at: Date.now(),
               error: e.message,
-              reason: 'Command did not reach the unit; the change is in the local model only.',
+              reason: stillConnected
+                ? 'Command did not reach the unit; rolled back to the previous unit state.'
+                : 'Connection failed; rolled back to the previous unit state.',
             },
           });
           get().note(e.message);
         }
+        blackboxPush({ at: Date.now(), command: type, ok: false, error: e.message });
         return null;
       });
   },
 
   play: () => {
     const { metronome, transport } = get().state;
-    // F19 mock preview: count-in clicks, then the playhead click in
-    // App takes over. Browser audio only; unit click is monitor-only.
-    if (get().mode === 'mock' && metronome.on && metronome.global
+    // F19 browser preview: count-in clicks, then the playhead click
+    // in App takes over. Browser audio only; unit click is monitor-only.
+    if (metronome.on && metronome.global
       && metronome.sources.sequence && metronome.countInBars > 0) {
       stopClickPreview();
       cancelClickPreview = previewMetronomeSchedule(
@@ -278,7 +347,7 @@ export const useStore = create<Store>((set, get) => ({
     get().note('Stop-all (double-press Stop): transport stop + all-sound-off.');
   },
   setBpm: (bpm) => {
-    const v = Math.max(30, Math.min(300, Math.round(bpm) || 92));
+    const v = clampWarn(Math.round(bpm) || 92, 30, 300, 'BPM', get);
     void get().command({ type: 'set_bpm', bpm: v }, (s) => { s.transport.bpm = v; return s; });
   },
   selectSequence: (n) => {
@@ -298,14 +367,12 @@ export const useStore = create<Store>((set, get) => ({
       if (incoming) {
         s.transport.bars = incoming.bars;
         for (const t of s.tracks) t.mute = incoming.mutes[t.id] ?? false;
-      } else if (get().mode === 'mock') {
-        s.transport.bars = sequences.find((q) => q.id === n)?.bars ?? s.transport.bars;
       }
       return s;
     });
   },
   setSequenceBars: (bars) => {
-    const v = clamp(Math.round(bars), 1, 64);
+    const v = clampWarn(Math.round(bars), 1, 64, 'sequence bars', get);
     void get().command({ type: 'set_sequence_bars', bars: v }, (s) => {
       s.transport.bars = v;
       const seq = s.sequences.find((q) => q.id === s.transport.sequence);
@@ -314,14 +381,23 @@ export const useStore = create<Store>((set, get) => ({
     });
   },
   triggerPad: (id, bankChoice=false) => {
-    if (get().shiftHeld) { get().note(`SHIFT+PAD ${id} is not a measured combination, so nothing was sent.`); return; }
+    // 0.3.34 item 1: SHIFT+PAD is sent as-is; no local refusal block.
     const pad = get().state.pads.find((p) => p.id === id);
     set(bankChoice?{activePad:id}:{selectedPad:id,activePad:id});
     window.setTimeout(() => { if (get().activePad === id) set({ activePad: null }); }, 180);
-    if (get().mode === 'mock' && !bankChoice) {
-      previewPad(id, pad?.volume ?? 0.8);
-      // F19: pad trigger also starts the global click (mock preview:
-      // count-in + one bar, kick odd / snare even).
+    if (!bankChoice) {
+      // 0.3.34 item 28: real sample audition; no placeholder tone.
+      if (pad?.sample.path) {
+        const smp = pad.sample;
+        const dur = smp.durationSec;
+        const startSec = dur > 0 ? smp.trimStart * dur : 0;
+        const endSec = dur > 0 ? smp.trimEnd * dur : 0;
+        void auditionSample(get().unitUrl, smp.path, startSec, endSec,
+          pad.volume)
+          .then((err) => { if (err) get().note(err); });
+      }
+      // F19: pad trigger also starts the global click (browser
+      // preview: count-in + one bar, kick odd / snare even).
       const { metronome, transport } = get().state;
       if (metronome.on && metronome.global && metronome.sources.pads) {
         stopClickPreview();
@@ -350,10 +426,19 @@ export const useStore = create<Store>((set, get) => ({
       }
       return s;
     };
-    if (patch.volume !== undefined) void get().command({ type: 'set_track_volume', track: id, volume: patch.volume }, apply);
+    if (patch.volume !== undefined) {
+      // 0.3.34 item 38: clamp + identity check.
+      const v = clampWarn(patch.volume, 0, 1, `track ${id} volume`, get);
+      identityWarn('Track', id, get().state.tracks.some((t) => t.id === id), get);
+      void get().command({ type: 'set_track_volume', track: id, volume: v }, apply);
+    }
     else if (patch.mute !== undefined) void get().command({ type: 'set_mute', track: id, mute: patch.mute }, apply);
     else if (patch.solo !== undefined) void get().command({ type: 'set_solo', track: id, solo: patch.solo }, apply);
-    else if (patch.pan !== undefined) void get().command({ type: 'set_track_pan', track: id, pan: patch.pan }, apply);
+    else if (patch.pan !== undefined) {
+      const v = clampWarn(patch.pan, -1, 1, `track ${id} pan`, get);
+      identityWarn('Track', id, get().state.tracks.some((t) => t.id === id), get);
+      void get().command({ type: 'set_track_pan', track: id, pan: v }, apply);
+    }
     else if (patch.name !== undefined) void get().command({ type: 'rename_track', track: id, name: patch.name }, apply);
     else if (patch.color !== undefined) void get().command({ type: 'set_track_color', track: id, color: patch.color }, apply);
     else void get().command({ type: 'set_parameter', name: `track.${id}`, value: patch }, apply);
@@ -412,6 +497,7 @@ export const useStore = create<Store>((set, get) => ({
       pitch: PAD_PITCH[pad - 1],
       velocity: 0.85, lengthSteps: 1,
       startTick, lengthTicks: 24, fadeInTicks: 0, fadeOutTicks: 0,
+      probability: 1,
     };
     void get().command({
       type: 'add_note', track: trackId, pad, step, startTick,
@@ -462,9 +548,12 @@ export const useStore = create<Store>((set, get) => ({
   },
 
   setPadVolume: (id, volume) => {
-    void get().command({ type: 'set_pad_volume', pad: id, volume }, (s) => {
+    // 0.3.34 item 38: clamp + identity check.
+    const v = clampWarn(volume, 0, 1, `pad ${id} volume`, get);
+    identityWarn('Pad', id, get().state.pads.some((p) => p.id === id), get);
+    void get().command({ type: 'set_pad_volume', pad: id, volume: v }, (s) => {
       const p = s.pads.find((x) => x.id === id);
-      if (p) p.volume = volume;
+      if (p) p.volume = v;
       return s;
     });
   },
@@ -517,86 +606,47 @@ export const useStore = create<Store>((set, get) => ({
   // there is no service command for them, so they stay local.
   setChop: (patch) => set((s) => ({ state: { ...s.state, chop: { ...s.state.chop, ...patch } } })),
 
-  detectChop: async () => {
+  detectChop: async (): Promise<string | null> => {
+    // 0.3.34 item 44: connected sample fetch failure says plainly
+    // "Sample fetch failed. Chop detect did not run." with a Retry;
+    // previous real slices stay unchanged; no model slices ever.
     const { chop, pads } = get().state;
     const source = pads.find((p) => p.id === chop.sourcePad);
-    const durationSec = source?.sample.durationSec || 4;
     const sourcePath = source?.sample.path || chop.sourcePath;
     const sourceName = source?.sample.name || chop.sourceName;
-    const modelSlices = (): ChopSlice[] => {
-      const maxByMinSlice = Math.max(1, Math.floor((durationSec * 1000) / Math.max(10, chop.minSliceMs)));
-      const count = clamp(Math.min(Math.round(4 + chop.sensitivity * 12), maxByMinSlice), 1, 16);
-      // Deterministic model detection: evenly spaced cuts with a small
-      // fixed jitter. A local estimate, not measured transients.
-      const cuts = [0];
-      for (let i = 1; i < count; i++) {
-        cuts.push(clamp(i / count + Math.sin(i * 12.9898) * 0.18 / count, cuts[i - 1] + 0.005, 0.995));
-      }
-      cuts.push(1);
-      return cuts.slice(0, -1).map((start, i) => ({
-        id: `slice-${Date.now().toString(36)}-${i + 1}`,
-        index: i + 1,
-        name: `Slice ${i + 1}`,
-        start, end: cuts[i + 1],
-        assignedPad: null,
-        startSample: Math.round(start * durationSec * 44100),
-        endSample: Math.round(cuts[i + 1] * durationSec * 44100),
-      }));
-    };
-    const applySlices = (slices: ChopSlice[]) => (s: UnitState) => {
-      s.chop.slices = slices;
-      s.chop.sourceName = sourceName || s.chop.sourceName;
-      s.chop.sourcePath = sourcePath || s.chop.sourcePath;
-      return s;
-    };
-
-    if (get().mode !== 'connected') {
-      const slices = modelSlices();
-      await get().command({
-        type: 'chop_analyze', pad: chop.sourcePad, sample: sourcePath,
-        sensitivity: chop.sensitivity, minSliceMs: chop.minSliceMs,
-      }, applySlices(slices));
-      get().note(`Chop detect (model): ${slices.length} slices from pad ${chop.sourcePad} at sensitivity ${Math.round(chop.sensitivity * 100)}%, min slice ${chop.minSliceMs} ms.`);
-      return;
-    }
-
-    // Connected: download the source sample, decode it here, and send the
-    // mono samples to the service's pure-DSP chop_analyze. If the sample
-    // cannot be fetched/decoded, still send the command (the service will
-    // refuse it honestly) and show model slices, labelled as such.
+    const fail = 'Sample fetch failed. Chop detect did not run.';
+    if (get().mode !== 'connected') return fail;
+    if (!sourcePath) return fail;
     let samples: number[] | null = null;
     let sampleRate = 44100;
-    let fetchError = '';
-    if (sourcePath) {
+    try {
+      const bytes = await downloadFileBytes(get().unitUrl, sourcePath);
+      const ctx = new AudioContext();
       try {
-        const bytes = await downloadFileBytes(get().unitUrl, sourcePath);
-        const ctx = new AudioContext();
-        try {
-          const buffer = await ctx.decodeAudioData(bytes);
-          sampleRate = buffer.sampleRate;
-          const frames = Math.min(buffer.length, 1_500_000);
-          samples = new Array(frames).fill(0);
-          for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
-            const data = buffer.getChannelData(ch);
-            for (let i = 0; i < frames; i++) samples[i] += data[i] / buffer.numberOfChannels;
-          }
-        } finally {
-          void ctx.close();
+        const buffer = await ctx.decodeAudioData(bytes);
+        sampleRate = buffer.sampleRate;
+        const frames = Math.min(buffer.length, 1_500_000);
+        samples = new Array(frames).fill(0);
+        for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
+          const data = buffer.getChannelData(ch);
+          for (let i = 0; i < frames; i++) samples[i] += data[i] / buffer.numberOfChannels;
         }
-      } catch (e) {
-        fetchError = e instanceof Error ? e.message : 'sample download/decode failed';
+      } finally {
+        void ctx.close();
       }
-    } else {
-      fetchError = 'source pad has no sample path in state';
+    } catch {
+      return fail;
     }
-
-    const slices = modelSlices();
     const result = await get().command({
       type: 'chop_analyze', pad: chop.sourcePad, sample: sourcePath,
       sensitivity: chop.sensitivity, minSliceMs: chop.minSliceMs,
-      ...(samples ? { samples, sampleRate } : {}),
-    }, applySlices(slices), (res, s) => {
-      // Replace model slices with the service's measured slices, if any.
+      samples, sampleRate,
+    }, (s) => {
+      s.chop.sourceName = sourceName || s.chop.sourceName;
+      s.chop.sourcePath = sourcePath || s.chop.sourcePath;
+      return s;
+    }, (res, s) => {
+      // Service-measured slices replace the previous map when present.
       const raw = (res.result as { slices?: unknown } | undefined)?.slices;
       if (Array.isArray(raw) && raw.length > 0 && samples) {
         const total = samples.length;
@@ -615,11 +665,9 @@ export const useStore = create<Store>((set, get) => ({
       }
       return s;
     });
-    if (samples && result?.ok) {
-      get().note(`Chop analyze: service returned ${get().state.chop.slices.length} slices (pure DSP on supplied samples; applied: false).`);
-    } else {
-      get().note(`Chop detect: showing ${slices.length} model slices${fetchError ? ` — could not analyse the real sample (${fetchError})` : ''}.`);
-    }
+    if (!result?.ok) return null; // banner shows the service verdict
+    get().note(`Chop analyze: service returned ${get().state.chop.slices.length} slices (pure DSP on supplied samples).`);
+    return null;
   },
 
   nudgeSlice: (sliceId, deltaMs) => {
@@ -665,7 +713,7 @@ export const useStore = create<Store>((set, get) => ({
         state: apply(structuredClone(s.state)),
         lastResult: {
           ok: true, command: 'nudge_slice', applied: false, modelUpdated: true,
-          mock: get().mode !== 'connected', at: Date.now(),
+          at: Date.now(),
           reason: 'Slice is not assigned to a pad yet, so this nudge is in the local model only (the unit nudges assigned pad slices).',
         },
       }));
@@ -701,7 +749,7 @@ export const useStore = create<Store>((set, get) => ({
         state: apply(structuredClone(s.state)),
         lastResult: {
           ok: true, command: 'chop_assign', applied: false, modelUpdated: true,
-          mock: get().mode !== 'connected', at: Date.now(),
+          at: Date.now(),
           reason: 'Unassigning a slice is local-model only; the unit keeps the pad sample until reassigned.',
         },
       }));
@@ -754,7 +802,7 @@ export const useStore = create<Store>((set, get) => ({
       });
       return s;
     });
-    get().note(`Auto-assign (model): ${assignments.map((a, i) => `slice ${i + 1}→${a.bank}${a.pad}`).join(', ')}. Bank overflow beyond A is model-only until bank dispatch is pinned.`);
+    get().note(`Auto-assign: ${assignments.map((a, i) => `slice ${i + 1}→${a.bank}${a.pad}`).join(', ')}.`);
   },
 
   setTuner: (patch) => {
@@ -765,14 +813,22 @@ export const useStore = create<Store>((set, get) => ({
   },
 
   setMetronome: (patch) => {
-    void get().command({ type: 'set_metronome', ...patch }, (s) => {
-      Object.assign(s.metronome, patch);
+    // 0.3.34 item 38: clamp numeric patch fields with a warning.
+    const clean: Partial<MetronomeState> = { ...patch };
+    if (clean.volume !== undefined)
+      clean.volume = clampWarn(clean.volume, 0, 1, 'metronome volume', get);
+    void get().command({ type: 'set_metronome', ...clean }, (s) => {
+      Object.assign(s.metronome, clean);
       return s;
     });
   },
   setRouting: (patch) => {
     const routing = { ...get().state.routing, ...patch };
-    void get().command({ type: 'set_routing', routing, ...patch }, (s) => {
+    // 0.3.34 item 34: both-ways/loopback is allowed; the unit requires
+    // confirm:true for it (the companion UI note is the warning).
+    const dir = String(routing.direction ?? '').toLowerCase();
+    const loop = ['both', 'loopback', 'bidirectional', 'mpc_to_pc_and_back'].includes(dir);
+    void get().command({ type: 'set_routing', routing, ...(loop ? { confirm: true } : {}), ...patch }, (s) => {
       Object.assign(s.routing, patch);
       return s;
     });
@@ -796,8 +852,9 @@ export const useStore = create<Store>((set, get) => ({
         type: 'set_selection_loop', enabled: view.loopEnabled,
         startTick: view.loopStartTick, endTick: view.loopEndTick,
       }, apply);
-    } else if (patch.fadeInTicks !== undefined || patch.fadeOutTicks !== undefined) {
-      // Fade lengths are local until Apply sends apply_selection_fades.
+    } else if (patch.fadeInTicks !== undefined || patch.fadeOutTicks !== undefined
+      || patch.fadeTarget !== undefined) {
+      // Fade lengths/target are local until Apply sends apply_selection_fades.
       set((s) => ({ state: apply(structuredClone(s.state)) }));
     } else {
       void get().command({
@@ -806,13 +863,17 @@ export const useStore = create<Store>((set, get) => ({
       }, apply);
     }
   },
-  applySelectionFades: () => {
+  applySelectionFades: (preview) => {
     const view = get().state.trackView;
     void get().command({
-      type: 'apply_selection_fades', confirm: true, track: view.track,
+      type: 'apply_selection_fades',
+      ...(preview ? { preview: true } : { confirm: true }),
+      track: view.track,
       startTick: view.startTick, endTick: view.endTick,
       fadeInTicks: view.fadeInTicks, fadeOutTicks: view.fadeOutTicks,
+      fadeTarget: view.fadeTarget,
     }, (s) => {
+      if (preview) return s;
       const t = s.tracks.find((x) => x.id === view.track);
       if (t) {
         for (const n of t.notes) {
@@ -823,6 +884,47 @@ export const useStore = create<Store>((set, get) => ({
         }
       }
       return s;
+    }).then((res) => {
+      const changed = res?.result && typeof res.result === 'object'
+        ? (res.result as Record<string, unknown>).notesChanged : undefined;
+      get().note(preview
+        ? `Fades preview: ${typeof changed === 'number' ? changed : '?'} notes would change (nothing applied).`
+        : `Fades applied to selection (model; banner reports applied).`);
+    });
+  },
+  setNoteProbability: (track, probability, preview) => {
+    const view = get().state.trackView;
+    void get().command({
+      type: 'set_note_probability',
+      ...(preview ? { preview: true } : { confirm: true }),
+      track, probability,
+      startTick: view.startTick, endTick: view.endTick,
+    }, (s) => {
+      if (preview) return s;
+      const t = s.tracks.find((x) => x.id === track);
+      if (t) {
+        for (const n of t.notes) {
+          if (n.startTick >= view.startTick && n.startTick < view.endTick)
+            n.probability = probability;
+        }
+      }
+      return s;
+    }).then((res) => {
+      const changed = res?.result && typeof res.result === 'object'
+        ? (res.result as Record<string, unknown>).notesChanged : undefined;
+      get().note(preview
+        ? `Probability preview: ${typeof changed === 'number' ? changed : '?'} notes at ${Math.round(probability * 100)}% (nothing applied).`
+        : `Probability ${Math.round(probability * 100)}%${probability === 0 ? ' (muted)' : ''} on selection (model; banner reports applied).`);
+    });
+  },
+  undoPhase3: () => {
+    void get().command({ type: 'undo_phase3' }, (s) => s).then((res) => {
+      const undone = res?.result && typeof res.result === 'object'
+        ? (res.result as Record<string, unknown>).undone : undefined;
+      get().note(typeof undone === 'string'
+        ? `Undo: restored snapshot "${undone}" (model; banner reports applied).`
+        : res?.ok ? 'Undo: nothing to undo in the shared model.'
+          : `Undo refused: ${res?.error ?? 'no snapshot'}`);
     });
   },
   setQuantize: (patch) => {
@@ -831,22 +933,27 @@ export const useStore = create<Store>((set, get) => ({
       type: 'set_rec_quantize', enabled: q.recQuantizeEnabled,
       gridTicks: q.gridTicks, strength: q.strength, swing: q.swing,
       humanizeTicks: q.humanizeTicks, humanizeVelocity: q.humanizeVelocity,
+      humanizeLengthTicks: q.humanizeLengthTicks,
       seed: q.humanizeSeed,
     }, (s) => { s.quantize = q; return s; });
   },
-  quantizeNotes: (kind) => {
+  quantizeNotes: (kind, preview) => {
     const state = get().state;
     const view = state.trackView;
     const q = state.quantize;
     const type = kind === 'quantize' ? 'quantize_notes'
       : kind === 'humanize' ? 'humanize_notes' : 'spread_notes';
     void get().command({
-      type, confirm: true, track: view.track,
+      type, ...(preview ? { preview: true } : { confirm: true }),
+      track: view.track,
       startTick: view.startTick, endTick: view.endTick,
       gridTicks: q.gridTicks, strength: q.strength, swing: q.swing,
       humanizeTicks: q.humanizeTicks, humanizeVelocity: q.humanizeVelocity,
+      humanizeLengthTicks: q.humanizeLengthTicks,
       seed: q.humanizeSeed,
+      spreadMode: q.spreadMode, spreadSemitones: q.spreadSemitones,
     }, (s) => {
+      if (preview) return s;
       const t = s.tracks.find((x) => x.id === view.track);
       if (!t) return s;
       const totalTicks = s.transport.bars * 384;
@@ -873,6 +980,16 @@ export const useStore = create<Store>((set, get) => ({
           const vel = Math.round(n.velocity * 127)
             + Math.round((hash(q.humanizeSeed, n.id, 2) * 2 - 1) * q.humanizeVelocity);
           n.velocity = clamp(vel, 1, 127) / 127;
+          if (q.humanizeLengthTicks > 0) {
+            n.lengthTicks = Math.max(24, n.lengthTicks
+              + Math.round((hash(q.humanizeSeed, n.id, 3) * 2 - 1) * q.humanizeLengthTicks));
+          }
+        } else if (q.spreadMode === 'tune') {
+          const frac = targets.length <= 1 ? 0 : i / (targets.length - 1);
+          n.pitch = clamp(Math.round(n.pitch - q.spreadSemitones / 2
+            + frac * q.spreadSemitones), 0, 127);
+        } else if (q.spreadMode === 'slice') {
+          n.pad = clamp((n.pad - 1 + i) % 16 + 1, 1, 16);
         } else {
           n.startTick = targets.length <= 1 ? view.startTick
             : Math.round(view.startTick
@@ -883,8 +1000,13 @@ export const useStore = create<Store>((set, get) => ({
       });
       t.notes.sort((a, b) => a.startTick - b.startTick);
       return s;
+    }).then((res) => {
+      const changed = res?.result && typeof res.result === 'object'
+        ? (res.result as Record<string, unknown>).notesChanged : undefined;
+      get().note(preview
+        ? `${type} preview: ${typeof changed === 'number' ? changed : '?'} notes would change (nothing applied).`
+        : `${type} on track ${view.track} selection (model; banner reports applied).`);
     });
-    get().note(`${type} on track ${view.track} selection (model; banner reports applied).`);
   },
   createSequence: () => {
     const nextId = Math.max(0, ...get().state.sequences.map((q) => q.id)) + 1;
@@ -893,6 +1015,7 @@ export const useStore = create<Store>((set, get) => ({
         s.sequences.push({
           id: nextId, name: `Sequence ${nextId}`, bars: s.transport.bars,
           mutes: Object.fromEntries(s.tracks.map((t) => [t.id, t.mute])),
+          solos: Object.fromEntries(s.tracks.map((t) => [t.id, t.solo])),
         });
       }
       return s;
@@ -927,7 +1050,7 @@ export const useStore = create<Store>((set, get) => ({
   addSongStep: (sequence) => {
     const nextId = Math.max(0, ...get().state.song.map((x) => x.id)) + 1;
     void get().command({ type: 'add_song_step', sequence, repeats: 1 }, (s) => {
-      s.song.push({ id: nextId, sequence, repeats: 1 });
+      s.song.push({ id: nextId, sequence, repeats: 1, hold: false, tempoBpm: 0, mode: 'loop' });
       return s;
     });
   },
@@ -947,15 +1070,30 @@ export const useStore = create<Store>((set, get) => ({
       return s;
     });
   },
+  updateSongStep: (stepId, patch) => {
+    void get().command({
+      type: 'update_song_step', songStepId: stepId, ...patch,
+    }, (s) => {
+      const step = s.song.find((x) => x.id === stepId);
+      if (step) Object.assign(step, patch);
+      s.songSelected = stepId;
+      return s;
+    });
+  },
   clearSong: () => {
     void get().command({ type: 'clear_song', confirm: true }, (s) => {
       s.song = []; s.songPlaying = false; return s;
     });
   },
+  // Local song restore for Arrange undo/redo (model-side; the unit
+  // keeps its own stock undo for device edits).
+  setSongFromHistory: (steps) => set((s) => ({
+    state: { ...s.state, song: structuredClone(steps), songSelected: steps[0]?.id ?? 0 },
+  })),
   playSong: () => {
     const state = get().state;
     if (state.song.length === 0) { get().note('Song chain is empty — add a sequence step first.'); return; }
-    if (get().mode === 'mock' && state.metronome.on && state.metronome.global
+    if (state.metronome.on && state.metronome.global
       && state.metronome.sources.song) {
       const bars = state.song.reduce((sum, step) => {
         const seq = state.sequences.find((q) => q.id === step.sequence);
@@ -980,6 +1118,15 @@ export const useStore = create<Store>((set, get) => ({
       return s;
     });
   },
+  setSolo: (track, solo) => {
+    void get().command({ type: 'set_mutes', solo: { [track]: solo } }, (s) => {
+      const t = s.tracks.find((x) => x.id === track);
+      if (t) t.solo = solo;
+      const seq = s.sequences.find((q) => q.id === s.transport.sequence);
+      if (seq) seq.solos[track] = solo;
+      return s;
+    });
+  },
   clearMutes: () => {
     void get().command({ type: 'clear_mutes' }, (s) => {
       for (const t of s.tracks) t.mute = false;
@@ -988,13 +1135,25 @@ export const useStore = create<Store>((set, get) => ({
       return s;
     });
   },
-  addAutomationPoint: (track, param, tick, value) => {
+  addAutomationPoint: (track, param, tick, value, name, type, owner) => {
+    // 0.3.34 item 38: clamp tick/value + identity check.
+    const t24 = clampWarn(Math.round(tick), 0, 1536, 'automation tick', get);
+    const v24 = clampWarn(value, 0, 1, 'automation value', get);
+    identityWarn('Track', track, get().state.tracks.some((t) => t.id === track), get);
     void get().command(
-      { type: 'add_automation_point', track, param, tick, value },
+      { type: 'add_automation_point', track, param, tick: t24, value: v24,
+        ...(name ? { name } : {}), ...(type ? { type } : {}),
+        ...(owner ? { owner } : {}) },
       (s) => {
         const t = s.tracks.find((x) => x.id === track);
         if (t) {
-          t.automation.push({ id: newNoteId(), param, tick, value });
+          t.automation.push({
+            id: newNoteId(), param,
+            name: name || param,
+            type: type || 'unknown',
+            owner: owner || 'unknown',
+            tick: t24, value: v24,
+          });
           t.automation.sort((a, b) => a.tick - b.tick);
         }
         return s;
@@ -1015,21 +1174,30 @@ export const useStore = create<Store>((set, get) => ({
       return s;
     });
   },
-  setMidiSetting: (key, confirmed) => {
-    void get().command({ type: 'set_midi_settings', [key]: confirmed }, (s) => {
-      const requiredSettings = s.midi.requiredSettings.map((r) =>
-        r.key === key ? { ...r, confirmed } : r);
-      const settingsConfirmed = requiredSettings.every((r) => r.confirmed);
-      return { ...s, midi: { ...s.midi, requiredSettings, settingsConfirmed,
-        ready: settingsConfirmed && s.midi.backendAvailable } };
+  previewAutomationErase: (track, param, startTick, endTick) => {
+    void get().command({
+      type: 'preview_automation_erase', track, param, startTick, endTick,
+    }, (s) => s).then((res) => {
+      const r = res?.result && typeof res.result === 'object'
+        ? res.result as Record<string, unknown> : null;
+      get().note(r
+        ? `Erase preview: ${String(r.pointsWouldErase ?? '?')} of ${String(r.pointsRemaining ?? '?')} ${param} points would erase (nothing applied).`
+        : 'Erase preview refused by the service.');
+    });
+  },
+  clearAutomationLane: (track, param) => {
+    void get().command({
+      type: 'clear_automation', confirm: true, track, param,
+    }, (s) => {
+      const t = s.tracks.find((x) => x.id === track);
+      if (t) {
+        t.automation = t.automation.filter(
+          (a) => param && a.param !== param);
+      }
+      return s;
     });
   },
   setPlayhead: (beat) => set({ playheadBeat: beat }),
-  addMockFile: (name) => set((s) => ({
-    files: s.files.map((f) => (f.path === '/Samples'
-      ? { ...f, children: [...(f.children ?? []), { name, path: `/Samples/${name}`, kind: 'file' as const }] }
-      : f)),
-  })),
   setHelperStatus: (helperStatus, present) => set((s) => ({
     helperStatus,
     state: present === undefined
@@ -1039,7 +1207,7 @@ export const useStore = create<Store>((set, get) => ({
 
   connect: async () => {
     const { unitUrl } = get();
-    set({ status: `Connecting to ${unitUrl}…`, manualMock: false });
+    set({ status: `Connecting to ${unitUrl}…` });
     try {
       const s = await fetchState(unitUrl);
       ws?.close();
@@ -1059,11 +1227,9 @@ export const useStore = create<Store>((set, get) => ({
         fetchState(get().unitUrl)
           .then((fresh) => { get().applyState(fresh); set({ lastSeenAt: Date.now() }); })
           .catch(() => {
-            // Truthful badge: a failed poll means disconnected/mock,
-            // never "Unit connected". Auto-reconnect with backoff.
-            set({ mode: 'mock', status: 'Unit unreachable — mock mode, auto-reconnecting…' });
-            get().note('Unit unreachable (reboot/replug?). Mock mode; auto-reconnect running.');
-            scheduleReconnect();
+            // A failed poll means disconnected, never "Unit connected".
+            // Tear down timers/event stream and auto-retry every 4 s.
+            goDisconnected('Unit unreachable (reboot/replug?). Auto-reconnecting every 4 s.');
           });
       }, 1000);
       // 0.3.26 bank-lag fix: API truth updates in ~73 ms, but the
@@ -1076,38 +1242,33 @@ export const useStore = create<Store>((set, get) => ({
         bankPollBusy = true;
         sendCommand(get().unitUrl, { type: 'get_pad_bank' })
           .then((result) => {
-            const detail = result.result as { letter?: string; held?: boolean } | undefined;
+            const detail = result.result as { letter?: string; held?: boolean;
+              watchdog?: string; disconnected?: boolean; stale?: boolean;
+              source?: string } | undefined;
             if (!result.ok || !detail?.letter) return;
             const current = get().state.padBank;
             const letter = /^[A-H]$/.test(detail.letter) ? detail.letter : 'unknown';
             const held = detail.held === true;
-            if (current.letter !== letter || current.held !== held) {
+            const watchdog = detail.watchdog === 'stale' ? 'stale' : 'connected';
+            const disconnected = detail.disconnected === true;
+            const stale = detail.stale === true || disconnected;
+            const source = detail.source ?? (letter === 'unknown'
+              ? 'unknown: no stock bank-letter LED seen yet; never treated as A'
+              : 'device-led: stock TX controllers 57-64 A-H');
+            if (current.letter !== letter || current.held !== held
+              || current.watchdog !== watchdog || current.disconnected !== disconnected
+              || current.stale !== stale) {
               set((s) => ({ state: { ...s.state, padBank: {
-                letter, held,
-                source: letter === 'unknown'
-                  ? 'unknown: no stock bank-letter LED seen yet'
-                  : 'device-led: stock TX controllers 57-64 A-H',
+                letter, held, watchdog, disconnected, stale, source,
               } } }));
             }
           })
           .catch(() => { /* full-state poll owns disconnect handling */ })
           .finally(() => { bankPollBusy = false; });
       }, 250);
-      get().note('Connected. Commands now go to the unit; the banner reports applied vs model-only.');
+      get().note('Connected. Commands now go to the unit; the banner reports sent status.');
     } catch (e) {
-      set({ mode: 'mock',
-        status: `Could not connect (${e instanceof Error ? e.message : 'network error'}). Mock mode — auto-reconnecting.` });
-      scheduleReconnect();
+      goDisconnected(`Could not connect (${e instanceof Error ? e.message : 'network error'}). Auto-reconnecting every 4 s.`);
     }
-  },
-  useMock: () => {
-    if (bankPollTimer) window.clearInterval(bankPollTimer);
-    bankPollTimer = null;
-    ws?.close();
-    ws = null;
-    set({
-      mode: 'mock', manualMock: true, state: mockState(), status: 'Mock mode — no unit needed (manual)',
-      playheadBeat: 0, lastResult: null, selectedTrack: 1, selectedPad: 1,
-    });
   },
 }));
