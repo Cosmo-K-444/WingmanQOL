@@ -100,3 +100,14 @@ Key decisions: Rubber Band warp main plus Signalsmith fallback; on-unit stems Sp
 - .gitattributes now forces *.sh and *.conf to LF.
 - Generate mod-pins.conf only after LF normalization; CRLF script hashes caused pin check failed, plain stock, no logo on 0.3.36.
 - mod-pins.conf format must be sha256 plus two spaces plus relative path, no asterisk; asterisk path made supervisor pin check fail plain stock no logo.
+
+
+## Antigravity packaging note, 18 Dec 2026
+
+- Do not copy CRLF into staging/package.
+- Normalize every text file copied into card staging to LF before packaging, especially autorun.sh, scripts/*.sh, *.conf, companion/index.html, READ-FIRST.md, README.md.
+- Generate mod-pins.conf only after LF normalization.
+- mod-pins.conf format: sha256, two spaces, relative path. No asterisk.
+- Zip entries must use forward slash paths only.
+- Before reporting build ready, scan staging and zip text files for CR bytes and scan zip entries for backslash. Report scan result in build report.
+- 0.3.36 boot failed no logo from CRLF scripts/configs and pin mismatch; after LF/pin fixes rebooted with logo, API modVersion 0.3.36 connected true firmware 1.4.0.8.
