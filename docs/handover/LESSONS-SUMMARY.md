@@ -34,3 +34,4 @@
 - Permanent rule for next run: force LF for all .sh and .conf files in repo, staging, package; zip entries must use forward slash paths only; verify package by listing zip entries and checking staged autorun.sh/scripts for CR bytes before reporting build ready.
 - Required checks: no CR byte in autorun.sh, WingmanQOL/scripts/*.sh, settings.conf, mod-pins.conf, supervisor.conf, hook-points.conf, firmware-pins.conf; zip listing must show WingmanQOL/companion/index.html with forward slashes, never WingmanQOL\companion\index.html.
 - .gitattributes now forces *.sh and *.conf to LF.
+- Generate mod-pins.conf only after LF normalization; CRLF script hashes caused pin check failed, plain stock, no logo on 0.3.36.
