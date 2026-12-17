@@ -8,7 +8,8 @@ let noteSeq = 0;
 function note(pad: number, step: number, pitch = PAD_PITCH[pad - 1], velocity = 0.85, lengthSteps = 1): Note {
   noteSeq += 1;
   return { id: `mock-n${noteSeq}`, pad, step, pitch, velocity, lengthSteps,
-    startTick: step * 24, lengthTicks: lengthSteps * 24, fadeInTicks: 0, fadeOutTicks: 0 };
+    startTick: step * 24, lengthTicks: lengthSteps * 24, fadeInTicks: 0, fadeOutTicks: 0,
+    probability: 1 };
 }
 const every = (pad: number, steps: number[], velocity = 0.85) => steps.map((s) => note(pad, s, PAD_PITCH[pad - 1], velocity));
 const bars4 = (pattern: number[]) => [0, 1, 2, 3].flatMap((b) => pattern.map((s) => s + b * 16));
@@ -87,8 +88,8 @@ export function mockState(): UnitState {
       mute: false, solo: false,
       notes: mockNotes(i + 1),
       automation: i === 0
-        ? [{ id: 'mock-auto-1', param: 'volume', tick: 0, value: 0.8 },
-           { id: 'mock-auto-2', param: 'volume', tick: 384, value: 0.6 }]
+        ? [{ id: 'mock-auto-1', param: 'volume', name: 'volume', type: 'unknown', owner: 'unknown', tick: 0, value: 0.8 },
+           { id: 'mock-auto-2', param: 'volume', name: 'volume', type: 'unknown', owner: 'unknown', tick: 384, value: 0.6 }]
         : [],
     })),
     pads: padNames.map((name, i) => ({ id: i + 1, name, color: '', volume: 0.8, sample: mockSample(i + 1) })),
@@ -107,6 +108,8 @@ export function mockState(): UnitState {
       fader: 64,
     },
     sequences: defaultSequences(), song: defaultSong(), songPlaying: false,
+    songCurrent: 0, songNext: 0, songSelected: 0,
+    committedPopup: 'unknown',
     trackView: defaultTrackView(), quantize: defaultQuantize(),
     routing: { direction: 'mpc_to_pc', buffer: 128, preset: 'MPC → Scarlett', helperPresent: false },
     chop: {
@@ -123,7 +126,8 @@ export function mockState(): UnitState {
       key: 'A minor', scale: 'natural minor',
       confidence: 0.72, source: 'model',
     },
-    selection: { track: 1, pad: 1 }, padBank: { letter: 'A', held: false, source: 'mock' },
+    selection: { track: 1, pad: 1 },
+    padBank: { letter: 'A', held: false, source: 'mock', watchdog: 'connected', disconnected: false },
     midi: defaultMidi(),
     jobs: [],
   };

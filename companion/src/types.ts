@@ -31,11 +31,19 @@ export interface Note {
   /** F04 note fades in ticks, 0 = none. */
   fadeInTicks: number;
   fadeOutTicks: number;
+  /** F04 note probability 0-1; 0 = muted note. */
+  probability: number;
 }
 
 export interface AutomationPoint {
   id: string;
   param: string;
+  /** F23 parameter display name (empty = param lane). */
+  name: string;
+  /** F23 parameter type; unknown = fail-closed. */
+  type: string;
+  /** F23 parameter owner; unknown = fail-closed. */
+  owner: string;
   tick: number;
   value: number; // 0-1
 }
@@ -77,17 +85,32 @@ export const isPageId = (v: unknown): v is PageId =>
 export interface SequenceInfo {
   id: number; name: string; bars: number;
   mutes: Record<number, boolean>;
+  solos: Record<number, boolean>;
 }
-export interface SongStep { id: number; sequence: number; repeats: number; }
+export interface SongStep {
+  id: number; sequence: number; repeats: number;
+  /** F17 hold flag: stay past the advance point. */
+  hold: boolean;
+  /** F17 per-step tempo; 0 = follow the transport BPM. */
+  tempoBpm: number;
+  /** F17 loop or once. */
+  mode: 'loop' | 'once';
+}
+export type FadeTarget = 'volume' | 'filter' | 'both';
+export type SpreadMode = 'tick' | 'tune' | 'slice';
 export interface TrackViewState {
   track: number; startTick: number; endTick: number;
   loopEnabled: boolean; loopStartTick: number; loopEndTick: number;
   fadeInTicks: number; fadeOutTicks: number;
+  fadeTarget: FadeTarget;
 }
 export interface QuantizeState {
   recQuantizeEnabled: boolean; gridTicks: number; strength: number;
   swing: number; humanizeTicks: number; humanizeVelocity: number;
+  humanizeLengthTicks: number;
   humanizeSeed: number;
+  spreadMode: SpreadMode;
+  spreadSemitones: number;
 }
 export interface MetronomeState {
   on: boolean; volume: number; countInBars: number;
@@ -237,19 +260,25 @@ export interface UnitState {
   mpcOverlay: string;
   detectedPopup: string;
   detectedPopupId: string;
+  /** G7 claimed committed popup: none/time-correct/sample-save/project-save/unknown. */
+  committedPopup: string;
   pageSyncApplied: boolean;
   pageSyncReason: string;
   surface: SurfaceState;
   sequences: SequenceInfo[];
   song: SongStep[];
   songPlaying: boolean;
+  /** F17 song chain step ids: current/next while playing, last selected. */
+  songCurrent: number;
+  songNext: number;
+  songSelected: number;
   trackView: TrackViewState;
   quantize: QuantizeState;
   routing: { direction: string; buffer: number; preset: string; helperPresent: boolean };
   chop: ChopState;
   tuner: TunerState;
   selection: { track: number; pad: number };
-  padBank: { letter: string; held: boolean; source: string };
+  padBank: { letter: string; held: boolean; source: string; watchdog: string; disconnected: boolean };
   midi: MidiState;
   jobs: Job[];
 }
@@ -273,7 +302,7 @@ export interface FileNode { name: string; path: string; kind: 'folder' | 'file';
 export const MCP_TOOLS = ['get_state','get_project','get_tracks','get_pads','get_sequences','get_parameters','screenshot','play','stop','trigger_pad','set_bpm','select_sequence','select_track','select_pad','set_parameter','set_track_volume','set_pad_volume','set_mute','set_solo','set_knob_fx','set_metronome','list_files','upload_sample','download_file','load_project','save_project','assign_sample_to_pad','get_routing','set_routing_preset','set_direction','set_buffer','start_job','job_status','cancel_job',
   'rename_track','set_track_pan','duplicate_track','clear_track','get_notes','add_note','delete_note','clear_notes','get_chops','chop_sample','set_chop_point','get_tuner','set_tuner_reference','get_key','set_key','get_sample_trim','set_sample_trim','apply_sample_trim',
   // Phase 3 + page sync
-  'phase3_status','phase3_capture','phase3_confirm','phase3_confirm_all','capture_pad_bank','capture_buttons_plan','remote_tap','remote_control','pad_bank_hold','get_pad_bank','preview_automation_erase','get_page','set_companion_page','set_mpc_page','get_track_view','set_track_selection','set_selection_loop','apply_selection_fades','set_rec_quantize','quantize_notes','humanize_notes','spread_notes','create_sequence','rename_sequence','duplicate_sequence','delete_sequence','set_song_chain','add_song_step','remove_song_step','move_song_step','clear_song','play_song','get_mutes','set_mutes','clear_mutes','get_metronome_schedule','get_automation','add_automation_point','erase_automation','clear_automation','undo_phase3','set_committed_popup','get_committed_popup','clear_selection_loop','get_midi_status','set_midi_settings'] as const;
+  'phase3_status','phase3_capture','phase3_confirm','phase3_confirm_all','capture_pad_bank','capture_buttons_plan','remote_tap','remote_control','pad_bank_hold','get_pad_bank','preview_automation_erase','get_page','set_companion_page','set_mpc_page','get_track_view','set_track_selection','set_selection_loop','apply_selection_fades','set_rec_quantize','quantize_notes','humanize_notes','spread_notes','create_sequence','rename_sequence','duplicate_sequence','delete_sequence','set_song_chain','add_song_step','remove_song_step','move_song_step','update_song_step','clear_song','play_song','get_mutes','set_mutes','clear_mutes','set_note_probability','get_metronome_schedule','get_automation','add_automation_point','erase_automation','clear_automation','undo_phase3','set_committed_popup','get_committed_popup','clear_selection_loop','get_midi_status','set_midi_settings'] as const;
 
 /** Default MIDI pitch per pad (GM-ish drum map, pads 1-16). */
 export const PAD_PITCH = [36, 38, 42, 46, 39, 37, 43, 48, 49, 51, 70, 63, 56, 60, 62, 64];
@@ -298,19 +327,24 @@ export function defaultTuner(): TunerState {
 
 export function defaultSequences(): SequenceInfo[] {
   return [1, 2, 3, 4].map((id) => ({
-    id, name: `Sequence ${id}`, bars: id === 2 ? 8 : 4, mutes: {},
+    id, name: `Sequence ${id}`, bars: id === 2 ? 8 : 4, mutes: {}, solos: {},
   }));
 }
 export function defaultSong(): SongStep[] {
-  return [{ id: 1, sequence: 1, repeats: 2 }, { id: 2, sequence: 2, repeats: 1 }];
+  return [
+    { id: 1, sequence: 1, repeats: 2, hold: false, tempoBpm: 0, mode: 'loop' },
+    { id: 2, sequence: 2, repeats: 1, hold: false, tempoBpm: 0, mode: 'loop' },
+  ];
 }
 export function defaultTrackView(): TrackViewState {
   return { track: 1, startTick: 0, endTick: 384, loopEnabled: false,
-    loopStartTick: 0, loopEndTick: 384, fadeInTicks: 0, fadeOutTicks: 0 };
+    loopStartTick: 0, loopEndTick: 384, fadeInTicks: 0, fadeOutTicks: 0,
+    fadeTarget: 'volume' };
 }
 export function defaultQuantize(): QuantizeState {
   return { recQuantizeEnabled: false, gridTicks: 24, strength: 1, swing: 0,
-    humanizeTicks: 6, humanizeVelocity: 8, humanizeSeed: 1 };
+    humanizeTicks: 6, humanizeVelocity: 8, humanizeLengthTicks: 0,
+    humanizeSeed: 1, spreadMode: 'tick', spreadSemitones: 12 };
 }
 export function defaultMetronome(): MetronomeState {
   return { on: false, volume: 0.5, countInBars: 1, global: true,
@@ -343,6 +377,7 @@ function normNote(raw: unknown, trackId: number, i: number): Note {
     startTick, lengthTicks,
     fadeInTicks: Math.max(0, Math.round(num(n.fadeInTicks, 0))),
     fadeOutTicks: Math.max(0, Math.round(num(n.fadeOutTicks, 0))),
+    probability: clamp(num(n.probability, 1), 0, 1),
   };
 }
 
@@ -473,6 +508,9 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
             return {
               id: typeof a.id === 'number' ? String(a.id) : str(a.id, `auto-${id}-${j + 1}`),
               param: str(a.param, 'volume'),
+              name: str(a.name, str(a.param, 'volume')),
+              type: str(a.type, 'unknown'),
+              owner: str(a.owner, 'unknown'),
               tick: Math.max(0, Math.round(num(a.tick, num(a.step, 0) * 24))),
               value: clamp(num(a.value, 0), 0, 1),
             };
@@ -586,6 +624,7 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
     mpcOverlay: str(rec(s.page).mpcOverlay, fallback?.mpcOverlay ?? 'unknown'),
     detectedPopup: str(rec(s.page).detectedPopup, fallback?.detectedPopup ?? 'unknown'),
     detectedPopupId: str(rec(s.page).detectedPopupId, fallback?.detectedPopupId ?? '0x0000'),
+    committedPopup: str(rec(s.page).committedPopup, fallback?.committedPopup ?? 'unknown'),
     pageSyncApplied: bool(rec(s.page).syncApplied, fallback?.pageSyncApplied ?? false),
     pageSyncReason: str(rec(s.page).syncReason, fallback?.pageSyncReason
       ?? 'Page sync model only: MPC screen dispatch hook unpinned; not applied to unit.'),
@@ -652,11 +691,17 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
             const trackId = Number(k);
             if (Number.isInteger(trackId) && typeof v === 'boolean') mutes[trackId] = v;
           }
+          const solos: Record<number, boolean> = {};
+          for (const [k, v] of Object.entries(rec(q.solos))) {
+            const trackId = Number(k);
+            if (Number.isInteger(trackId) && typeof v === 'boolean') solos[trackId] = v;
+          }
           return {
             id: Math.max(1, Math.round(num(q.id, i + 1))),
             name: str(q.name, `Sequence ${i + 1}`),
             bars: clamp(Math.round(num(q.bars, 4)), 1, 64),
             mutes,
+            solos,
           };
         })
       : structuredClone(fallback?.sequences ?? defaultSequences()),
@@ -671,10 +716,16 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
           id: Math.max(1, Math.round(num(st.id, i + 1))),
           sequence: Math.max(1, Math.round(num(st.sequence, 1))),
           repeats: clamp(Math.round(num(st.repeats, 1)), 1, 64),
+          hold: bool(st.hold, false),
+          tempoBpm: clamp(Math.round(num(st.tempoBpm, 0)), 0, 300),
+          mode: st.mode === 'once' ? 'once' : 'loop',
         };
       });
     })(),
     songPlaying: bool(rec(s.song).playing, fallback?.songPlaying ?? false),
+    songCurrent: Math.max(0, Math.round(num(rec(s.song).current, fallback?.songCurrent ?? 0))),
+    songNext: Math.max(0, Math.round(num(rec(s.song).next, fallback?.songNext ?? 0))),
+    songSelected: Math.max(0, Math.round(num(rec(s.song).selected, fallback?.songSelected ?? 0))),
     trackView: (() => {
       const base = fallback?.trackView ?? defaultTrackView();
       const v = rec(s.trackView);
@@ -689,6 +740,8 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
         loopEndTick: Math.max(1, Math.round(num(loop.endTick, base.loopEndTick))),
         fadeInTicks: Math.max(0, Math.round(num(v.fadeInTicks, base.fadeInTicks))),
         fadeOutTicks: Math.max(0, Math.round(num(v.fadeOutTicks, base.fadeOutTicks))),
+        fadeTarget: v.fadeTarget === 'filter' || v.fadeTarget === 'both'
+          ? (v.fadeTarget as FadeTarget) : base.fadeTarget,
       };
     })(),
     quantize: (() => {
@@ -702,7 +755,11 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
         swing: clamp(num(q.swing, base.swing), 0, 0.75),
         humanizeTicks: clamp(Math.round(num(q.humanizeTicks, base.humanizeTicks)), 0, 96),
         humanizeVelocity: clamp(Math.round(num(q.humanizeVelocity, base.humanizeVelocity)), 0, 63),
+        humanizeLengthTicks: clamp(Math.round(num(q.humanizeLengthTicks, base.humanizeLengthTicks)), 0, 96),
         humanizeSeed: Math.max(0, Math.round(num(q.humanizeSeed, base.humanizeSeed))),
+        spreadMode: q.spreadMode === 'tune' || q.spreadMode === 'slice'
+          ? (q.spreadMode as SpreadMode) : base.spreadMode,
+        spreadSemitones: clamp(num(q.spreadSemitones, base.spreadSemitones), -24, 24),
       };
     })(),
     routing: {
@@ -719,7 +776,9 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
     },
     padBank: (() => { const b=rec(s.padBank); const letter=str(b.letter, fallback?.padBank.letter ?? 'unknown');
       return { letter: /^[A-H]$/.test(letter)?letter:'unknown', held: bool(b.held, fallback?.padBank.held ?? false),
-        source: str(b.source, fallback?.padBank.source ?? 'unknown: no stock bank-letter LED seen yet') }; })(),
+        source: str(b.source, fallback?.padBank.source ?? 'unknown: no stock bank-letter LED seen yet'),
+        watchdog: str(b.watchdog, fallback?.padBank.watchdog ?? 'connected'),
+        disconnected: bool(b.disconnected, fallback?.padBank.disconnected ?? false) }; })(),
     midi: (() => {
       const base = fallback?.midi ?? defaultMidi();
       const m = rec(s.midi); const backend = rec(m.backend);

@@ -98,28 +98,29 @@ export const TOOLS = [
   ['get_track_view', 'F04 Track View selection, loop and fades.', obj()],
   ['set_track_selection', 'F04 set Track View selection range in ticks (24/step).', obj({ track: int, startTick: int, endTick: int }, ['startTick', 'endTick'])],
   ['set_selection_loop', 'F04 set selection loop range and enabled flag.', obj({ enabled: bool, startTick: int, endTick: int, useSelection: bool })],
-  ['apply_selection_fades', 'F04 apply fade in/out ticks to notes in the selection. Destructive: needs confirm:true.', obj({ track: int, startTick: int, endTick: int, fadeInTicks: int, fadeOutTicks: int, confirm, preview: bool })],
-  ['set_rec_quantize', 'F05 rec quantize settings: enabled, gridTicks, strength 0-1, swing 0-0.75, humanize ticks/velocity, deterministic seed.', obj({ enabled: bool, gridTicks: int, strength: num, swing: num, humanizeTicks: int, humanizeVelocity: int, seed: int })],
+  ['apply_selection_fades', 'F04 apply fade in/out ticks to notes in the selection (volume, filter or both). Destructive: needs confirm:true.', obj({ track: int, startTick: int, endTick: int, fadeInTicks: int, fadeOutTicks: int, fadeTarget: str, confirm, preview: bool })],
+  ['set_rec_quantize', 'F05 rec quantize settings: enabled, gridTicks, strength 0-1, swing 0-0.75, humanize ticks/velocity/length, deterministic seed.', obj({ enabled: bool, gridTicks: int, strength: num, swing: num, humanizeTicks: int, humanizeVelocity: int, humanizeLengthTicks: int, seed: int })],
   ['quantize_notes', 'F05 quantize notes on a track towards the grid. Destructive: needs confirm:true.', obj({ track: int, startTick: int, endTick: int, gridTicks: int, strength: num, swing: num, confirm, preview: bool }, ['track'])],
-  ['humanize_notes', 'F05 deterministic humanize (seeded timing/velocity offsets). Destructive: needs confirm:true.', obj({ track: int, startTick: int, endTick: int, humanizeTicks: int, humanizeVelocity: int, seed: int, confirm }, ['track'])],
-  ['spread_notes', 'F05 spread notes evenly across a tick range, keeping order. Destructive: needs confirm:true.', obj({ track: int, startTick: int, endTick: int, confirm }, ['track', 'startTick', 'endTick'])],
+  ['humanize_notes', 'F05 deterministic humanize (seeded timing/velocity/length offsets). Destructive: needs confirm:true.', obj({ track: int, startTick: int, endTick: int, humanizeTicks: int, humanizeVelocity: int, humanizeLengthTicks: int, seed: int, confirm }, ['track'])],
+  ['spread_notes', 'F05 spread notes by tick (even redistribution), tune (semitone spread) or slice, keeping order. Destructive: needs confirm:true.', obj({ track: int, startTick: int, endTick: int, spreadMode: str, spreadSemitones: int, confirm }, ['track', 'startTick', 'endTick'])],
   ['create_sequence', 'F17 create a sequence (name, bars, select).', obj({ name: str, bars: int, select: bool })],
   ['rename_sequence', 'F17 rename a sequence.', obj({ sequence: int, name: str }, ['sequence', 'name'])],
   ['duplicate_sequence', 'F17 duplicate a sequence with its bars and mutes.', obj({ sequence: int, name: str }, ['sequence'])],
   ['delete_sequence', 'F17 delete a sequence and its song steps. Destructive: needs confirm:true.', obj({ sequence: int, confirm }, ['sequence'])],
-  ['set_song_chain', 'F17 replace the song chain: steps of {sequence, repeats}.', obj({ steps: { type: 'array', items: { type: 'object', properties: { sequence: int, repeats: int }, required: ['sequence'] } } }, ['steps'])],
-  ['add_song_step', 'F17 append/insert a sequence in the song chain.', obj({ sequence: int, repeats: int, index: int }, ['sequence'])],
+  ['set_song_chain', 'F17 replace the song chain: steps of {sequence, repeats, hold, tempoBpm, mode}.', obj({ steps: { type: 'array', items: { type: 'object', properties: { sequence: int, repeats: int, hold: bool, tempoBpm: int, mode: str }, required: ['sequence'] } } }, ['steps'])],
+  ['add_song_step', 'F17 append/insert a sequence in the song chain (repeats, hold, tempoBpm, mode optional).', obj({ sequence: int, repeats: int, index: int, hold: bool, tempoBpm: int, mode: str }, ['sequence'])],
   ['remove_song_step', 'F17 remove a song step by id.', obj({ songStepId: int }, ['songStepId'])],
   ['move_song_step', 'F17 move a song step to a new index.', obj({ songStepId: int, toIndex: int }, ['songStepId', 'toIndex'])],
+  ['update_song_step', 'F17 update one song step: repeats, hold, tempoBpm (0 = follow transport), mode (loop/once), sequence.', obj({ songStepId: int, repeats: int, hold: bool, tempoBpm: int, mode: str, sequence: int }, ['songStepId'])],
   ['clear_song', 'F17 clear the song chain. Destructive: needs confirm:true.', obj({ confirm })],
   ['play_song', 'F17 play the song chain; F19 global metronome schedule included when on.', obj()],
   ['get_mutes', 'F18 mutes for the current sequence.', obj()],
-  ['set_mutes', 'F18 set track mutes (object track id -> boolean), stored per sequence.', obj({ mutes: { type: 'object' } }, ['mutes'])],
+  ['set_mutes', 'F18 set track mutes and/or solos (objects track id -> boolean), stored per sequence, recalled on switch; queue timing reported.', obj({ mutes: { type: 'object' }, solo: { type: 'object' } })],
   ['clear_mutes', 'F18 clear all track mutes on the current sequence.', obj()],
   ['get_metronome_schedule', 'F19 click schedule model: count-in first, kick odd beats, snare even, monitor-only out of recordings.', obj({ bars: int, countInBars: int, bpm: num, trigger: str })],
   ['get_automation', 'F23 automation points on a track, optionally one parameter.', obj({ track: int, param: str }, ['track'])],
-  ['add_automation_point', 'F23 add an automation point (tick, value 0-1).', obj({ track: int, param: str, tick: int, value: num }, ['track', 'param', 'tick', 'value'])],
-  ['erase_automation', 'F23 erase automation points in a tick range. Destructive: needs confirm:true.', obj({ track: int, param: str, startTick: int, endTick: int, confirm }, ['track'])],
+  ['add_automation_point', 'F23 add an automation point (tick, value 0-1; name/type/owner optional, type/owner default unknown fail-closed).', obj({ track: int, param: str, tick: int, value: num, name: str, type: str, owner: str }, ['track', 'param', 'tick', 'value'])],
+  ['erase_automation', 'F23 erase automation points in a tick range (collision-safe: track + parameter only). Destructive: needs confirm:true.', obj({ track: int, param: str, startTick: int, endTick: int, confirm }, ['track'])],
   ['clear_automation', 'F23 clear automation on a track (optionally one parameter). Destructive: needs confirm:true.', obj({ track: int, param: str, confirm }, ['track'])],
   ['undo_phase3', '0.3.26 one-level snapshot undo for last transform/range erase in shared model. Unit route unproven, applied:false.', obj()],
   ['set_committed_popup', '0.3.31 claimed-popup model state (time-correct/project-save/sample-save); unclaimed fail-closed unknown. Helper route opt-in default off, hardware unproven, applied:false.', obj({ popup: str }, ['popup'])],
@@ -127,6 +128,8 @@ export const TOOLS = [
   ['clear_selection_loop', '0.3.26 clear selection loop; loop also clears on sequence switch. Model only, applied:false.', obj()],
   ['get_midi_status', 'MIDI stock-control status: ALSA route detection to stock input port, required stock settings checklist (MIDI Port USB, Pad MIDI In On, Sync In MIDI Clock, Receive Program Change Sequence), ready flag.', obj()],
   ['set_midi_settings', 'Record user-confirmed stock MIDI settings checklist booleans. Settings themselves are set on the unit and work standalone.', obj({ midiPortUsb: bool, padMidiIn: bool, midiSyncIn: bool, receiveProgramChange: bool })],
+  ['set_note_probability', 'F04 set note probability 0-1 on the selection or one note (0 mutes the note). Destructive: needs confirm:true. preview:true reports the would-be change.', obj({ track: int, probability: num, startTick: int, endTick: int, noteId: int, confirm, preview: bool }, ['track', 'probability'])],
+  ['update_song_step', 'F17 update one song step: repeats, hold, tempoBpm (0 = follow transport), mode (loop/once), sequence; sets selected step.', obj({ songStepId: int, repeats: int, hold: bool, tempoBpm: int, mode: str, sequence: int }, ['songStepId'])],
 ].map(([name, description, inputSchema]) => ({ name, description, inputSchema }));
 
 export const PHASE3_TOOLS = new Set([
@@ -140,7 +143,8 @@ export const PHASE3_TOOLS = new Set([
   'play_song', 'get_mutes', 'set_mutes', 'clear_mutes',
   'get_metronome_schedule', 'get_automation', 'add_automation_point',
   'erase_automation', 'clear_automation', 'undo_phase3', 'set_committed_popup', 'get_committed_popup', 'clear_selection_loop',
-  'get_midi_status', 'set_midi_settings',
+  'get_midi_status', 'set_midi_settings', 'set_note_probability',
+  'update_song_step',
   // Envelope-preserving unit mapping for MIDI-applied commands:
   'play', 'stop', 'stop_all', 'trigger_pad', 'select_sequence', 'set_bpm',
 ]);
@@ -172,6 +176,7 @@ const DESTRUCTIVE = {
   clear_song: 'clear_song (removes the song chain)',
   erase_automation: 'erase_automation (removes automation points)',
   clear_automation: 'clear_automation (removes automation points)',
+  set_note_probability: 'set_note_probability (rewrites note probabilities)',
 };
 
 class ToolError extends Error {}
@@ -245,6 +250,7 @@ const syncSequence = () => {
   if (seq) {
     seq.bars = mock.state.transport.bars ?? seq.bars;
     seq.mutes = Object.fromEntries(mock.state.tracks.map((t) => [t.id, t.mute]));
+    seq.solos = Object.fromEntries(mock.state.tracks.map((t) => [t.id, t.solo]));
   }
 };
 function guardDirection(direction) {
@@ -331,6 +337,7 @@ async function callTool(name, args = {}) {
       s.transport.sequence = args.sequence;
       s.transport.bars = target.bars;
       for (const t of s.tracks) t.mute = target.mutes?.[t.id] ?? false;
+      for (const t of s.tracks) t.solo = target.solos?.[t.id] ?? false;
       return clone(s);
     }
     case 'select_track': needTrack(args.track); mock.selection.track = args.track; return { selection: clone(mock.selection), state: clone(s) };
@@ -506,8 +513,19 @@ async function callTool(name, args = {}) {
     };
     case 'remote_tap': {
       const notes = {b1:12,b2:13,b3:14,shift:49,pad_fx:1,knob_fx:0,sample:6,seq:7,mute:43,stop:81,play:82,encoder_push:111,pad_bank:35,minus:55,plus:54,chop:75,loop:74,sixteen_levels:40,sample_select:36,note_repeat:11,tap_tempo:53,erase:9,sample_record:73,seq_record:80};
-      if (!(args.key in notes)) fail(`unknown surface button ${args.key}`);
-      return { mock:true, applied:false, key:args.key, channel:1, note:notes[args.key], trigger:`button ${args.key}` };
+      // One-tap SHIFT combo route: "shift+<key>". Only the measured
+      // shift-safe keys pass; note_repeat/erase/sample_record/
+      // seq_record and pads stay refused (fail-closed).
+      let key = String(args.key);
+      let shifted = false;
+      if (key.startsWith('shift+')) {
+        shifted = true;
+        key = key.slice('shift+'.length);
+        const shiftSafe = new Set(['b1','b2','b3','pad_fx','knob_fx','sample','seq','mute','stop','encoder_push','minus','plus','chop','loop','sixteen_levels','sample_select','tap_tempo']);
+        if (!shiftSafe.has(key)) fail(`Refused: shift+${key} is not a shift-safe combo; it stays refused.`);
+      }
+      if (!(key in notes)) fail(`unknown surface button ${key}`);
+      return { mock:true, applied:false, key, shifted, channel:1, note:notes[key], trigger:`button ${key}${shifted ? ' (shift combo)' : ''}` };
     }
     case 'remote_control': {
       const ccs = {k1:16,k2:17,k3:18,main_volume:19,fader:20};
@@ -516,7 +534,7 @@ async function callTool(name, args = {}) {
       return { mock:true, applied:false, key:args.key, cc:ccs[args.key], value:args.value };
     }
     case 'pad_bank_hold': return {mock:true,applied:false,action:args.action,confirmed:false,note:'Mock only; no unit PAD BANK sent.'};
-    case 'get_pad_bank': return {mock:true,letter:'A',held:false,source:'mock'};
+    case 'get_pad_bank': return {mock:true,letter:'A',held:false,source:'mock',watchdog:'connected',disconnected:false};
     case 'preview_automation_erase': {
       const pts = (phase3().automation[args.track] || []).filter((a) =>
         a.tick >= (args.startTick ?? 0) && a.tick < (args.endTick ?? 1e9) &&
@@ -559,7 +577,10 @@ async function callTool(name, args = {}) {
       const fadeIn = args.fadeInTicks ?? s.trackView.fadeInTicks;
       const fadeOut = args.fadeOutTicks ?? s.trackView.fadeOutTicks;
       if (!(fadeIn >= 0) || !(fadeOut >= 0)) fail('fades must be >= 0 ticks');
+      const fadeTarget = args.fadeTarget ?? s.trackView.fadeTarget ?? 'volume';
+      if (!['volume', 'filter', 'both'].includes(fadeTarget)) fail('fadeTarget must be volume, filter or both');
       s.trackView.fadeInTicks = fadeIn; s.trackView.fadeOutTicks = fadeOut;
+      s.trackView.fadeTarget = fadeTarget;
       let changed = 0;
       for (const n of phase2().notes) {
         const tick = n.startBeat * 96;
@@ -567,7 +588,23 @@ async function callTool(name, args = {}) {
           n.fadeInTicks = fadeIn; n.fadeOutTicks = fadeOut; changed++;
         }
       }
-      return { mock: true, applied: false, track, notesChanged: changed, fadeInTicks: fadeIn, fadeOutTicks: fadeOut };
+      return { mock: true, applied: false, track, notesChanged: changed, fadeInTicks: fadeIn, fadeOutTicks: fadeOut, fadeTarget };
+    }
+    case 'set_note_probability': {
+      const track = args.track ?? s.trackView.track; needTrack(track);
+      const probability = needFinite(args.probability, 'probability');
+      if (probability < 0 || probability > 1) fail('probability must be 0-1 (0 mutes the note)');
+      const start = args.startTick ?? s.trackView.startTick;
+      const end = args.endTick ?? s.trackView.endTick;
+      let changed = 0;
+      for (const n of phase2().notes) {
+        const tick = n.startBeat * 96;
+        const match = (args.noteId === undefined || n.id === args.noteId)
+          && (args.noteId !== undefined || (tick >= start && tick < end));
+        if (n.track === track && match) { n.probability = probability; changed++; }
+      }
+      return { mock: true, applied: false, track, notesChanged: changed,
+        probability, muted: probability === 0, preview: Boolean(args.preview) };
     }
     case 'set_rec_quantize': {
       const q = s.quantize;
@@ -577,6 +614,7 @@ async function callTool(name, args = {}) {
       if (args.swing !== undefined) { const v = needFinite(args.swing, 'swing'); if (v < 0 || v > 0.75) fail('swing must be 0-0.75'); q.swing = v; }
       if (args.humanizeTicks !== undefined) q.humanizeTicks = needIntRange(args.humanizeTicks, 'humanizeTicks', 0, 96);
       if (args.humanizeVelocity !== undefined) q.humanizeVelocity = needIntRange(args.humanizeVelocity, 'humanizeVelocity', 0, 63);
+      if (args.humanizeLengthTicks !== undefined) q.humanizeLengthTicks = needIntRange(args.humanizeLengthTicks, 'humanizeLengthTicks', 0, 96);
       if (args.seed !== undefined) q.humanizeSeed = needIntRange(args.seed, 'seed', 0, 1000000000);
       return { mock: true, applied: false, quantize: clone(q) };
     }
@@ -591,7 +629,12 @@ async function callTool(name, args = {}) {
       const swing = args.swing ?? q.swing;
       const humanTicks = args.humanizeTicks ?? q.humanizeTicks;
       const humanVel = args.humanizeVelocity ?? q.humanizeVelocity;
+      const humanLen = args.humanizeLengthTicks ?? q.humanizeLengthTicks ?? 0;
       const seed = args.seed ?? q.humanizeSeed;
+      const spreadMode = args.spreadMode ?? q.spreadMode ?? 'tick';
+      const spreadSemitones = args.spreadSemitones ?? q.spreadSemitones ?? 12;
+      if (!['tick', 'tune', 'slice'].includes(spreadMode)) fail('spreadMode must be tick, tune or slice');
+      if (spreadSemitones < -24 || spreadSemitones > 24) fail('spreadSemitones must be -24..24');
       const targets = phase2().notes
         .filter((n) => n.track === args.track && n.startBeat * 96 >= start && n.startBeat * 96 < end)
         .sort((a, b) => a.startBeat - b.startBeat);
@@ -609,6 +652,18 @@ async function callTool(name, args = {}) {
           const vel = Math.round(n.velocity * 127)
             + Math.round((humanizeUnit(seed, n.id, 2) * 2 - 1) * humanVel);
           n.velocity = Math.max(1, Math.min(127, vel)) / 127;
+          if (humanLen > 0) {
+            const len = (n.lengthBeats ?? 0.5) * 96
+              + Math.round((humanizeUnit(seed, n.id, 3) * 2 - 1) * humanLen);
+            n.lengthBeats = Math.max(24, len) / 96;
+          }
+        } else if (spreadMode === 'tune') {
+          const frac = targets.length <= 1 ? 0 : i / (targets.length - 1);
+          n.midi = Math.max(0, Math.min(127, Math.round(
+            n.midi - spreadSemitones / 2 + frac * spreadSemitones)));
+        } else if (spreadMode === 'slice') {
+          // Slice keeps tick; reports the pad rotation it would make.
+          n.pad = ((n.pad ?? 1) - 1 + i) % 16 + 1;
         } else {
           toTick = targets.length <= 1 ? start
             : Math.round(start + (i / targets.length) * (end - start));
@@ -619,6 +674,7 @@ async function callTool(name, args = {}) {
         return { noteId: n.id, fromTick, toTick, velocity: n.velocity };
       });
       return { mock: true, applied: false, track: args.track, seed,
+        spreadMode, spreadSemitones, humanizeLengthTicks: humanLen,
         notesConsidered: targets.length, notesChanged: changed, moves };
     }
     case 'create_sequence': {
@@ -626,7 +682,8 @@ async function callTool(name, args = {}) {
       const id = p3.nextSequenceId++;
       const seq = { id, name: args.name ? needName(args.name, 'name') : `Sequence ${id}`,
         bars: args.bars === undefined ? (s.transport.bars ?? 4) : needIntRange(args.bars, 'bars', 1, 64),
-        mutes: Object.fromEntries(s.tracks.map((t) => [t.id, t.mute])) };
+        mutes: Object.fromEntries(s.tracks.map((t) => [t.id, t.mute])),
+        solos: Object.fromEntries(s.tracks.map((t) => [t.id, t.solo])) };
       mock.sequences.push(seq);
       if (args.select) { syncSequence(); s.transport.sequence = id; s.transport.bars = seq.bars; }
       return { mock: true, applied: false, sequenceId: id, sequences: clone(mock.sequences) };
@@ -664,15 +721,25 @@ async function callTool(name, args = {}) {
       s.song.steps = args.steps.map((step) => {
         if (!mock.sequences.some((q) => q.id === step.sequence)) fail(`unknown sequence ${step.sequence}`);
         return { id: p3.nextSongStepId++, sequence: step.sequence,
-          repeats: step.repeats === undefined ? 1 : needIntRange(step.repeats, 'repeats', 1, 64) };
+          repeats: step.repeats === undefined ? 1 : needIntRange(step.repeats, 'repeats', 1, 64),
+          hold: Boolean(step.hold), tempoBpm: step.tempoBpm === undefined ? 0 : needIntRange(step.tempoBpm, 'tempoBpm', 0, 300),
+          mode: step.mode === undefined ? 'loop' : step.mode };
       });
+      for (const st of s.song.steps) if (st.tempoBpm !== 0 && st.tempoBpm < 20) fail('tempoBpm must be 0 (follow transport) or 20-300');
+      for (const st of s.song.steps) if (st.mode !== 'loop' && st.mode !== 'once') fail('mode must be loop or once');
+      s.song.current = 0; s.song.next = 0;
       return { mock: true, applied: false, song: clone(s.song) };
     }
     case 'add_song_step': {
       if (!mock.sequences.some((q) => q.id === args.sequence)) fail(`unknown sequence ${args.sequence}`);
       const p3 = phase3();
       const step = { id: p3.nextSongStepId++, sequence: args.sequence,
-        repeats: args.repeats === undefined ? 1 : needIntRange(args.repeats, 'repeats', 1, 64) };
+        repeats: args.repeats === undefined ? 1 : needIntRange(args.repeats, 'repeats', 1, 64),
+        hold: Boolean(args.hold),
+        tempoBpm: args.tempoBpm === undefined ? 0 : needIntRange(args.tempoBpm, 'tempoBpm', 0, 300),
+        mode: args.mode === undefined ? 'loop' : args.mode };
+      if (step.tempoBpm !== 0 && step.tempoBpm < 20) fail('tempoBpm must be 0 (follow transport) or 20-300');
+      if (step.mode !== 'loop' && step.mode !== 'once') fail('mode must be loop or once');
       const at = args.index === undefined ? s.song.steps.length
         : needIntRange(args.index, 'index', 0, s.song.steps.length);
       s.song.steps.splice(at, 0, step);
@@ -692,11 +759,32 @@ async function callTool(name, args = {}) {
       s.song.steps.splice(to, 0, step);
       return { mock: true, applied: false, song: clone(s.song) };
     }
-    case 'clear_song': s.song.steps = []; s.song.playing = false;
+    case 'update_song_step': {
+      const step = s.song.steps.find((st) => st.id === args.songStepId);
+      if (!step) fail(`unknown song step ${args.songStepId}`);
+      if (args.repeats !== undefined) step.repeats = needIntRange(args.repeats, 'repeats', 1, 64);
+      if (args.hold !== undefined) step.hold = Boolean(args.hold);
+      if (args.tempoBpm !== undefined) {
+        step.tempoBpm = needIntRange(args.tempoBpm, 'tempoBpm', 0, 300);
+        if (step.tempoBpm !== 0 && step.tempoBpm < 20) fail('tempoBpm must be 0 (follow transport) or 20-300');
+      }
+      if (args.mode !== undefined) {
+        if (args.mode !== 'loop' && args.mode !== 'once') fail('mode must be loop or once');
+        step.mode = args.mode;
+      }
+      if (args.sequence !== undefined) {
+        if (!mock.sequences.some((q) => q.id === args.sequence)) fail(`unknown sequence ${args.sequence}`);
+        step.sequence = args.sequence;
+      }
+      s.song.selected = step.id;
+      return { mock: true, applied: false, songStepId: step.id, song: clone(s.song) };
+    }
+    case 'clear_song': s.song.steps = []; s.song.playing = false; s.song.current = 0;
       return { mock: true, applied: false, song: clone(s.song) };
     case 'play_song': {
       if (s.song.steps.length === 0) fail('song chain is empty; add a sequence step first');
       s.transport.playing = true; s.song.playing = true;
+      s.song.current = s.song.steps[0].id;
       const out = { mock: true, applied: false, song: clone(s.song) };
       if (s.metronome.on && s.metronome.global && s.metronome.sources.song) {
         const bars = s.song.steps.reduce((sum, step) => {
@@ -709,23 +797,38 @@ async function callTool(name, args = {}) {
       return out;
     }
     case 'get_mutes': return { mock: true, sequence: s.transport.sequence,
-      mutes: Object.fromEntries(s.tracks.map((t) => [t.id, t.mute])) };
+      storedPerSequence: true, queueTiming: 'at-sequence-switch',
+      queueTimingNote: 'Model queue timing: mutes and solos commit when the sequence switch loads in the shared model; stock queue timing unmeasured.',
+      mutes: Object.fromEntries(s.tracks.map((t) => [t.id, t.mute])),
+      solo: Object.fromEntries(s.tracks.map((t) => [t.id, t.solo])) };
     case 'set_mutes': {
-      if (!args.mutes || typeof args.mutes !== 'object') fail('mutes object required');
-      for (const [k, v] of Object.entries(args.mutes)) {
-        needTrack(Number(k));
-        if (typeof v !== 'boolean') fail('mutes values must be boolean');
-      }
-      for (const [k, v] of Object.entries(args.mutes)) needTrack(Number(k)).mute = v;
+      if (!args.mutes && !args.solo) fail('mutes object (track id -> boolean) required');
+      const validate = (map, what) => {
+        if (!map) return;
+        if (typeof map !== 'object' || Array.isArray(map)) fail(`${what} object (track id -> boolean) required`);
+        for (const [k, v] of Object.entries(map)) {
+          needTrack(Number(k));
+          if (typeof v !== 'boolean') fail(`${what} values must be boolean`);
+        }
+      };
+      validate(args.mutes, 'mutes');
+      validate(args.solo, 'solo');
+      if (args.mutes) for (const [k, v] of Object.entries(args.mutes)) needTrack(Number(k)).mute = v;
+      if (args.solo) for (const [k, v] of Object.entries(args.solo)) needTrack(Number(k)).solo = v;
       syncSequence();
       return { mock: true, applied: false, sequence: s.transport.sequence,
-        mutes: Object.fromEntries(s.tracks.map((t) => [t.id, t.mute])) };
+        storedPerSequence: true, queueTiming: 'at-sequence-switch',
+        queueTimingNote: 'Model queue timing: mutes and solos commit when the sequence switch loads in the shared model; stock queue timing unmeasured.',
+        mutes: Object.fromEntries(s.tracks.map((t) => [t.id, t.mute])),
+        solo: Object.fromEntries(s.tracks.map((t) => [t.id, t.solo])) };
     }
     case 'clear_mutes': {
-      for (const t of s.tracks) t.mute = false;
+      for (const t of s.tracks) { t.mute = false; t.solo = false; }
       syncSequence();
       return { mock: true, applied: false, sequence: s.transport.sequence,
-        mutes: Object.fromEntries(s.tracks.map((t) => [t.id, t.mute])) };
+        storedPerSequence: true, queueTiming: 'at-sequence-switch',
+        mutes: Object.fromEntries(s.tracks.map((t) => [t.id, t.mute])),
+        solo: Object.fromEntries(s.tracks.map((t) => [t.id, t.solo])) };
     }
     case 'get_metronome_schedule': {
       const bars = args.bars === undefined ? (s.transport.bars ?? 4)
@@ -744,18 +847,25 @@ async function callTool(name, args = {}) {
       needTrack(args.track);
       const points = (phase3().automation[args.track] || [])
         .filter((a) => !args.param || a.param === args.param);
-      return { mock: true, track: args.track, points: clone(points) };
+      // Honest model fields: thinning not implemented; count-in gate
+      // unmeasured (fail-closed unknown).
+      return { mock: true, track: args.track, points: clone(points),
+        thinningSupported: false, countInGate: 'unknown' };
     }
     case 'add_automation_point': {
       needTrack(args.track);
       const param = needName(args.param, 'param');
       const tick = needIntRange(args.tick, 'tick', 0, 100000);
       const value = clamp01(args.value, 'value');
+      const name = typeof args.name === 'string' && args.name.trim() ? args.name.trim() : param;
+      const type = typeof args.type === 'string' && args.type.trim() ? args.type.trim() : 'unknown';
+      const owner = typeof args.owner === 'string' && args.owner.trim() ? args.owner.trim() : 'unknown';
       const p3 = phase3();
-      const point = { id: p3.nextAutomationId++, param, tick, value };
+      const point = { id: p3.nextAutomationId++, param, name, type, owner, tick, value };
       (p3.automation[args.track] ??= []).push(point);
       p3.automation[args.track].sort((a, b) => a.tick - b.tick);
       return { mock: true, applied: false, automationId: point.id,
+        thinningSupported: false, countInGate: 'unknown',
         points: clone(p3.automation[args.track]) };
     }
     case 'erase_automation': case 'clear_automation': {

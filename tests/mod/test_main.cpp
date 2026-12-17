@@ -1010,8 +1010,8 @@ int main() {
               resp.find("result")->getBool("identityMeasured"),
           "0.3.25 capture_pad_bank identity measured ch1 note35");
     resp = runCmd(state, "{\"command\":\"phase3_capture\",\"item\":6}");
-    CHECK(resp.getBool("ok") && !resp.getBool("applied") && resp.find("result")->getString("marker")=="phase3_item6" && resp.find("result")->getString("actions").find("ERASE")!=std::string::npos,
-          "0.3.25 phase3_capture item6 marker/actions/evidence");
+    CHECK(resp.getBool("ok") && !resp.getBool("applied") && resp.find("result")->getString("marker")=="phase3_item6" && resp.find("result")->getString("actions").find("Hold stock ERASE")==std::string::npos && resp.find("result")->getString("evidenceNeeded").find("ERASE identity")==std::string::npos,
+          "0.3.32 phase3_capture item6 marker, no ERASE+K1 procedure, evidence kept");
     CHECK(!runCmd(state, "{\"command\":\"phase3_capture\",\"item\":9}").getBool("ok"),"phase3_capture item9 refused");
     resp = runCmd(state, "{\"command\":\"phase3_confirm\",\"item\":6}");
     CHECK(resp.getBool("ok") && !resp.getBool("applied") && resp.find("result")->getString("verdict")=="unknown" && resp.find("result")->getString("automatedChecks").find("project")!=std::string::npos && resp.find("result")->getString("manualPrompts").find("screen")!=std::string::npos,"0.3.25 phase3_confirm item6 automated/manual unknown");
@@ -1244,6 +1244,144 @@ int main() {
       CHECK(newBti.first == 0x57acc0deULL && !newBti.second,
             "0.3.31 VM sim: new shape safe with or without BTI entry");
     }
+
+    // 0.3.32 rebuild: G1 probability + fade target.
+    resp = runCmd(state, "{\"command\":\"set_note_probability\","
+                          "\"track\":1,\"probability\":0,\"preview\":true,"
+                          "\"startTick\":0,\"endTick\":384}");
+    CHECK(resp.getBool("ok") && resp.find("result")->getBool("preview") &&
+              resp.find("result")->getNumber("notesChanged") == 3 &&
+              !resp.getBool("applied"),
+          "G1 probability preview counts notes, no confirm needed");
+    CHECK(!runCmd(state, "{\"command\":\"set_note_probability\","
+                          "\"track\":1,\"probability\":0}").getBool("ok"),
+          "G1 probability needs confirm");
+    resp = runCmd(state, "{\"command\":\"set_note_probability\","
+                          "\"track\":1,\"probability\":0,\"confirm\":true,"
+                          "\"startTick\":0,\"endTick\":384}");
+    s = state.toJson();
+    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
+              resp.find("result")->getBool("muted") &&
+              s.find("tracks")->arr[0].find("notes")->arr[0]
+                      .getNumber("probability") == 0,
+          "G1 probability zero mutes notes in model");
+    CHECK(!runCmd(state, "{\"command\":\"set_note_probability\","
+                          "\"track\":1,\"probability\":1.5,"
+                          "\"confirm\":true}").getBool("ok"),
+          "G1 probability over 1 refused");
+    resp = runCmd(state, "{\"command\":\"undo_phase3\"}");
+    CHECK(resp.getBool("ok") &&
+              state.toJson().find("tracks")->arr[0]
+                      .find("notes")->arr[0].getNumber("probability") == 1,
+          "G1 undo restores probability (one level)");
+    resp = runCmd(state, "{\"command\":\"apply_selection_fades\","
+                          "\"track\":1,\"fadeInTicks\":24,"
+                          "\"fadeOutTicks\":12,\"fadeTarget\":\"filter\","
+                          "\"confirm\":true}");
+    CHECK(resp.getBool("ok") &&
+              resp.find("result")->getString("fadeTarget") == "filter",
+          "G1 fade target filter reported");
+    CHECK(!runCmd(state, "{\"command\":\"apply_selection_fades\","
+                          "\"track\":1,\"fadeInTicks\":24,"
+                          "\"fadeTarget\":\"nope\",\"confirm\":true}")
+              .getBool("ok"),
+          "G1 bad fade target refused");
+
+    // 0.3.32 rebuild: G2 humanize length + spread modes.
+    resp = runCmd(state, "{\"command\":\"set_rec_quantize\","
+                          "\"humanizeLengthTicks\":12}");
+    CHECK(resp.getBool("ok") &&
+              resp.find("result")->getNumber("humanizeLengthTicks") == 12,
+          "G2 humanize length setting stored");
+    resp = runCmd(state, "{\"command\":\"humanize_notes\",\"track\":1,"
+                          "\"confirm\":true,\"seed\":5,\"humanizeTicks\":6,"
+                          "\"humanizeLengthTicks\":12}");
+    CHECK(resp.getBool("ok") &&
+              resp.find("result")->getNumber("humanizeLengthTicks") == 12,
+          "G2 humanize length reported");
+    resp = runCmd(state, "{\"command\":\"spread_notes\",\"track\":1,"
+                          "\"confirm\":true,\"startTick\":0,\"endTick\":384,"
+                          "\"spreadMode\":\"tune\","
+                          "\"spreadSemitones\":12}");
+    CHECK(resp.getBool("ok") &&
+              resp.find("result")->getString("spreadMode") == "tune",
+          "G2 spread tune mode reported");
+
+    // 0.3.32 rebuild: G3 song step fields + current/next/selected.
+    resp = runCmd(state, "{\"command\":\"add_song_step\",\"sequence\":1,"
+                          "\"repeats\":2,\"hold\":true,\"tempoBpm\":120,"
+                          "\"mode\":\"once\"}");
+    int64_t g3Step = resp.find("result")->getNumber("songStepId");
+    CHECK(resp.getBool("ok") && g3Step >= 1, "G3 song step with extras");
+    resp = runCmd(state, "{\"command\":\"update_song_step\","
+                          "\"songStepId\":" + std::to_string(g3Step) +
+                          ",\"tempoBpm\":0,\"mode\":\"loop\"}");
+    s = state.toJson();
+    const Json* g3 = nullptr;
+    for (const Json& st : s.find("song")->find("steps")->arr)
+      if (static_cast<int64_t>(st.getNumber("id")) == g3Step) g3 = &st;
+    CHECK(resp.getBool("ok") && g3 &&
+              g3->getNumber("tempoBpm") == 0 &&
+              g3->getString("mode") == "loop" &&
+              g3->getBool("hold") &&
+              s.find("song")->getNumber("selected") == g3Step,
+          "G3 update_song_step fields + selected id");
+    CHECK(!runCmd(state, "{\"command\":\"update_song_step\","
+                          "\"songStepId\":999999}").getBool("ok"),
+          "G3 unknown song step refused");
+    resp = runCmd(state, "{\"command\":\"play_song\"}");
+    s = state.toJson();
+    CHECK(resp.getBool("ok") &&
+              s.find("song")->getNumber("current") ==
+                  s.find("song")->find("steps")->arr[0].getNumber("id"),
+          "G3 play_song sets current step id");
+    runCmd(state, "{\"command\":\"stop\"}");
+
+    // 0.3.32 rebuild: G4 solos + queue timing recall.
+    resp = runCmd(state, "{\"command\":\"set_mutes\","
+                          "\"solo\":{\"2\":true}}");
+    CHECK(resp.getBool("ok") &&
+              resp.find("result")->find("solo")->getBool("2") &&
+              resp.find("result")->getString("queueTiming") ==
+                  "at-sequence-switch",
+          "G4 solo set + queue timing reported");
+    runCmd(state, "{\"command\":\"select_sequence\",\"sequence\":2}");
+    CHECK(!state.toJson().find("tracks")->arr[1].getBool("solo"),
+          "G4 sequence 2 has no solo");
+    runCmd(state, "{\"command\":\"select_sequence\",\"sequence\":1}");
+    CHECK(state.toJson().find("tracks")->arr[1].getBool("solo"),
+          "G4 solo recalled on sequence switch");
+
+    // 0.3.32 rebuild: G6 automation name/type/owner + honest fields.
+    resp = runCmd(state, "{\"command\":\"add_automation_point\","
+                          "\"track\":1,\"param\":\"volume\",\"tick\":240,"
+                          "\"value\":0.6,\"name\":\"Vol lane\","
+                          "\"type\":\"cc\",\"owner\":\"track\"}");
+    CHECK(resp.getBool("ok") &&
+              resp.find("result")->getBool("thinningSupported") == false &&
+              resp.find("result")->getString("countInGate") == "unknown",
+          "G6 automation honest fields");
+    resp = runCmd(state, "{\"command\":\"get_automation\",\"track\":1,"
+                          "\"param\":\"volume\"}");
+    const Json* g6 = nullptr;
+    for (const Json& p : resp.find("result")->find("points")->arr)
+      if (static_cast<int64_t>(p.getNumber("tick")) == 240) g6 = &p;
+    CHECK(resp.getBool("ok") && g6 &&
+              g6->getString("name") == "Vol lane" &&
+              g6->getString("type") == "cc" &&
+              g6->getString("owner") == "track" &&
+              resp.find("result")->getBool("thinningSupported") == false &&
+              resp.find("result")->getString("countInGate") == "unknown",
+          "G6 point name/type/owner round-trip");
+    resp = runCmd(state, "{\"command\":\"add_automation_point\","
+                          "\"track\":1,\"param\":\"pan\",\"tick\":24,"
+                          "\"value\":0.5}");
+    CHECK(resp.getBool("ok") &&
+              resp.find("result")->find("points")->arr.back()
+                      .getString("type") == "unknown" &&
+              resp.find("result")->find("points")->arr.back()
+                      .getString("owner") == "unknown",
+          "G6 fail-closed type/owner unknown defaults");
   }
 
   // ---- Phase 3 sidecar round-trip
@@ -2058,6 +2196,21 @@ int main() {
     CHECK(!resp.getBool("applied") &&
               resp.getString("reason").find("refusing to guess") != std::string::npos,
           "SHIFT+PLAY refused, only safe combos allowed");
+    // 0.3.32 rebuild G8: one-tap SHIFT strip keys pass the safe list;
+    // guarded buttons stay refused under SHIFT.
+    for (const char* k : {"minus","plus","chop","loop","sixteen_levels",
+        "sample_select","tap_tempo"}) {
+      resp = runCmd(state, std::string("{\"command\":\"remote_tap\",\"key\":\"shift+") + k + "\"}");
+      CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
+            resp.getString("reason").find(std::string("button ") + k + " shift") != std::string::npos,
+            "G8 shift one-tap strip trigger sent");
+    }
+    for (const char* k : {"erase","note_repeat","sample_record","seq_record"}) {
+      resp = runCmd(state, std::string("{\"command\":\"remote_tap\",\"key\":\"shift+") + k + "\"}");
+      CHECK(!resp.getBool("applied") &&
+            resp.getString("reason").find("refusing to guess") != std::string::npos,
+            "G8 shift+guarded button refused");
+    }
     resp = runCmd(state, "{\"command\":\"mirror_status\"}");
     CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
               resp.getString("reason").find("never stored") != std::string::npos,
@@ -2949,6 +3102,46 @@ int main() {
     ::unsetenv("WINGMAN_SURFACE_STATE_PATH");
     ::unsetenv("WINGMAN_HELPER_CAPTURE_LOG");
     fs::remove_all(syncTmp);
+  }
+
+  // ---- 0.3.32 G8 disconnect watchdog: stale surface fails closed
+  {
+    fs::path wdTmp = fs::temp_directory_path() / "wingman-watchdog-test";
+    fs::remove_all(wdTmp);
+    fs::create_directories(wdTmp);
+    std::string wdSurf = (wdTmp / "surface").string();
+    std::string wdBank = (wdTmp / "bank").string();
+    std::string wdTrig = (wdTmp / "trigger").string();
+    ::setenv("WINGMAN_SURFACE_STATE_PATH", wdSurf.c_str(), 1);
+    ::setenv("WINGMAN_PAD_BANK_STATE_PATH", wdBank.c_str(), 1);
+    ::setenv("WINGMAN_HELPER_TRIGGER_PATH", wdTrig.c_str(), 1);
+    { std::ofstream out(wdSurf); out << "seq=3\nselectedPad=1\n"; }
+    { std::ofstream out(wdBank); out << "A\n"; }
+    StateModel wd;
+    CHECK(wd.syncFromHelperFiles(), "G8 watchdog: fresh surface sync");
+    Json wj = wd.toJson();
+    CHECK(!wj.find("padBank")->getBool("disconnected") &&
+              wj.find("padBank")->getString("watchdog") == "connected",
+          "G8 watchdog connected while surface fresh");
+    runCmd(wd, "{\"command\":\"pad_bank_hold\",\"action\":\"down\"}");
+    CHECK(wd.toJson().find("padBank")->getBool("held"),
+          "G8 watchdog: held PAD BANK before stale sync");
+    std::this_thread::sleep_for(std::chrono::milliseconds(5100));
+    wd.syncFromHelperFiles();
+    wj = wd.toJson();
+    CHECK(wj.find("padBank")->getBool("disconnected") &&
+              wj.find("padBank")->getString("watchdog") ==
+                  "disconnected-fail-closed" &&
+              !wj.find("padBank")->getBool("held"),
+          "G8 watchdog stale surface: fail-closed, held PAD BANK released");
+    Json bankResp = runCmd(wd, "{\"command\":\"get_pad_bank\"}");
+    CHECK(bankResp.find("result")->getString("letter") == "unknown" &&
+              bankResp.find("result")->getBool("disconnected"),
+          "G8 watchdog: bank letter unknown while disconnected");
+    ::unsetenv("WINGMAN_SURFACE_STATE_PATH");
+    ::unsetenv("WINGMAN_PAD_BANK_STATE_PATH");
+    ::unsetenv("WINGMAN_HELPER_TRIGGER_PATH");
+    fs::remove_all(wdTmp);
   }
 
   std::printf("%d checks, %d failures\n", checks, failures);

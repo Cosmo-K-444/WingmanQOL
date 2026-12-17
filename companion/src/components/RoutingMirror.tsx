@@ -355,6 +355,26 @@ function InspectorFader({ value, onChange }: {
   </div>;
 }
 
+/** One-tap SHIFT combo strip: UNDO (minus), REDO (plus), CHOP,
+ *  LOOP, 16 LEVELS, SAMPLE SELECT, TAP TEMPO. Each button sends
+ *  the existing remote_tap shift combo route as shift+<key>; the
+ *  same keys are in the service kShiftSafe allow list. note_repeat,
+ *  erase, sample_record, seq_record and pads are not in the strip. */
+function ShiftOneTapStrip() {
+  const remoteTapShift = useStore((s) => s.remoteTapShift);
+  const buttons: [string, string][] = [
+    ['minus', 'UNDO −'], ['plus', 'REDO +'], ['chop', 'CHOP'],
+    ['loop', 'LOOP'], ['sixteen_levels', '16 LEVELS'],
+    ['sample_select', 'SAMPLE SELECT'], ['tap_tempo', 'TAP TEMPO'],
+  ];
+  return <div className="compact-mirror-row shift-one-tap-strip"
+    role="group" aria-label="SHIFT one-tap combos">
+    {buttons.map(([key, label]) => (
+      <button key={key} type="button" onClick={() => remoteTapShift(key)}
+        aria-label={`SHIFT + ${label}`}>{label}</button>))}
+  </div>;
+}
+
 /**
  * Compact mirror for the right inspector: B1–B3 on top, the screen
  * (click to expand to 640×480), then K1–K3, fader and the encoder
@@ -429,6 +449,7 @@ export function CompactMirror() {
         <EndlessEncoder sizePx={44} onStep={remoteEncoder} onPush={encPush} />
       </span>
     </div>
+    <ShiftOneTapStrip />
   </div>;
 }
 
@@ -442,7 +463,11 @@ export function CompactMirror() {
 
 const DESIGN_W = 1180;
 const DESIGN_H = 1410; // square pads: taller body, scaled as one unit
-const SHIFT_SAFE = new Set(['b1', 'b2', 'b3', 'pad_fx', 'knob_fx', 'sample', 'seq', 'mute', 'stop', 'encoder_push']);
+const SHIFT_SAFE = new Set(['b1', 'b2', 'b3', 'pad_fx', 'knob_fx', 'sample', 'seq', 'mute', 'stop', 'encoder_push',
+  // 0.3.32 rebuild: measured one-tap strip additions (exact key
+  // names as in the service kShiftSafe list). note_repeat, erase,
+  // sample_record, seq_record and pads stay excluded.
+  'minus', 'plus', 'chop', 'loop', 'sixteen_levels', 'sample_select', 'tap_tempo']);
 const BANKS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
 const PADS = [
   [13, 'TRIM SAMPLE'], [14, 'TIME CORRECT'], [15, 'WARP'], [16, 'PROJECT'],
@@ -662,7 +687,10 @@ export function MirrorPanel() {
               A/E column 1, B/F column 2, C/G column 3, D/H column 4.
               Device bank from stock letter LEDs 57-64. */}
           <div className="fp-bank" data-active-bank={bank}
-            aria-label={`Pad bank letters, device bank ${padBank.letter} from stock LED truth`}>
+            title={padBank.disconnected
+              ? 'Surface state stale: bank display fail-closed, not trusted until surface state returns'
+              : 'Device bank from stock letter LEDs 57-64'}
+            aria-label={`Pad bank letters, device bank ${padBank.disconnected ? 'unknown (watchdog fail-closed)' : padBank.letter} from stock LED truth`}>
             {['E', 'F', 'G', 'H', 'A', 'B', 'C', 'D'].map((letter) =>
               <span key={letter} className={bank === letter ? 'active' : ''}>{letter}</span>)}
             <div className="fp-bank-light" aria-hidden="true"
@@ -751,8 +779,8 @@ export function MirrorPanel() {
             <PanelFader value={vals.fader} shiftActive={shiftVisual} onChange={turn('fader')} />
 
             <div className="fp-two-col">
-              {btn('erase', 'ERASE', 'COPY')}
-              {btn('note_repeat', 'NOTE\nREPEAT', 'TRIPLET')}
+              {btn('erase', 'ERASE', 'COPY', 'dark', 9)}
+              {btn('note_repeat', 'NOTE\nREPEAT', 'TRIPLET', 'dark', 11)}
             </div>
           </aside>
 
@@ -787,15 +815,15 @@ export function MirrorPanel() {
           <aside className="fp-right">
             <div className="fp-section-title"><span />PAD PLAY<span /></div>
             <div className="fp-two-col">
-              {btn('chop', 'CHOP', 'NOTE ON', 'blue')}
+              {btn('chop', 'CHOP', 'NOTE ON', 'blue', 75)}
               {btn('mute', 'MUTE', 'UNMUTE ALL', 'blue', 43)}
-              {btn('loop', 'LOOP', 'REVERSE', 'blue')}
-              {btn('sixteen_levels', '16\nLEVELS', 'TYPE', 'blue')}
+              {btn('loop', 'LOOP', 'REVERSE', 'blue', 74)}
+              {btn('sixteen_levels', '16\nLEVELS', 'TYPE', 'blue', 40)}
             </div>
             <div className="fp-divider" />
             <div className="fp-two-col">
-              {btn('sample_select', 'SAMPLE\nSELECT', 'SAVE SAMPLE')}
-              {btn('tap_tempo', 'TAP\nTEMPO', 'METRO')}
+              {btn('sample_select', 'SAMPLE\nSELECT', 'SAVE SAMPLE', 'dark', 36)}
+              {btn('tap_tempo', 'TAP\nTEMPO', 'METRO', 'dark', 53)}
             </div>
 
             <div className="fp-encoder-block">
@@ -806,10 +834,10 @@ export function MirrorPanel() {
             </div>
 
             <div className="fp-two-col">
-              {btn('minus', '−', 'UNDO')}
-              {btn('plus', '+', 'REDO')}
-              {btn('sample_record', 'SAMPLE\nRECORD', 'RECALL', 'record')}
-              {btn('seq_record', 'SEQ\nRECORD', 'RECALL', 'record')}
+              {btn('minus', '−', 'UNDO', 'dark', 55)}
+              {btn('plus', '+', 'REDO', 'dark', 54)}
+              {btn('sample_record', 'SAMPLE\nRECORD', 'RECALL', 'record', 73)}
+              {btn('seq_record', 'SEQ\nRECORD', 'RECALL', 'record', 80)}
               <PanelButton label="■" tone="stop" measured lit={(surface.leds[81] ?? 0) > 0} shiftActive={shiftVisual}
                 visualNote={visualNote} onPress={stopTap} />
               {btn('play', '▶', 'CONTINUE', 'play', 82)}
@@ -820,8 +848,9 @@ export function MirrorPanel() {
         <div className="fp-wrist-rest" aria-hidden="true" />
       </div>
     </div>
+    <ShiftOneTapStrip />
     <p className="muted" aria-live="polite">{status}</p>
-    <p className="muted" aria-live="polite">{shiftStatus}</p><p className="muted" aria-live="polite">{padBankStatus} Device bank {padBank.letter} · {padBank.source}</p>
+    <p className="muted" aria-live="polite">{shiftStatus}</p><p className="muted" aria-live="polite">{padBankStatus} Device bank {padBank.letter} · {padBank.source}{padBank.disconnected ? ' · watchdog fail-closed' : ''}</p>
     <p className="muted">
       Hold SHIFT with one finger and tap another control with a second finger,
       or use the lock side (left third) of the combined SHIFT button.

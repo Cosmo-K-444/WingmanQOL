@@ -136,12 +136,16 @@ Json noteToJson(const NoteState& n) {
   j.set("velocity", Json::makeNumber(n.velocity));
   j.set("fadeInTicks", Json::makeNumber(static_cast<double>(n.fadeInTicks)));
   j.set("fadeOutTicks", Json::makeNumber(static_cast<double>(n.fadeOutTicks)));
+  j.set("probability", Json::makeNumber(n.probability));
   return j;
 }
 Json automationToJson(const AutomationPoint& p) {
   Json j = Json::makeObject();
   j.set("id", Json::makeNumber(p.id));
   j.set("param", Json::makeString(p.param));
+  j.set("name", Json::makeString(p.name.empty() ? p.param : p.name));
+  j.set("type", Json::makeString(p.type));
+  j.set("owner", Json::makeString(p.owner));
   j.set("tick", Json::makeNumber(static_cast<double>(p.tick)));
   j.set("step", Json::makeNumber(static_cast<double>(p.tick / kTicksPerStep)));
   j.set("value", Json::makeNumber(p.value));
@@ -436,8 +440,14 @@ Json StateModel::toJson() const {
   state.set("selection", selection);
   Json padBank=Json::makeObject(); std::string bankLetter=readPadBankLetter();
   padBank.set("letter",Json::makeString(bankLetter)); padBank.set("held",Json::makeBool(padBankHeld_));
-  padBank.set("source",Json::makeString(bankLetter=="unknown"?"unknown: no stock bank-letter LED seen yet":"device-led: stock TX controllers 57-64 A-H"));
+  padBank.set("source",Json::makeString(surfaceDisconnected_
+      ? "disconnected: surface state stale, fail-closed; bank letter "
+        "not trusted until surface state returns"
+      : (bankLetter=="unknown"?"unknown: no stock bank-letter LED seen yet":"device-led: stock TX controllers 57-64 A-H")));
   padBank.set("identity",Json::makeString("PAD BANK measured ch1 note 35; pads 1-8 while held choose A-H"));
+  padBank.set("watchdog",Json::makeString(surfaceDisconnected_
+      ? "disconnected-fail-closed" : "connected"));
+  padBank.set("disconnected",Json::makeBool(surfaceDisconnected_));
   state.set("padBank",padBank);
   // Shared page state, top-level and nested (redesign item 1).
   state.set("companionPage", Json::makeString(companionPage_));
@@ -637,6 +647,11 @@ bool StateModel::syncFromHelperFiles() {
       std::fclose(f);
       if (seq > 0 && seq != lastSurfaceSeq_) {
         lastSurfaceSeq_ = seq;
+        lastSurfaceSyncMs_ = now;
+        if (surfaceDisconnected_) {
+          surfaceDisconnected_ = false;
+          changed = true;
+        }
         surfaceShiftHeld_ = shiftHeld;
         surfaceLastRxChannel_ = rxCh;
         surfaceLastRxNote_ = rxNote;
@@ -689,6 +704,17 @@ bool StateModel::syncFromHelperFiles() {
         changed = true;
       }
     }
+  }
+
+  // 5. G8 disconnect watchdog: once surface data has been seen, a
+  // stale/missing surface state fails closed — held PAD BANK
+  // releases and the bank reports disconnected. 5 s matches the
+  // screen-state freshness window above.
+  if (lastSurfaceSyncMs_ > 0 && !surfaceDisconnected_ &&
+      now - lastSurfaceSyncMs_ > 5000) {
+    surfaceDisconnected_ = true;
+    if (padBankHeld_) padBankHeld_ = false;
+    changed = true;
   }
 
   return changed;
@@ -1120,7 +1146,7 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
       // plus all-sound-off/all-notes-off and pad note-offs so long
       // samples do not ring on. Plain MIDI, usable standalone.
       const bool all = name == "stop_all";
-      playing_ = false; songPlaying_ = false;
+      playing_ = false; songPlaying_ = false; songCurrentStepId_ = 0;
       modelUpdated = true; reason = kTransportReason;
       stopClockUnlocked();
       std::string merr;
@@ -1194,7 +1220,10 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
       result.set("key", Json::makeString(key));
       std::string trigger;
       static const char* kShiftSafe[] = {"b1", "b2", "b3", "pad_fx",
-          "knob_fx", "sample", "seq", "mute", "stop", "encoder_push"};
+          "knob_fx", "sample", "seq", "mute", "stop", "encoder_push",
+          // 0.3.32 rebuild: measured one-tap strip additions.
+          "minus", "plus", "chop", "loop", "sixteen_levels",
+          "sample_select", "tap_tempo"};
       if (name == "remote_tap" && shift &&
           !inList(kShiftSafe, sizeof(kShiftSafe) / sizeof(*kShiftSafe), key)) {
         trigger.clear();  // refused below, never guessed
@@ -1320,9 +1349,15 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
     else if (name=="pad_bank_hold" || name=="get_pad_bank") {
       modelUpdated=false; applied=false; result=Json::makeObject(); hasResult=true;
       if(name=="get_pad_bank"){
-        result.set("letter",Json::makeString(readPadBankLetter())); result.set("held",Json::makeBool(padBankHeld_));
-        result.set("source",Json::makeString("device-led controllers 57-64 A-H; unknown until stock sends one"));
-        reason="PAD BANK device bank read from stock bank-letter LED state; nothing sent";
+        result.set("letter",Json::makeString(surfaceDisconnected_?"unknown":readPadBankLetter())); result.set("held",Json::makeBool(padBankHeld_));
+        result.set("source",Json::makeString(surfaceDisconnected_
+            ? "disconnected: surface state stale, fail-closed; bank letter not trusted until surface state returns"
+            : "device-led controllers 57-64 A-H; unknown until stock sends one"));
+        result.set("watchdog",Json::makeString(surfaceDisconnected_?"disconnected-fail-closed":"connected"));
+        result.set("disconnected",Json::makeBool(surfaceDisconnected_));
+        reason=surfaceDisconnected_
+            ? "PAD BANK fail-closed: surface state stale, bank not trusted; nothing sent"
+            : "PAD BANK device bank read from stock bank-letter LED state; nothing sent";
       } else {
         std::string action=cmd.getString("action"); std::string trigger;
         if(action=="down")trigger="pad_bank_down"; else if(action=="up")trigger="pad_bank_up"; else if(action=="heartbeat")trigger="pad_bank_heartbeat";

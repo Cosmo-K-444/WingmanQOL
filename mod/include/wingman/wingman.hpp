@@ -385,12 +385,16 @@ struct NoteState {
   int velocity = 100;      // 1-127
   int64_t fadeInTicks = 0;   // F04 note fades, 0 = none
   int64_t fadeOutTicks = 0;
+  double probability = 1;  // F04 note probability 0..1; 0 = muted
   double tuneSemitones = 0;  // F05 Spread tune transform
   int sliceIndex = -1;       // F05 Spread slice transform, -1 = none
 };
 struct AutomationPoint {
   int id = 0;
   std::string param;       // e.g. "volume", "pan", "filter"
+  std::string name;        // F23 parameter display name (empty = param)
+  std::string type = "unknown";   // F23 parameter type; unknown = fail-closed
+  std::string owner = "unknown";  // F23 parameter owner; unknown = fail-closed
   int64_t tick = 0;
   double value = 0;        // 0..1 (pan-style params use 0.5 = centre)
 };
@@ -433,11 +437,15 @@ struct SequenceState {
   std::string name;
   int bars = 4;
   std::map<int, bool> mutes;  // track id -> muted (F18 recall)
+  std::map<int, bool> solos;  // track id -> soloed (F18 recall)
 };
 struct SongStep {
   int id = 0;
   int sequence = 1;
   int repeats = 1;
+  bool hold = false;          // F17 hold flag: stay past advance point
+  int tempoBpm = 0;           // F17 per-step tempo; 0 = follow transport
+  std::string mode = "loop";  // F17 "loop" or "once"
 };
 struct TrackSelectionState {
   int track = 1;
@@ -448,6 +456,7 @@ struct TrackSelectionState {
   int64_t loopEndTick = kStepsPerBar * kTicksPerStep;
   int64_t fadeInTicks = 0;
   int64_t fadeOutTicks = 0;
+  std::string fadeTarget = "volume";  // F04 volume, filter or both
 };
 struct QuantizeSettings {
   bool recQuantizeEnabled = false;
@@ -593,7 +602,14 @@ class StateModel {
   bool metronomeExcludeFromRecordings_ = true;
   std::string lastPlaybackTrigger_;  // "pad" / "sequence" / "song" / ""
   bool songPlaying_ = false;
+  int songCurrentStepId_ = 0;   // F17 step playing (0 = none)
+  int songSelectedStepId_ = 0;  // F17 step last selected/edited
   bool padBankHeld_ = false;
+  // G8 watchdog: surface state freshness. Once surface data has been
+  // seen, a stale/missing surface state fails closed: held PAD BANK
+  // releases and the bank reports disconnected.
+  int64_t lastSurfaceSyncMs_ = 0;
+  bool surfaceDisconnected_ = false;
   // Shared page state (redesign): companion sidebar selection and the
   // last page reported for the unit screen. Sync to the unit screen
   // stays applied:false until the page dispatch/input hooks are pinned.

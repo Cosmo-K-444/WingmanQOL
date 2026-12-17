@@ -197,6 +197,29 @@ int64_t spreadTick(int index, int count, int64_t startTick, int64_t endTick) {
                          frac * static_cast<double>(endTick - startTick)));
 }
 
+// G3: optional per-step song fields shared by set_song_chain and
+// add_song_step. Returns false (error set) on an invalid field.
+bool songStepExtras(const Json& cmd, SongStep& step, std::string& error) {
+  int64_t v = 0;
+  if (cmd.has("hold")) step.hold = cmd.getBool("hold", false);
+  if (cmd.has("tempoBpm")) {
+    if (!intField(cmd, "tempoBpm", v) ||
+        (v != 0 && (v < 20 || v > 300))) {
+      error = "tempoBpm must be 0 (follow transport) or 20-300";
+      return false;
+    }
+    step.tempoBpm = static_cast<int>(v);
+  }
+  if (cmd.has("mode")) {
+    step.mode = cmd.getString("mode", "loop");
+    if (step.mode != "loop" && step.mode != "once") {
+      error = "mode must be loop or once";
+      return false;
+    }
+  }
+  return true;
+}
+
 // ------------------------------------------------------------ F19 schedule
 std::vector<ClickEvent> buildMetronomeSchedule(double bpm, int bars,
                                                int countInBars,
@@ -295,6 +318,10 @@ Json StateModel::sequencesToJsonUnlocked() const {
     for (const auto& kv : seq.mutes)
       mutes.set(std::to_string(kv.first), Json::makeBool(kv.second));
     j.set("mutes", mutes);
+    Json solos = Json::makeObject();
+    for (const auto& kv : seq.solos)
+      solos.set(std::to_string(kv.first), Json::makeBool(kv.second));
+    j.set("solos", solos);
     arr.arr.push_back(j);
   }
   return arr;
@@ -303,7 +330,9 @@ Json StateModel::songToJsonUnlocked() const {
   Json song = Json::makeObject();
   Json steps = Json::makeArray();
   int totalBars = 0;
-  for (const SongStep& step : song_) {
+  int currentId = 0, nextId = 0;
+  for (size_t i = 0; i < song_.size(); ++i) {
+    const SongStep& step = song_[i];
     Json j = Json::makeObject();
     j.set("id", Json::makeNumber(step.id));
     j.set("sequence", Json::makeNumber(step.sequence));
@@ -311,12 +340,22 @@ Json StateModel::songToJsonUnlocked() const {
     j.set("name", Json::makeString(seq ? seq->name : ""));
     j.set("bars", Json::makeNumber(seq ? seq->bars : 0));
     j.set("repeats", Json::makeNumber(step.repeats));
+    j.set("hold", Json::makeBool(step.hold));
+    j.set("tempoBpm", Json::makeNumber(step.tempoBpm));
+    j.set("mode", Json::makeString(step.mode == "once" ? "once" : "loop"));
+    if (songPlaying_ && step.id == songCurrentStepId_) {
+      currentId = step.id;
+      if (i + 1 < song_.size()) nextId = song_[i + 1].id;
+    }
     if (seq) totalBars += seq->bars * step.repeats;
     steps.arr.push_back(j);
   }
   song.set("steps", steps);
   song.set("totalBars", Json::makeNumber(totalBars));
   song.set("playing", Json::makeBool(songPlaying_));
+  song.set("current", Json::makeNumber(currentId));
+  song.set("next", Json::makeNumber(nextId));
+  song.set("selected", Json::makeNumber(songSelectedStepId_));
   return song;
 }
 Json StateModel::trackViewToJsonUnlocked() const {
@@ -341,6 +380,10 @@ Json StateModel::trackViewToJsonUnlocked() const {
            Json::makeNumber(static_cast<double>(selectionRange_.fadeInTicks)));
   view.set("fadeOutTicks", Json::makeNumber(
                                static_cast<double>(selectionRange_.fadeOutTicks)));
+  view.set("fadeTarget", Json::makeString(
+      selectionRange_.fadeTarget == "filter"
+          ? "filter"
+          : (selectionRange_.fadeTarget == "both" ? "both" : "volume")));
   Json ids = Json::makeArray();
   const TrackState* t = findTrack(selectionRange_.track);
   if (t) {
@@ -385,7 +428,11 @@ void StateModel::syncCurrentSequenceUnlocked() {
   if (!seq) return;
   seq->bars = sequenceBars_;
   seq->mutes.clear();
-  for (const TrackState& t : tracks_) seq->mutes[t.id] = t.mute;
+  seq->solos.clear();
+  for (const TrackState& t : tracks_) {
+    seq->mutes[t.id] = t.mute;
+    seq->solos[t.id] = t.solo;
+  }
 }
 bool StateModel::loadSequenceUnlocked(int id) {
   SequenceState* target = findSequence(id);
@@ -398,6 +445,8 @@ bool StateModel::loadSequenceUnlocked(int id) {
   for (TrackState& t : tracks_) {
     auto it = target->mutes.find(t.id);
     t.mute = it != target->mutes.end() ? it->second : false;
+    auto so = target->solos.find(t.id);
+    t.solo = so != target->solos.end() ? so->second : false;
   }
   return true;
 }
@@ -489,6 +538,20 @@ bool StateModel::loadPhase3Json(const Json& phase3, std::string* error) {
           seq.mutes[trackId] = kv.second.boolean;
         }
       }
+      if (const Json* solos = sj.find("solos")) {
+        if (!solos->isObject()) return fail("sequence.solos must be an object");
+        for (const auto& kv : solos->obj) {
+          int trackId = 0;
+          try {
+            trackId = std::stoi(kv.first);
+          } catch (...) {
+            return fail("sequence.solos keys must be track ids");
+          }
+          if (trackId < 1 || !kv.second.isBool())
+            return fail("sequence.solos must map track id to boolean");
+          seq.solos[trackId] = kv.second.boolean;
+        }
+      }
       sequences.push_back(seq);
     }
   }
@@ -515,6 +578,16 @@ bool StateModel::loadPhase3Json(const Json& phase3, std::string* error) {
           return fail("song step.repeats must be 1-64");
         step.repeats = static_cast<int>(v);
       }
+      step.hold = sj.getBool("hold", false);
+      step.tempoBpm = 0;
+      if (sj.has("tempoBpm")) {
+        if (!intField(sj, "tempoBpm", v) || v < 0 || v > 300)
+          return fail("song step.tempoBpm must be 0 or 20-300");
+        step.tempoBpm = static_cast<int>(v);
+      }
+      step.mode = sj.getString("mode", "loop");
+      if (step.mode != "loop" && step.mode != "once")
+        return fail("song step.mode must be loop or once");
       song.push_back(step);
     }
   }
@@ -556,6 +629,10 @@ bool StateModel::loadPhase3Json(const Json& phase3, std::string* error) {
         (!intField(*view, "fadeOutTicks", selection.fadeOutTicks) ||
          selection.fadeOutTicks < 0))
       return fail("trackView.fadeOutTicks must be >= 0");
+    selection.fadeTarget = view->getString("fadeTarget", "volume");
+    if (selection.fadeTarget != "volume" && selection.fadeTarget != "filter" &&
+        selection.fadeTarget != "both")
+      return fail("trackView.fadeTarget must be volume, filter or both");
   }
   QuantizeSettings quantize;
   if (const Json* q = phase3.find("quantize")) {
@@ -587,6 +664,12 @@ bool StateModel::loadPhase3Json(const Json& phase3, std::string* error) {
       if (!intField(*q, "humanizeVelocity", v) || v < 0 || v > 63)
         return fail("quantize.humanizeVelocity must be 0-63");
       quantize.humanizeVelocity = static_cast<int>(v);
+    }
+    if (q->has("humanizeLengthTicks")) {
+      if (!intField(*q, "humanizeLengthTicks", v) || v < 0 ||
+          v > kTicksPerQuarter)
+        return fail("quantize.humanizeLengthTicks out of range");
+      quantize.humanizeLengthTicks = v;
     }
     if (q->has("humanizeSeed")) {
       if (!finiteNumber(*q, "humanizeSeed", d) || d < 0 || d > 9e15)
@@ -1124,7 +1207,7 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
       {"Sequences and Song","Throwaway sequences/song only. Keep volume low; stop playback before editing.","1 Press Capture. 2 Make/open throwaway Seq 1 and Seq 2 with different pad pattern. 3 Open stock Song as labelled, chain Seq1 x1 then Seq2 x1. 4 PLAY from song start, report screen/sequence at each bar and when Seq2 starts. 5 STOP.","Marker, song/transport RX identities, sequence-change timing vs bars, LED/screen reports, any Program Change/Start/clock evidence in logs. Chain switching must be observed, not assumed."},
       {"Mutes per sequence","Throwaway sequences only. Mute changes must be harmless if saved.","1 Press Capture. 2 In Seq1 press MUTE, tap PAD1 to mute, MUTE off, report pad lights/screen. 3 Switch to Seq2 by stock sequence selection, report lights. 4 Mute PAD2 in Seq2. 5 Switch back Seq1, report whether PAD1 mute returned and PAD2 did not.","Marker, MUTE ch1 note43, pad ch10 identities, sequence switch actions, TX pad LED colours per sequence, Kramer light/screen reports."},
       {"Metronome and count-in","Throwaway sequence/project only. Low volume. Recording check only into throwaway sample/project.","1 Press Capture. 2 Enable stock click/count-in exactly as labelled in settings/screen, count-in 1 bar, report screen. 3 PLAY, report click beats and count-in bars. 4 Repeat count-in 2 bars. 5 Record throwaway USB/line take while click plays, play take back, report click present or absent.","Marker, settings/PLAY RX identities, click timing vs BPM from Kramer report, count-in length, recording playback report. No unit click claimed until heard and absent from recording."},
-      {"Erasing automation","Throwaway project/sequence only. Automation erase is destructive inside throwaway only.","1 Press Capture. 2 Select PAD1, SEQ RECORD, PLAY, turn K1 slowly up then down, SEQ RECORD off, STOP. 3 Play back, report parameter movement. 4 Hold stock ERASE and move K1 once to clear its lane, report screen. 5 Play back, report movement gone and notes still play.","Marker, K1 CC16 values during record, ERASE identity from RX bytes, K1 during erase, playback before/after. Range erase stays model-only until unit automation data route is proven."},
+      {"Erasing automation","Throwaway project/sequence only. Automation erase is destructive inside throwaway only. No ERASE+knob proving steps in this build.","1 Press Capture. 2 Select PAD1, SEQ RECORD, PLAY, turn K1 slowly up then down, SEQ RECORD off, STOP. 3 Play back, report parameter movement. 4 Stop. No lane-clear proving step: whole-lane erase stays stock behaviour, unproven here.","Marker, K1 CC16 values during record, playback before/after. Range erase stays model-only until unit automation data route is proven."},
       {"Page following","Stop playback. One physical button at a time; report screen before next press. Do not press PLAY, MUTE, ERASE or record buttons in this capture.","1 Press Capture. 2 Press SAMPLE, report screen. 3 SEQ, report. 4 PAD FX, report. 5 KNOB FX, report. 6 Only if Kramer chooses, press one labelled page button at a time such as CHOP or LOOP, report exact screen after each.","Marker, RX identity/channel/note for each press, TX LED repaint, Kramer screen label each time. Only measured+screen-confirmed pages may be wired for following."},
       {"PAD BANK plus pad bank choice","Stop playback or harmless sequence. Bank change only; no recording.","1 Press Capture. 2 Note current bank. 3 Companion Mirror hold PAD BANK at least 1 second, tap companion PAD5, release PAD BANK, report bank/screen/pad lights/companion indicator. 4 Physical PAD BANK tap once, report bank cycle. 5 Disconnect/close companion while holding synthetic PAD BANK only if Kramer chooses watchdog test, report PAD BANK light/bank after.","Marker, synthetic PAD BANK ch1 note35 down/up, PAD5 ch10 note40, TX bank LED A off/E on controllers57/61, indicator match, watchdog release log if tested."}
     };
@@ -1269,6 +1352,16 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
       error = "fades must be 0..sequence length in ticks";
       return true;
     }
+    std::string fadeTarget = selectionRange_.fadeTarget;
+    if (cmd.has("fadeTarget")) {
+      fadeTarget = cmd.getString("fadeTarget", fadeTarget);
+      if (fadeTarget != "volume" && fadeTarget != "filter" &&
+          fadeTarget != "both") {
+        ok = false;
+        error = "fadeTarget must be volume, filter or both";
+        return true;
+      }
+    }
     TrackState* t = findTrack(selectionRange_.track);
     if (cmd.has("track") && !trackArg(t)) {
       ok = false;
@@ -1302,6 +1395,7 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
     if (!preview) {
       selectionRange_.fadeInTicks = fadeIn;
       selectionRange_.fadeOutTicks = fadeOut;
+      selectionRange_.fadeTarget = fadeTarget;
       modelUpdated = true;
     }
     result = Json::makeObject();
@@ -1309,6 +1403,63 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
     result.set("notesChanged", Json::makeNumber(changed));
     result.set("fadeInTicks", Json::makeNumber(static_cast<double>(fadeIn)));
     result.set("fadeOutTicks", Json::makeNumber(static_cast<double>(fadeOut)));
+    result.set("fadeTarget", Json::makeString(fadeTarget));
+    result.set("preview", Json::makeBool(preview));
+    result.set("trackView", trackViewToJsonUnlocked());
+    hasResult = true;
+    return true;
+  }
+
+  // G1: note probability. 0 = muted note; 1 = full. Model only, one
+  // snapshot for undo_phase3; preview reports the would-be change.
+  if (name == "set_note_probability") {
+    reason = kF04Reason;
+    const bool preview = cmd.getBool("preview", false) ||
+                         cmd.getBool("dryRun", false);
+    if (!preview && !needConfirm()) return true;
+    TrackState* t = nullptr;
+    if (!trackArg(t)) {
+      ok = false;
+      return true;
+    }
+    double probability = 0;
+    if (!finiteNumber(cmd, "probability", probability) ||
+        probability < 0 || probability > 1) {
+      ok = false;
+      error = "probability must be 0-1 (0 mutes the note)";
+      return true;
+    }
+    int64_t start = 0, end = totalTicks;
+    if (!rangeArg(start, end)) {
+      ok = false;
+      return true;
+    }
+    if (!cmd.has("startTick") && !cmd.has("startStep") &&
+        !cmd.has("endTick") && !cmd.has("endStep")) {
+      start = selectionRange_.startTick;
+      end = selectionRange_.endTick;
+    }
+    int64_t noteId = -1;
+    if (cmd.has("noteId") && !intField(cmd, "noteId", noteId)) {
+      ok = false;
+      error = "noteId must be an integer";
+      return true;
+    }
+    if (!preview) snapshotTrack(t, name);
+    int changed = 0;
+    for (NoteState& n : t->notes) {
+      bool inRange = n.startTick >= start && n.startTick < end;
+      bool isNote = noteId >= 0 && n.id == noteId;
+      if (!inRange && !isNote) continue;
+      if (!preview) n.probability = probability;
+      ++changed;
+    }
+    if (!preview) modelUpdated = true;
+    result = Json::makeObject();
+    result.set("track", Json::makeNumber(t->id));
+    result.set("notesChanged", Json::makeNumber(changed));
+    result.set("probability", Json::makeNumber(probability));
+    result.set("muted", Json::makeBool(probability == 0));
     result.set("preview", Json::makeBool(preview));
     result.set("trackView", trackViewToJsonUnlocked());
     hasResult = true;
@@ -1377,6 +1528,15 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
         return true;
       }
       next.humanizeVelocity = static_cast<int>(v);
+    }
+    if (cmd.has("humanizeLengthTicks")) {
+      if (!intField(cmd, "humanizeLengthTicks", v) || v < 0 ||
+          v > kTicksPerQuarter) {
+        ok = false;
+        error = "humanizeLengthTicks out of range";
+        return true;
+      }
+      next.humanizeLengthTicks = v;
     }
     if (cmd.has("seed") || cmd.has("humanizeSeed")) {
       double seed = 0;
@@ -1570,6 +1730,11 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
                Json::makeNumber(static_cast<double>(targets.size())));
     result.set("notesChanged", Json::makeNumber(changed));
     result.set("seed", Json::makeNumber(static_cast<double>(seed)));
+    result.set("spreadMode", Json::makeString(spreadMode));
+    result.set("spreadSemitones", Json::makeNumber(
+        static_cast<double>(spreadSemitones)));
+    result.set("humanizeLengthTicks",
+               Json::makeNumber(static_cast<double>(humanLen)));
     result.set("preview", Json::makeBool(preview));
     result.set("moves", moves);
     hasResult = true;
@@ -1704,12 +1869,14 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
   }
   if (name == "set_song_chain" || name == "add_song_step" ||
       name == "remove_song_step" || name == "move_song_step" ||
-      name == "clear_song" || name == "play_song") {
+      name == "update_song_step" || name == "clear_song" ||
+      name == "play_song") {
     reason = kF17Reason;
     if (name == "clear_song") {
       if (!needConfirm()) return true;
       song_.clear();
       songPlaying_ = false;
+      songCurrentStepId_ = 0;
     } else if (name == "play_song") {
       if (song_.empty()) {
         ok = false;
@@ -1718,6 +1885,7 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
       }
       playing_ = true;
       songPlaying_ = true;
+      songCurrentStepId_ = song_.front().id;
       lastPlaybackTrigger_ = "song";
       // 0.3.24 partial route: select first song sequence via stock
       // MIDI Program Change, then Start + clock. Later chain steps
@@ -1788,6 +1956,7 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
             }
             step.repeats = static_cast<int>(v);
           }
+          if (!songStepExtras(sj, step, error)) { ok = false; return true; }
         } else {
           ok = false;
           error = "each song step needs a sequence id";
@@ -1826,6 +1995,7 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
       step.id = nextSongStepId_++;
       step.sequence = static_cast<int>(seqId);
       step.repeats = static_cast<int>(repeats);
+      if (!songStepExtras(cmd, step, error)) { ok = false; return true; }
       int64_t at = static_cast<int64_t>(song_.size());
       if (cmd.has("index")) {
         if (!intField(cmd, "index", at) || at < 0 ||
@@ -1859,7 +2029,7 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
         return true;
       }
       song_.erase(it);
-    } else {  // move_song_step
+    } else if (name == "move_song_step") {
       int64_t stepId = 0, toIndex = -1;
       if ((!intField(cmd, "songStepId", stepId) &&
            !intField(cmd, "stepId", stepId)) ||
@@ -1879,6 +2049,41 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
       SongStep moved = *it;
       song_.erase(it);
       song_.insert(song_.begin() + static_cast<long>(toIndex), moved);
+    } else {  // update_song_step
+      int64_t stepId = 0;
+      if (!intField(cmd, "songStepId", stepId) &&
+          !intField(cmd, "stepId", stepId)) {
+        ok = false;
+        error = "songStepId required";
+        return true;
+      }
+      auto it = std::find_if(song_.begin(), song_.end(),
+                             [&](const SongStep& s) { return s.id == stepId; });
+      if (it == song_.end()) {
+        ok = false;
+        error = "unknown song step";
+        return true;
+      }
+      SongStep& step = *it;
+      int64_t v = 0;
+      if (cmd.has("repeats")) {
+        if (!intField(cmd, "repeats", v) || v < 1 || v > 64) {
+          ok = false;
+          error = "repeats must be 1-64";
+          return true;
+        }
+        step.repeats = static_cast<int>(v);
+      }
+      if (cmd.has("sequence")) {
+        if (!intField(cmd, "sequence", v) || !findSequence(static_cast<int>(v))) {
+          ok = false;
+          error = "unknown sequence id";
+          return true;
+        }
+        step.sequence = static_cast<int>(v);
+      }
+      if (!songStepExtras(cmd, step, error)) { ok = false; return true; }
+      songSelectedStepId_ = static_cast<int>(stepId);
     }
     modelUpdated = true;
     if (!hasResult) {
@@ -1893,43 +2098,75 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
     reason = kF18Reason;
     if (name == "set_mutes") {
       const Json* mutes = cmd.find("mutes");
-      if (!mutes || !mutes->isObject()) {
+      const Json* solos = cmd.find("solo");
+      if (!mutes && !solos) {
         ok = false;
         error = "mutes object (track id -> boolean) required";
         return true;
       }
       // Validate all before changing any.
-      for (const auto& kv : mutes->obj) {
-        int trackId = 0;
-        try {
-          trackId = std::stoi(kv.first);
-        } catch (...) {
+      auto validate = [&](const Json* map, const char* what) -> bool {
+        if (!map) return true;
+        if (!map->isObject()) {
           ok = false;
-          error = "mutes keys must be track ids";
-          return true;
+          error = std::string(what) +
+                  " object (track id -> boolean) required";
+          return false;
         }
-        if (!findTrack(trackId) || !kv.second.isBool()) {
-          ok = false;
-          error = "mutes must map known track ids to booleans";
-          return true;
+        for (const auto& kv : map->obj) {
+          int trackId = 0;
+          try {
+            trackId = std::stoi(kv.first);
+          } catch (...) {
+            ok = false;
+            error = std::string(what) + " keys must be track ids";
+            return false;
+          }
+          if (!findTrack(trackId) || !kv.second.isBool()) {
+            ok = false;
+            error = std::string(what) +
+                    " must map known track ids to booleans";
+            return false;
+          }
         }
-      }
-      for (const auto& kv : mutes->obj)
-        findTrack(std::stoi(kv.first))->mute = kv.second.boolean;
+        return true;
+      };
+      if (!validate(mutes, "mutes") || !validate(solos, "solo"))
+        return true;
+      if (mutes)
+        for (const auto& kv : mutes->obj)
+          findTrack(std::stoi(kv.first))->mute = kv.second.boolean;
+      if (solos)
+        for (const auto& kv : solos->obj)
+          findTrack(std::stoi(kv.first))->solo = kv.second.boolean;
       syncCurrentSequenceUnlocked();
       modelUpdated = true;
     } else if (name == "clear_mutes") {
-      for (TrackState& t : tracks_) t.mute = false;
+      for (TrackState& t : tracks_) {
+        t.mute = false;
+        t.solo = false;
+      }
       syncCurrentSequenceUnlocked();
       modelUpdated = true;
     }
     result = Json::makeObject();
     Json mutes = Json::makeObject();
-    for (const TrackState& t : tracks_)
+    Json solos = Json::makeObject();
+    for (const TrackState& t : tracks_) {
       mutes.set(std::to_string(t.id), Json::makeBool(t.mute));
+      solos.set(std::to_string(t.id), Json::makeBool(t.solo));
+    }
     result.set("sequence", Json::makeNumber(sequence_));
     result.set("storedPerSequence", Json::makeBool(true));
+    result.set("queueTiming",
+               Json::makeString("at-sequence-switch"));
+    result.set("queueTimingNote",
+               Json::makeString("Model queue timing: mutes and solos "
+                                "commit when the sequence switch loads "
+                                "in the shared model; stock queue "
+                                "timing unmeasured."));
     result.set("mutes", mutes);
+    result.set("solo", solos);
     hasResult = true;
     return true;
   }
@@ -2012,6 +2249,27 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
       AutomationPoint point;
       point.id = nextAutomationId_++;
       point.param = param;
+      // G6: parameter name/type/owner fields. Fail-closed defaults:
+      // empty name = param lane; type/owner unknown until mapped.
+      point.name = cmd.getString("name", "");
+      if (point.name.size() > 64) {
+        ok = false;
+        error = "name must be at most 64 chars";
+        return true;
+      }
+      if (point.name.empty()) point.name = param;
+      point.type = cmd.getString("type", "unknown");
+      if (point.type.size() > 64) {
+        ok = false;
+        error = "type must be at most 64 chars";
+        return true;
+      }
+      point.owner = cmd.getString("owner", "unknown");
+      if (point.owner.size() > 64) {
+        ok = false;
+        error = "owner must be at most 64 chars";
+        return true;
+      }
       point.tick = tick;
       point.value = value;
       t->automation.push_back(point);
@@ -2082,6 +2340,9 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
       Json j = Json::makeObject();
       j.set("id", Json::makeNumber(p.id));
       j.set("param", Json::makeString(p.param));
+      j.set("name", Json::makeString(p.name.empty() ? p.param : p.name));
+      j.set("type", Json::makeString(p.type));
+      j.set("owner", Json::makeString(p.owner));
       j.set("tick", Json::makeNumber(static_cast<double>(p.tick)));
       j.set("step", Json::makeNumber(static_cast<double>(p.tick /
                                                          kTicksPerStep)));
@@ -2090,6 +2351,12 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
     }
     result.set("track", Json::makeNumber(t->id));
     result.set("points", points);
+    // G6: honest model fields. Thinning is not implemented (false);
+    // the count-in automation gate is unmeasured (unknown, fail-closed).
+    if (result.isObject()) {
+      result.set("thinningSupported", Json::makeBool(false));
+      result.set("countInGate", Json::makeString("unknown"));
+    }
     return true;
   }
 

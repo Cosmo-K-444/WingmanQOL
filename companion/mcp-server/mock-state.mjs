@@ -26,12 +26,16 @@ export function createMock() {
       unmeasuredObserved: { notes: [], missingNotes: [], cc19Seen: true, complete: true },
       unknownCc: { cc: -1, value: -1, count: 0 },
     },
-    song: { steps: [{ id: 1, sequence: 1, repeats: 2 }, { id: 2, sequence: 2, repeats: 1 }], playing: false },
+    song: { steps: [
+        { id: 1, sequence: 1, repeats: 2, hold: false, tempoBpm: 0, mode: 'loop' },
+        { id: 2, sequence: 2, repeats: 1, hold: false, tempoBpm: 0, mode: 'loop' },
+      ], playing: false, current: 0, next: 0, selected: 0 },
     trackView: { track: 1, startTick: 0, endTick: 384,
       loop: { enabled: false, startTick: 0, endTick: 384 },
-      fadeInTicks: 0, fadeOutTicks: 0 },
+      fadeInTicks: 0, fadeOutTicks: 0, fadeTarget: 'volume' },
     quantize: { recQuantizeEnabled: false, gridTicks: 24, strength: 1,
-      swing: 0, humanizeTicks: 6, humanizeVelocity: 8, humanizeSeed: 1 },
+      swing: 0, humanizeTicks: 6, humanizeVelocity: 8, humanizeLengthTicks: 0,
+      humanizeSeed: 1, spreadMode: 'tick', spreadSemitones: 12 },
     routing: { direction: 'mpc_to_pc', buffer: 128, preset: 'MPC → Scarlett', helperPresent: false },
     midi: { backend: { backend: 'mock', available: false, stockClientFound: false,
         detail: 'mock mode; no unit MIDI route' },
@@ -47,7 +51,7 @@ export function createMock() {
   return {
     state,
     project: { name: 'Midnight Loop', path: '/Projects/Midnight Loop.wmqol', dirty: false },
-    sequences: [1, 2, 3, 4].map((n) => ({ id: n, name: `Sequence ${n}`, bars: n === 2 ? 8 : 4, mutes: {} })),
+    sequences: [1, 2, 3, 4].map((n) => ({ id: n, name: `Sequence ${n}`, bars: n === 2 ? 8 : 4, mutes: {}, solos: {} })),
     parameters: { 'knob_fx.type': 'filter', 'knob_fx.amount': 0.5, 'master.volume': 0.8 },
     selection: { track: 1, pad: 1 },
     files: new Map([

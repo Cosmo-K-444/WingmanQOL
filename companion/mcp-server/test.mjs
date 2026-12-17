@@ -9,7 +9,7 @@ const EXPECTED = ['get_state','get_project','get_tracks','get_pads','get_sequenc
   'rename_track','set_track_pan','duplicate_track','clear_track','get_notes','add_note','delete_note','clear_notes','get_chops','chop_sample','set_chop_point','get_tuner','set_tuner_reference','get_key','set_key','get_sample_trim','set_sample_trim','apply_sample_trim',
   // Phase 3 + page sync
   'phase3_status', 'phase3_capture', 'phase3_confirm', 'phase3_confirm_all', 'capture_pad_bank', 'capture_buttons_plan', 'remote_tap', 'remote_control', 'pad_bank_hold', 'get_pad_bank', 'preview_automation_erase',
-  'get_page','set_companion_page','set_mpc_page','get_track_view','set_track_selection','set_selection_loop','apply_selection_fades','set_rec_quantize','quantize_notes','humanize_notes','spread_notes','create_sequence','rename_sequence','duplicate_sequence','delete_sequence','set_song_chain','add_song_step','remove_song_step','move_song_step','clear_song','play_song','get_mutes','set_mutes','clear_mutes','get_metronome_schedule','get_automation','add_automation_point','erase_automation','clear_automation','undo_phase3','set_committed_popup','get_committed_popup','clear_selection_loop','get_midi_status','set_midi_settings'];
+  'get_page','set_companion_page','set_mpc_page','get_track_view','set_track_selection','set_selection_loop','apply_selection_fades','set_rec_quantize','quantize_notes','humanize_notes','spread_notes','create_sequence','rename_sequence','duplicate_sequence','delete_sequence','set_song_chain','add_song_step','remove_song_step','move_song_step','update_song_step','clear_song','play_song','get_mutes','set_mutes','clear_mutes','get_metronome_schedule','get_automation','add_automation_point','erase_automation','clear_automation','undo_phase3','set_committed_popup','get_committed_popup','clear_selection_loop','get_midi_status','set_midi_settings','set_note_probability','update_song_step'];
 
 const child = spawn(process.execPath, ['mcp-server/index.mjs'], { env: { ...process.env, MOCK: '1' }, stdio: ['pipe', 'pipe', 'inherit'] });
 const pending = new Map(); let seq = 0;
@@ -202,7 +202,33 @@ try {
   assert.equal((await call('erase_automation', { track: 1, param: 'volume', startTick: 0, endTick: 384 })).isError, true, 'erase needs confirm');
   const erased = data(await call('erase_automation', { track: 1, param: 'volume', startTick: 0, endTick: 384, confirm: true }));
   assert.equal(erased.pointsErased, 1); assert.equal(erased.pointsRemaining, 1);
+  const autoFields = data(await call('get_automation', { track: 1 }));
+  assert.equal(autoFields.thinningSupported, false);
+  assert.equal(autoFields.countInGate, 'unknown');
   console.log('ok phase3 F23 automation');
+
+  // --- 0.3.32 rebuild: note probability, song step update, shift strip ---
+  assert.equal((await call('set_note_probability', { track: 1, probability: 0.5 })).isError, true, 'probability needs confirm');
+  const prob = data(await call('set_note_probability', { track: 1, probability: 0, confirm: true }));
+  assert.equal(prob.muted, true); assert.ok(prob.notesChanged >= 1);
+  const probBad = await call('set_note_probability', { track: 1, probability: 1.5, confirm: true });
+  assert.equal(probBad.isError, true);
+  const songUpd = data(await call('add_song_step', { sequence: 1, repeats: 1, hold: true, tempoBpm: 120, mode: 'once' }));
+  const upd = data(await call('update_song_step', { songStepId: songUpd.songStepId, repeats: 3, tempoBpm: 0, mode: 'loop' }));
+  const updStep = upd.song.steps.find((x) => x.id === songUpd.songStepId);
+  assert.equal(updStep.repeats, 3); assert.equal(updStep.tempoBpm, 0);
+  assert.equal(updStep.mode, 'loop'); assert.equal(upd.song.selected, songUpd.songStepId);
+  assert.equal((await call('update_song_step', { songStepId: 99999 })).isError, true);
+  const soloMutes = data(await call('set_mutes', { solo: { 3: true } }));
+  assert.equal(soloMutes.solo['3'], true);
+  assert.equal(soloMutes.queueTiming, 'at-sequence-switch');
+  // Shift one-tap strip: measured safe keys pass, refused keys fail.
+  assert.equal(data(await call('remote_tap', { key: 'shift+minus' })).note, 55);
+  assert.equal(data(await call('remote_tap', { key: 'shift+tap_tempo' })).note, 53);
+  assert.equal((await call('remote_tap', { key: 'shift+erase' })).isError, true, 'shift+erase refused');
+  assert.equal((await call('remote_tap', { key: 'shift+note_repeat' })).isError, true, 'shift+note_repeat refused');
+  assert.equal((await call('remote_tap', { key: 'shift+sample_record' })).isError, true, 'shift+sample_record refused');
+  console.log('ok 0.3.32 probability/song-step-update/shift-strip');
 
   // --- Phase 3: 11-button + CC 19 capture plan ---
   const btnPlan = data(await call('capture_buttons_plan'));

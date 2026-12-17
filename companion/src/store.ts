@@ -57,9 +57,11 @@ interface Store {
   setMetronome: (patch: Partial<MetronomeState>) => void;
   setPage: (page: PageId) => void;
   setTrackSelection: (patch: Partial<TrackViewState>) => void;
-  applySelectionFades: () => void;
+  applySelectionFades: (preview?: boolean) => void;
+  setNoteProbability: (track: number, probability: number, preview?: boolean) => void;
+  undoPhase3: () => void;
   setQuantize: (patch: Partial<QuantizeState>) => void;
-  quantizeNotes: (kind: 'quantize' | 'humanize' | 'spread') => void;
+  quantizeNotes: (kind: 'quantize' | 'humanize' | 'spread', preview?: boolean) => void;
   createSequence: () => void;
   renameSequence: (id: number, name: string) => void;
   duplicateSequence: (id: number) => void;
@@ -67,12 +69,20 @@ interface Store {
   addSongStep: (sequence: number) => void;
   removeSongStep: (stepId: number) => void;
   moveSongStep: (stepId: number, toIndex: number) => void;
+  updateSongStep: (stepId: number,
+    patch: { repeats?: number; hold?: boolean; tempoBpm?: number;
+             mode?: 'loop' | 'once' }) => void;
   clearSong: () => void;
   playSong: () => void;
   setMutes: (mutes: Record<number, boolean>) => void;
+  setSolo: (track: number, solo: boolean) => void;
   clearMutes: () => void;
-  addAutomationPoint: (track: number, param: string, tick: number, value: number) => void;
+  addAutomationPoint: (track: number, param: string, tick: number,
+    value: number, name?: string, type?: string, owner?: string) => void;
   eraseAutomation: (track: number, param: string, startTick: number, endTick: number) => void;
+  previewAutomationErase: (track: number, param: string, startTick: number, endTick: number) => void;
+  clearAutomationLane: (track: number, param: string) => void;
+  remoteTapShift: (key: string) => void;
   setRouting: (patch: Partial<UnitState['routing']>) => void;
   setMidiSetting: (key: string, confirmed: boolean) => void;
   setPlayhead: (beat: number) => void; addMockFile: (name: string) => void;
@@ -168,6 +178,12 @@ export const useStore = create<Store>((set, get) => ({
   remoteTap: (key) => {
     void get().command({ type: 'remote_tap', key, shift: false }, (s) => s);
     get().note(`Remote tap: ${key}${get().shiftHeld ? ' with SHIFT truly held' : ''} (trigger sent, hardware verify pending)`);
+  },
+  remoteTapShift: (key) => {
+    // One-tap SHIFT combo strip: same remote_tap shift route the
+    // Mirror uses, sent as shift+<key> in one command.
+    void get().command({ type: 'remote_tap', key: `shift+${key}` }, (s) => s);
+    get().note(`SHIFT + ${key} one-tap combo sent (trigger sent, hardware verify pending)`);
   },
   remoteControl: (key, value) => {
     void get().command({ type: 'remote_control', key, value }, (s) => s);
@@ -412,6 +428,7 @@ export const useStore = create<Store>((set, get) => ({
       pitch: PAD_PITCH[pad - 1],
       velocity: 0.85, lengthSteps: 1,
       startTick, lengthTicks: 24, fadeInTicks: 0, fadeOutTicks: 0,
+      probability: 1,
     };
     void get().command({
       type: 'add_note', track: trackId, pad, step, startTick,
@@ -796,8 +813,9 @@ export const useStore = create<Store>((set, get) => ({
         type: 'set_selection_loop', enabled: view.loopEnabled,
         startTick: view.loopStartTick, endTick: view.loopEndTick,
       }, apply);
-    } else if (patch.fadeInTicks !== undefined || patch.fadeOutTicks !== undefined) {
-      // Fade lengths are local until Apply sends apply_selection_fades.
+    } else if (patch.fadeInTicks !== undefined || patch.fadeOutTicks !== undefined
+      || patch.fadeTarget !== undefined) {
+      // Fade lengths/target are local until Apply sends apply_selection_fades.
       set((s) => ({ state: apply(structuredClone(s.state)) }));
     } else {
       void get().command({
@@ -806,13 +824,17 @@ export const useStore = create<Store>((set, get) => ({
       }, apply);
     }
   },
-  applySelectionFades: () => {
+  applySelectionFades: (preview) => {
     const view = get().state.trackView;
     void get().command({
-      type: 'apply_selection_fades', confirm: true, track: view.track,
+      type: 'apply_selection_fades',
+      ...(preview ? { preview: true } : { confirm: true }),
+      track: view.track,
       startTick: view.startTick, endTick: view.endTick,
       fadeInTicks: view.fadeInTicks, fadeOutTicks: view.fadeOutTicks,
+      fadeTarget: view.fadeTarget,
     }, (s) => {
+      if (preview) return s;
       const t = s.tracks.find((x) => x.id === view.track);
       if (t) {
         for (const n of t.notes) {
@@ -823,6 +845,47 @@ export const useStore = create<Store>((set, get) => ({
         }
       }
       return s;
+    }).then((res) => {
+      const changed = res?.result && typeof res.result === 'object'
+        ? (res.result as Record<string, unknown>).notesChanged : undefined;
+      get().note(preview
+        ? `Fades preview: ${typeof changed === 'number' ? changed : '?'} notes would change (nothing applied).`
+        : `Fades applied to selection (model; banner reports applied).`);
+    });
+  },
+  setNoteProbability: (track, probability, preview) => {
+    const view = get().state.trackView;
+    void get().command({
+      type: 'set_note_probability',
+      ...(preview ? { preview: true } : { confirm: true }),
+      track, probability,
+      startTick: view.startTick, endTick: view.endTick,
+    }, (s) => {
+      if (preview) return s;
+      const t = s.tracks.find((x) => x.id === track);
+      if (t) {
+        for (const n of t.notes) {
+          if (n.startTick >= view.startTick && n.startTick < view.endTick)
+            n.probability = probability;
+        }
+      }
+      return s;
+    }).then((res) => {
+      const changed = res?.result && typeof res.result === 'object'
+        ? (res.result as Record<string, unknown>).notesChanged : undefined;
+      get().note(preview
+        ? `Probability preview: ${typeof changed === 'number' ? changed : '?'} notes at ${Math.round(probability * 100)}% (nothing applied).`
+        : `Probability ${Math.round(probability * 100)}%${probability === 0 ? ' (muted)' : ''} on selection (model; banner reports applied).`);
+    });
+  },
+  undoPhase3: () => {
+    void get().command({ type: 'undo_phase3' }, (s) => s).then((res) => {
+      const undone = res?.result && typeof res.result === 'object'
+        ? (res.result as Record<string, unknown>).undone : undefined;
+      get().note(typeof undone === 'string'
+        ? `Undo: restored snapshot "${undone}" (model; banner reports applied).`
+        : res?.ok ? 'Undo: nothing to undo in the shared model.'
+          : `Undo refused: ${res?.error ?? 'no snapshot'}`);
     });
   },
   setQuantize: (patch) => {
@@ -831,22 +894,27 @@ export const useStore = create<Store>((set, get) => ({
       type: 'set_rec_quantize', enabled: q.recQuantizeEnabled,
       gridTicks: q.gridTicks, strength: q.strength, swing: q.swing,
       humanizeTicks: q.humanizeTicks, humanizeVelocity: q.humanizeVelocity,
+      humanizeLengthTicks: q.humanizeLengthTicks,
       seed: q.humanizeSeed,
     }, (s) => { s.quantize = q; return s; });
   },
-  quantizeNotes: (kind) => {
+  quantizeNotes: (kind, preview) => {
     const state = get().state;
     const view = state.trackView;
     const q = state.quantize;
     const type = kind === 'quantize' ? 'quantize_notes'
       : kind === 'humanize' ? 'humanize_notes' : 'spread_notes';
     void get().command({
-      type, confirm: true, track: view.track,
+      type, ...(preview ? { preview: true } : { confirm: true }),
+      track: view.track,
       startTick: view.startTick, endTick: view.endTick,
       gridTicks: q.gridTicks, strength: q.strength, swing: q.swing,
       humanizeTicks: q.humanizeTicks, humanizeVelocity: q.humanizeVelocity,
+      humanizeLengthTicks: q.humanizeLengthTicks,
       seed: q.humanizeSeed,
+      spreadMode: q.spreadMode, spreadSemitones: q.spreadSemitones,
     }, (s) => {
+      if (preview) return s;
       const t = s.tracks.find((x) => x.id === view.track);
       if (!t) return s;
       const totalTicks = s.transport.bars * 384;
@@ -873,6 +941,16 @@ export const useStore = create<Store>((set, get) => ({
           const vel = Math.round(n.velocity * 127)
             + Math.round((hash(q.humanizeSeed, n.id, 2) * 2 - 1) * q.humanizeVelocity);
           n.velocity = clamp(vel, 1, 127) / 127;
+          if (q.humanizeLengthTicks > 0) {
+            n.lengthTicks = Math.max(24, n.lengthTicks
+              + Math.round((hash(q.humanizeSeed, n.id, 3) * 2 - 1) * q.humanizeLengthTicks));
+          }
+        } else if (q.spreadMode === 'tune') {
+          const frac = targets.length <= 1 ? 0 : i / (targets.length - 1);
+          n.pitch = clamp(Math.round(n.pitch - q.spreadSemitones / 2
+            + frac * q.spreadSemitones), 0, 127);
+        } else if (q.spreadMode === 'slice') {
+          n.pad = clamp((n.pad - 1 + i) % 16 + 1, 1, 16);
         } else {
           n.startTick = targets.length <= 1 ? view.startTick
             : Math.round(view.startTick
@@ -883,8 +961,13 @@ export const useStore = create<Store>((set, get) => ({
       });
       t.notes.sort((a, b) => a.startTick - b.startTick);
       return s;
+    }).then((res) => {
+      const changed = res?.result && typeof res.result === 'object'
+        ? (res.result as Record<string, unknown>).notesChanged : undefined;
+      get().note(preview
+        ? `${type} preview: ${typeof changed === 'number' ? changed : '?'} notes would change (nothing applied).`
+        : `${type} on track ${view.track} selection (model; banner reports applied).`);
     });
-    get().note(`${type} on track ${view.track} selection (model; banner reports applied).`);
   },
   createSequence: () => {
     const nextId = Math.max(0, ...get().state.sequences.map((q) => q.id)) + 1;
@@ -893,6 +976,7 @@ export const useStore = create<Store>((set, get) => ({
         s.sequences.push({
           id: nextId, name: `Sequence ${nextId}`, bars: s.transport.bars,
           mutes: Object.fromEntries(s.tracks.map((t) => [t.id, t.mute])),
+          solos: Object.fromEntries(s.tracks.map((t) => [t.id, t.solo])),
         });
       }
       return s;
@@ -927,7 +1011,7 @@ export const useStore = create<Store>((set, get) => ({
   addSongStep: (sequence) => {
     const nextId = Math.max(0, ...get().state.song.map((x) => x.id)) + 1;
     void get().command({ type: 'add_song_step', sequence, repeats: 1 }, (s) => {
-      s.song.push({ id: nextId, sequence, repeats: 1 });
+      s.song.push({ id: nextId, sequence, repeats: 1, hold: false, tempoBpm: 0, mode: 'loop' });
       return s;
     });
   },
@@ -944,6 +1028,16 @@ export const useStore = create<Store>((set, get) => ({
         const [step] = s.song.splice(i, 1);
         s.song.splice(clamp(toIndex, 0, s.song.length), 0, step);
       }
+      return s;
+    });
+  },
+  updateSongStep: (stepId, patch) => {
+    void get().command({
+      type: 'update_song_step', songStepId: stepId, ...patch,
+    }, (s) => {
+      const step = s.song.find((x) => x.id === stepId);
+      if (step) Object.assign(step, patch);
+      s.songSelected = stepId;
       return s;
     });
   },
@@ -980,6 +1074,15 @@ export const useStore = create<Store>((set, get) => ({
       return s;
     });
   },
+  setSolo: (track, solo) => {
+    void get().command({ type: 'set_mutes', solo: { [track]: solo } }, (s) => {
+      const t = s.tracks.find((x) => x.id === track);
+      if (t) t.solo = solo;
+      const seq = s.sequences.find((q) => q.id === s.transport.sequence);
+      if (seq) seq.solos[track] = solo;
+      return s;
+    });
+  },
   clearMutes: () => {
     void get().command({ type: 'clear_mutes' }, (s) => {
       for (const t of s.tracks) t.mute = false;
@@ -988,13 +1091,21 @@ export const useStore = create<Store>((set, get) => ({
       return s;
     });
   },
-  addAutomationPoint: (track, param, tick, value) => {
+  addAutomationPoint: (track, param, tick, value, name, type, owner) => {
     void get().command(
-      { type: 'add_automation_point', track, param, tick, value },
+      { type: 'add_automation_point', track, param, tick, value,
+        ...(name ? { name } : {}), ...(type ? { type } : {}),
+        ...(owner ? { owner } : {}) },
       (s) => {
         const t = s.tracks.find((x) => x.id === track);
         if (t) {
-          t.automation.push({ id: newNoteId(), param, tick, value });
+          t.automation.push({
+            id: newNoteId(), param,
+            name: name || param,
+            type: type || 'unknown',
+            owner: owner || 'unknown',
+            tick, value,
+          });
           t.automation.sort((a, b) => a.tick - b.tick);
         }
         return s;
@@ -1011,6 +1122,29 @@ export const useStore = create<Store>((set, get) => ({
         t.automation = t.automation.filter(
           (a) => !(a.tick >= startTick && a.tick < endTick
             && (!param || a.param === param)));
+      }
+      return s;
+    });
+  },
+  previewAutomationErase: (track, param, startTick, endTick) => {
+    void get().command({
+      type: 'preview_automation_erase', track, param, startTick, endTick,
+    }, (s) => s).then((res) => {
+      const r = res?.result && typeof res.result === 'object'
+        ? res.result as Record<string, unknown> : null;
+      get().note(r
+        ? `Erase preview: ${String(r.pointsWouldErase ?? '?')} of ${String(r.pointsRemaining ?? '?')} ${param} points would erase (nothing applied).`
+        : 'Erase preview refused by the service.');
+    });
+  },
+  clearAutomationLane: (track, param) => {
+    void get().command({
+      type: 'clear_automation', confirm: true, track, param,
+    }, (s) => {
+      const t = s.tracks.find((x) => x.id === track);
+      if (t) {
+        t.automation = t.automation.filter(
+          (a) => param && a.param !== param);
       }
       return s;
     });
@@ -1076,17 +1210,24 @@ export const useStore = create<Store>((set, get) => ({
         bankPollBusy = true;
         sendCommand(get().unitUrl, { type: 'get_pad_bank' })
           .then((result) => {
-            const detail = result.result as { letter?: string; held?: boolean } | undefined;
+            const detail = result.result as { letter?: string; held?: boolean;
+              watchdog?: string; disconnected?: boolean } | undefined;
             if (!result.ok || !detail?.letter) return;
             const current = get().state.padBank;
             const letter = /^[A-H]$/.test(detail.letter) ? detail.letter : 'unknown';
             const held = detail.held === true;
-            if (current.letter !== letter || current.held !== held) {
+            const watchdog = detail.watchdog === 'disconnected-fail-closed'
+              ? 'disconnected-fail-closed' : 'connected';
+            const disconnected = detail.disconnected === true;
+            if (current.letter !== letter || current.held !== held
+              || current.watchdog !== watchdog || current.disconnected !== disconnected) {
               set((s) => ({ state: { ...s.state, padBank: {
-                letter, held,
-                source: letter === 'unknown'
-                  ? 'unknown: no stock bank-letter LED seen yet'
-                  : 'device-led: stock TX controllers 57-64 A-H',
+                letter, held, watchdog, disconnected,
+                source: disconnected
+                  ? 'disconnected: surface state stale, fail-closed; bank letter not trusted until surface state returns'
+                  : letter === 'unknown'
+                    ? 'unknown: no stock bank-letter LED seen yet'
+                    : 'device-led: stock TX controllers 57-64 A-H',
               } } }));
             }
           })
