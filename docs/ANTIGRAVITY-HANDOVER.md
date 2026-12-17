@@ -86,3 +86,15 @@ OpenCode 0.3.34 commit: f3aeb8661df531c9d1a5f42f8b38183a2bd9c86b
 
 See docs/DECISIONS-20261218.md for full decisions.
 Key decisions: Rubber Band warp main plus Signalsmith fallback; on-unit stems Spleeter/HT-Demucs both included; Companion stems Spleeter/HT-Demucs/SCNet/Open-Unmix; kit all layers; kit missing partial load; .xpn unpack/list/load; keygroup-to-pads; .sxq preview/load; expansion scan EXPANSIONS+Kit Home+current folder; FLAC/MP3 native first/decode preview/fallback WAV; File DFOS-style Trash never permanent.
+
+
+## Packaging root cause 0.3.36, 18 Dec 2026
+
+- Antigravity Windows packaging produced CRLF line endings in Linux boot scripts.
+- Installed autorun.sh and supervisor scripts had CRLF.
+- Kramer answered Yes, no Wingman logo appeared, supervisor did not start, HTTPS API did not answer, logs had no new boot entry.
+- Root cause: MPC Sample Linux shell expects LF only; CRLF can make shell treat carriage return as part of command/path/name.
+- Second fault: card zip entries used Windows backslash paths, unit unzip created flat files with backslashes in names.
+- Permanent rule for next run: force LF for all .sh and .conf files in repo, staging, package; zip entries must use forward slash paths only; verify package by listing zip entries and checking staged autorun.sh/scripts for CR bytes before reporting build ready.
+- Required checks: no CR byte in autorun.sh, WingmanQOL/scripts/*.sh, settings.conf, mod-pins.conf, supervisor.conf, hook-points.conf, firmware-pins.conf; zip listing must show WingmanQOL/companion/index.html with forward slashes, never WingmanQOL\companion\index.html.
+- .gitattributes now forces *.sh and *.conf to LF.
