@@ -321,3 +321,55 @@ export async function startDefaultBrowserAudio(force = false): Promise<BrowserAu
   }
   return browserAudioState;
 }
+
+/** Decode browser-supported audio (FLAC/MP3/WAV/OGG) via WebAudio and
+ * encode as 16-bit PCM WAV for ProjectData upload + waveform preview. */
+export async function decodeAndEncodeWav(rawBytes: ArrayBuffer): Promise<{
+  wavBytes: Uint8Array;
+  sampleRate: number;
+  channels: number;
+  durationSec: number;
+  peaks: number[];
+}> {
+  const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  const ctx = new Ctx();
+  try {
+    const decoded = await ctx.decodeAudioData(rawBytes.slice(0));
+    const channels = Math.min(2, decoded.numberOfChannels);
+    const frames = decoded.length;
+    const sampleRate = decoded.sampleRate;
+    const totalSamples = frames * channels;
+    const byteLen = 44 + totalSamples * 2;
+    const buf = new ArrayBuffer(byteLen);
+    const view = new DataView(buf);
+    const writeStr = (off: number, s: string) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+    writeStr(0, 'RIFF'); view.setUint32(4, 36 + totalSamples * 2, true);
+    writeStr(8, 'WAVE'); writeStr(12, 'fmt '); view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true); view.setUint16(22, channels, true);
+    view.setUint32(24, sampleRate, true); view.setUint32(28, sampleRate * channels * 2, true);
+    view.setUint16(32, channels * 2, true); view.setUint16(34, 16, true);
+    writeStr(36, 'data'); view.setUint32(40, totalSamples * 2, true);
+    const chData = Array.from({ length: channels }, (_, c) => decoded.getChannelData(c));
+    let outIdx = 44;
+    for (let i = 0; i < frames; i++) {
+      for (let c = 0; c < channels; c++) {
+        const clamped = Math.max(-1, Math.min(1, chData[c][i]));
+        view.setInt16(outIdx, Math.round(clamped * 32767), true);
+        outIdx += 2;
+      }
+    }
+    const peaks: number[] = [];
+    const mono = chData[0];
+    const bins = 64;
+    for (let b = 0; b < bins; b++) {
+      const s0 = Math.floor((b * frames) / bins);
+      const s1 = Math.max(s0 + 1, Math.floor(((b + 1) * frames) / bins));
+      let pk = 0;
+      for (let i = s0; i < s1 && i < frames; i++) pk = Math.max(pk, Math.abs(mono[i]));
+      peaks.push(pk);
+    }
+    return { wavBytes: new Uint8Array(buf), sampleRate, channels, durationSec: decoded.duration, peaks };
+  } finally {
+    await ctx.close().catch(() => undefined);
+  }
+}

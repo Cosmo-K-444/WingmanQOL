@@ -21,6 +21,8 @@ add_library(wingman_core STATIC
   src/phase3.cpp
   src/dsp.cpp
   src/feedback.cpp
+  src/media_ops.cpp
+  src/wingman0336.cpp
   src/server.cpp
   src/midi.cpp
   src/remote_screen.cpp

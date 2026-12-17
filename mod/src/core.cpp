@@ -121,6 +121,36 @@ bool PathGuard::writeAllowedRelative(const std::string& n) const {
   if (endsWith(n, kSidecarExtension)) return true;  // project sidecar
   return false;
 }
+std::string PathGuard::deleteRefusalReason(
+    const std::string& rel, const std::string& loadedProjectRel) const {
+  auto norm = normaliseRelative(rel);
+  if (!norm || norm->empty())
+    return "delete refused: invalid or root path cannot be deleted";
+  const std::string& n = *norm;
+  if (n == "autorun" || n == "autorun.sh" || n == "autorun/autorun.sh")
+    return "delete refused: root autorun files are protected";
+  if (n == modRel_ || n.rfind(modRel_ + "/", 0) == 0)
+    return "delete refused: active WingmanQOL mod folder cannot be deleted";
+  std::string firstSeg = n.substr(0, n.find('/'));
+  if (!firstSeg.empty() && firstSeg[0] == '.')
+    return "delete refused: system/hidden entries are protected";
+  if (firstSeg == "System" || firstSeg == "system" || firstSeg == "Factory")
+    return "delete refused: stock system paths are protected";
+  if (!loadedProjectRel.empty()) {
+    auto lp = normaliseRelative(loadedProjectRel);
+    if (lp && !lp->empty()) {
+      std::string lpDir = *lp;
+      size_t slash = lpDir.find_last_of('/');
+      if (slash != std::string::npos) lpDir = lpDir.substr(0, slash);
+      if (n == *lp || n == lpDir ||
+          (!lpDir.empty() && lpDir.rfind(n + "/", 0) == 0) ||
+          n.rfind(lpDir + "/", 0) == 0) {
+        return "delete refused: loaded project folder or parent cannot be deleted";
+      }
+    }
+  }
+  return "";
+}
 std::optional<std::string> PathGuard::resolveWrite(const std::string& rel) const {
   auto norm = normaliseRelative(rel);
   if (!norm || !writeAllowedRelative(*norm)) return std::nullopt;
@@ -251,6 +281,38 @@ std::optional<std::string> InternalGuard::resolveRead(const std::string& rel) co
   std::string abs = root_ + "/" + *norm;
   if (!underInternalRoot(root_, abs)) return std::nullopt;
   return abs;
+}
+bool InternalGuard::importFolderAllowed(const std::string& rel) const {
+  auto norm = normalise(rel);
+  if (!norm || norm->empty()) return false;
+  if (startsWithFolder(*norm, "TempProjects")) return false;
+  return allowedReadFolder(*norm);
+}
+std::string InternalGuard::deleteRefusalReason(
+    const std::string& rel, const std::string& loadedProjectRel) const {
+  auto norm = normalise(rel);
+  if (!norm || norm->empty())
+    return "internal delete refused: /data root cannot be deleted";
+  const std::string& n = *norm;
+  if (!allowedReadFolder(n))
+    return "internal delete refused: system/TempProjects/unlisted /data paths are protected";
+  if (n == "Projects" || n == "Samples" || n == "User" || n == "MPC-Sample" ||
+      n == "MPC-Sample/Projects" || n == "MPC-Sample/Samples" || n == "WingmanQOL")
+    return "internal delete refused: top-level user-area folder is protected";
+  if (!loadedProjectRel.empty()) {
+    auto lp = normalise(loadedProjectRel);
+    if (lp && !lp->empty()) {
+      std::string lpDir = *lp;
+      size_t slash = lpDir.find_last_of('/');
+      if (slash != std::string::npos) lpDir = lpDir.substr(0, slash);
+      if (n == *lp || n == lpDir ||
+          (!lpDir.empty() && lpDir.rfind(n + "/", 0) == 0) ||
+          n.rfind(lpDir + "/", 0) == 0) {
+        return "internal delete refused: loaded project folder or parent cannot be deleted";
+      }
+    }
+  }
+  return "";
 }
 std::optional<std::string> InternalGuard::resolveWrite(const std::string& rel) const {
   auto norm = normalise(rel);
@@ -442,6 +504,19 @@ std::vector<HookPoint> defaultHookTable() {
       {"transport", "play-stop", false, 0, 0},
       {"pads", "trigger-pad", false, 0, 0},
       {"project", "save-load", false, 0, 0},
+      {"song", "arrange-state", false, 0, 0},
+      {"song", "dfos-overlay", false, 0, 0},
+      {"tracks", "timeline-edit", false, 0, 0},
+      {"sequence", "transform-write", false, 0, 0},
+      {"sample", "engine-edit", false, 0, 0},
+      {"chop", "assign-extract", false, 0, 0},
+      {"sample-select", "kit-assign", false, 0, 0},
+      {"mixer", "engine-control", false, 0, 0},
+      {"padfx", "engine-control", false, 0, 0},
+      {"sample-record", "audio-engine", false, 0, 0},
+      {"seq-record", "overdub-overlay", false, 0, 0},
+      {"feedback", "audio-tap", false, 0, 0},
+      {"feedback", "route-stop", false, 0, 0},
   };
 }
 void FeatureRegistry::addHook(const HookPoint& hook) {

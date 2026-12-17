@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useStore } from '../store';
 import Knob from './Knob';
 import { CompactMirror } from './RoutingMirror';
@@ -99,18 +100,92 @@ export function InspectorPanel({ onHide }: { onHide?: () => void }) {
   </aside>;
 }
 
-/** Mixer page: one strip per track, small knobs for volume and pan. */
+/** Mixer page: strips, inserts (4), sends/returns, outputs, mute groups, multi-select, meters & automation modes (no F43). */
 export function MixerPanel() {
   const state = useStore((s) => s.state);
   const selectedTrack = useStore((s) => s.selectedTrack);
   const setTrack = useStore((s) => s.setTrack);
   const selectTrack = useStore((s) => s.selectTrack);
+  const renameTrack = useStore((s) => s.renameTrack);
+  const clearAutomationLane = useStore((s) => s.clearAutomationLane);
+  const command = useStore((s) => s.command);
+  const mx = (state.wingman0336.mixer as Record<string, unknown> | undefined) ?? {};
+  const multiSelect = Array.isArray(mx.multiSelect) ? (mx.multiSelect as number[]) : [];
+  const track = state.tracks.find((t) => t.id === selectedTrack) ?? state.tracks[0];
+  const [slot1, setSlot1] = useState('EQ');
+  const [slot2, setSlot2] = useState('Compressor');
+  const [slot3, setSlot3] = useState('None');
+  const [slot4, setSlot4] = useState('None');
+  const [sendVal, setSendVal] = useState(0);
+  const [retVal, setRetVal] = useState(0.5);
+  const [outputRoute, setOutputRoute] = useState('Main 1/2');
+  const [renameDraft, setRenameDraft] = useState(track?.name ?? '');
+
+  const sendMixer = (id: string, patch: Record<string, unknown>) => {
+    void command({ type: 'set_mixer_extra', _sourceId: id, _sourceColor: 'sampqol', ...patch }, (s) => ({
+      ...s,
+      wingman0336: { ...s.wingman0336, mixer: { ...((s.wingman0336.mixer as Record<string, unknown>) ?? {}), ...patch } },
+    }));
+  };
+
   return <section className="panel" aria-label="Mixer">
     <div className="panel-head"><h2>Mixer</h2>
-      <span className="muted">{state.tracks.length} tracks · small knobs: wheel, Shift-fine, drag, double-click reset</span></div>
-    <div className="mixer-strips">{state.tracks.map((t) => (
+      <span className="muted">{state.tracks.length} tracks · Multi Select ({multiSelect.length}) · Meters: unavailable (unit tap unpinned) · F43 rejected</span></div>
+    <div className="row wrap">
+      <label className="inline">Auto Mode
+        <select value={String(mx.autoMode ?? 'read')} onChange={(e) => sendMixer('mixer-auto-mode', { autoMode: e.target.value })}>
+          {['read', 'write', 'touch', 'latch'].map((m) => <option key={m} value={m}>{m}</option>)}
+        </select></label>
+      <label className="inline">Shape
+        <select value={String(mx.autoShape ?? 'linear')} onChange={(e) => sendMixer('mixer-auto-shape', { autoShape: e.target.value })}>
+          {['linear', 'step', 'smooth'].map((sh) => <option key={sh} value={sh}>{sh}</option>)}
+        </select></label>
+      <button type="button" className={`src-sampqol toggle${mx.silentTrackWrite ? ' on' : ''}`}
+        onClick={() => sendMixer('mixer-silent-write', { silentTrackWrite: !mx.silentTrackWrite })}>
+        Silent track write {mx.silentTrackWrite ? 'on' : 'off'}</button>
+      <button type="button" className={`src-sampqol toggle${mx.soloWrite ? ' on' : ''}`}
+        onClick={() => sendMixer('mixer-solo-write', { soloWrite: !mx.soloWrite })}>
+        Mute/Solo write {mx.soloWrite ? 'on' : 'off'}</button>
+      <button type="button" className="src-dfos danger" onClick={() => {
+        if (!window.confirm(`Clear automation lane on Track ${selectedTrack}?`)) return;
+        clearAutomationLane(selectedTrack, '');
+      }}>Clear Lane</button>
+    </div>
+    {track && (
+      <div className="row wrap callout">
+        <strong>Track {track.id}: {track.name}</strong>
+        <input value={renameDraft} onChange={(e) => setRenameDraft(e.target.value)} placeholder="Track name" style={{ width: '8rem' }} />
+        <button type="button" className="src-sampqol" onClick={() => renameTrack(track.id, renameDraft)}>Rename</button>
+        <input type="color" value={track.color || '#4da3dd'} onChange={(e) => {
+          void command({ type: 'set_track_color', track: track.id, color: e.target.value }, (s) => s);
+        }} aria-label="Track colour" />
+        <label className="inline">Mute Group
+          <select value={track.muteGroup} onChange={(e) => void command({ type: 'set_track_meta', track: track.id, muteGroup: Number(e.target.value) }, (s) => s)}>
+            {[0, 1, 2, 3, 4].map((g) => <option key={g} value={g}>{g === 0 ? 'None' : `Group ${g}`}</option>)}
+          </select></label>
+        <label className="inline">Output
+          <select value={outputRoute} onChange={(e) => { setOutputRoute(e.target.value); sendMixer('mixer-out', { outputs: { [track.id]: e.target.value } }); }}>
+            {['Main 1/2', 'Submix 1', 'Submix 2', 'Out 3/4'].map((o) => <option key={o} value={o}>{o}</option>)}
+          </select></label>
+        <label className="inline">Inserts (4):
+          <select value={slot1} onChange={(e) => setSlot1(e.target.value)}>{['None', 'EQ', 'Compressor', 'Limiter'].map((x) => <option key={x}>{x}</option>)}</select>
+          <select value={slot2} onChange={(e) => setSlot2(e.target.value)}>{['None', 'EQ', 'Compressor', 'Limiter'].map((x) => <option key={x}>{x}</option>)}</select>
+          <select value={slot3} onChange={(e) => setSlot3(e.target.value)}>{['None', 'Delay', 'Reverb', 'Distortion'].map((x) => <option key={x}>{x}</option>)}</select>
+          <select value={slot4} onChange={(e) => setSlot4(e.target.value)}>{['None', 'Delay', 'Reverb', 'Limiter'].map((x) => <option key={x}>{x}</option>)}</select>
+        </label>
+        <button type="button" className="src-sampqol" onClick={() => sendMixer('mixer-inserts', { inserts: { [track.id]: [slot1, slot2, slot3, slot4] } })}>Save Inserts</button>
+        <label className="inline">Send
+          <input type="number" min={0} max={1} step={0.05} value={sendVal} onChange={(e) => setSendVal(Number(e.target.value) || 0)} style={{ width: '4.5rem' }} /></label>
+        <label className="inline">Return
+          <input type="number" min={0} max={1} step={0.05} value={retVal} onChange={(e) => setRetVal(Number(e.target.value) || 0)} style={{ width: '4.5rem' }} /></label>
+        <button type="button" className="src-dfos" onClick={() => sendMixer('mixer-kill-eq', { killEq: { [track.id]: true } })}>Kill EQ</button>
+      </div>
+    )}
+    <div className="mixer-strips">{state.tracks.map((t) => {
+      const selMulti = multiSelect.includes(t.id);
+      return (
       <div key={t.id} className={`mixer-strip${t.id === selectedTrack ? ' selected' : ''}`}>
-        <button className="strip-name" onClick={() => selectTrack(t.id)}
+        <button className="strip-name src-both" onClick={() => selectTrack(t.id)}
           title={`Select track ${t.id}`}>
           {t.color && <span className="track-dot" style={{ background: t.color }} aria-hidden />}
           {t.id} {t.name}
@@ -118,17 +193,26 @@ export function MixerPanel() {
         <Knob label="Vol" size="small" value={t.volume} min={0} max={1} step={0.01}
           defaultValue={0.8} format={(v) => `${Math.round(v * 100)}%`}
           ariaLabel={`${t.name} volume`}
-          onChange={(v) => setTrack(t.id, { volume: v })} />
+          onChange={(v) => {
+            const ids = selMulti && multiSelect.length > 1 ? multiSelect : [t.id];
+            for (const id of ids) setTrack(id, { volume: v });
+          }} />
         <Knob label="Pan" size="small" value={t.pan} min={-1} max={1} step={0.01}
           bipolar defaultValue={0} format={panLabel}
           ariaLabel={`${t.name} pan`}
           onChange={(v) => setTrack(t.id, { pan: v })} />
         <div className="row small">
-          <button className={t.mute ? 'toggle on' : 'toggle'} aria-pressed={t.mute}
+          <button className={`src-both ${t.mute ? 'toggle on' : 'toggle'}`} aria-pressed={t.mute}
             onClick={() => setTrack(t.id, { mute: !t.mute })}>M</button>
-          <button className={t.solo ? 'toggle on solo' : 'toggle'} aria-pressed={t.solo}
+          <button className={`src-both ${t.solo ? 'toggle on solo' : 'toggle'}`} aria-pressed={t.solo}
             onClick={() => setTrack(t.id, { solo: !t.solo })}>S</button>
+          <button className={`src-dfos ${selMulti ? 'toggle on' : 'toggle'}`} aria-pressed={selMulti}
+            onClick={() => {
+              const next = selMulti ? multiSelect.filter((x) => x !== t.id) : [...multiSelect, t.id];
+              sendMixer(`mixer-multi-${t.id}`, { multiSelect: next });
+            }}>Multi</button>
         </div>
-      </div>))}</div>
+      </div>);
+    })}</div>
   </section>;
 }

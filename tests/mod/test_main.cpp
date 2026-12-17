@@ -3085,6 +3085,96 @@ int main() {
     fs::remove_all(root);
   }
 
+  // ---- 0.3.36 consolidated features: File Trash, Kits, Overdub, F43, BlackBox
+  {
+    CHECK(std::string(kModVersion) == "0.3.36", "version is 0.3.36");
+    fs::path card = fs::temp_directory_path() / "wingman-0336-test";
+    fs::remove_all(card);
+    fs::create_directories(card / "WingmanQOL" / "logs" / "crashes");
+    fs::create_directories(card / "Projects" / "Demo");
+    fs::create_directories(card / "EXPANSIONS" / "MyPack");
+    { std::ofstream o(card / "Projects" / "Demo" / "beat.wav"); o << "x"; }
+    { std::ofstream o(card / "Projects" / "Demo" / "beat.wav.wmqol"); o << "{}"; }
+    { std::ofstream o(card / "autorun.sh"); o << "#!/bin/sh\n"; }
+    {
+      std::ofstream o(card / "EXPANSIONS" / "MyPack" / "Expansion.xml");
+      o << "<Expansion><Title>My Pack</Title><Manufacturer>Kramer</Manufacturer></Expansion>";
+    }
+    {
+      std::ofstream o(card / "EXPANSIONS" / "MyPack" / "TestKit.xpm");
+      o << "<MPCVObject><Program type=\"Drum\"><ProgramName>TestKit</ProgramName>"
+           "<Instrument number=\"1\"><ZonePlay>2</ZonePlay><Layer><SampleName>kick</SampleName>"
+           "<SampleFile>kick.wav</SampleFile><VelStart>0</VelStart><VelEnd>127</VelEnd>"
+           "<RootNote>36</RootNote></Layer></Instrument></Program></MPCVObject>";
+    }
+    // Create 7 dummy crash files -> retention cap is max 5.
+    for (int i = 1; i <= 7; ++i) {
+      std::ofstream c(card / "WingmanQOL" / "logs" / "crashes" / ("dump-" + std::to_string(i) + ".dmp"));
+      c << "dmp";
+    }
+    PathGuard pg(card.string());
+    InternalGuard ig((card / "missing-int").string());
+
+    Json dumps = fileops::listCrashDumps(pg);
+    CHECK(dumps.getBool("ok") && dumps.find("dumps")->arr.size() == 5,
+          "0.3.36: crash dump retention keeps max 5 dumps");
+
+    Json refusedAuto = fileops::deleteToTrash(pg, ig, "card", "autorun.sh", "", true);
+    CHECK(!refusedAuto.getBool("ok"), "0.3.36: root autorun.sh protected from delete");
+
+    Json refusedProj = fileops::deleteToTrash(pg, ig, "card", "Projects/Demo", "Projects/Demo/song.xpj", true);
+    CHECK(!refusedProj.getBool("ok"), "0.3.36: loaded project folder protected from delete");
+
+    Json trashed = fileops::deleteToTrash(pg, ig, "card", "Projects/Demo/beat.wav", "", true);
+    CHECK(trashed.getBool("ok"), "0.3.36: file moved to DFOS Trash");
+    CHECK(!fs::exists(card / "Projects" / "Demo" / "beat.wav"), "0.3.36: trashed file removed from original path");
+
+    Json restored = fileops::restoreFromTrash(pg, ig, trashed.getString("id"), true, false);
+    CHECK(restored.getBool("ok") && fs::exists(card / "Projects" / "Demo" / "beat.wav"),
+          "0.3.36: restore brings file back from Trash");
+
+    Json exp = media::scanExpansions(card.string(), "", "", "Kits");
+    CHECK(exp.getBool("ok") && exp.find("expansions")->arr.size() == 1 &&
+          exp.find("items")->arr.size() == 1, "0.3.36: scans Expansion.xml & .xpm");
+
+    Json kit = media::inspectKitOrKeygroup(
+        (card / "EXPANSIONS" / "MyPack" / "TestKit.xpm").string(),
+        "EXPANSIONS/MyPack/TestKit.xpm", card.string(), "");
+    CHECK(kit.getBool("ok") && kit.getNumber("missingCount") == 1 &&
+          kit.find("pads")->arr[0].getString("layerMode") == "cycle",
+          "0.3.36: kit inspection preserves cycle layer and reports missing sample");
+
+    StateModel sm;
+    Json rejF43 = sm.applyCommand([]() { Json j = Json::makeObject(); j.set("command", Json::makeString("f43_macro")); return j; }());
+    CHECK(!rejF43.getBool("ok"), "0.3.36: F43 rejected");
+
+    Json emptyPass = sm.applyCommand([]() {
+      Json j = Json::makeObject(); j.set("command", Json::makeString("finish_overdub_pass"));
+      j.set("notesRecorded", Json::makeNumber(0)); return j;
+    }());
+    CHECK(emptyPass.getBool("ok") && !emptyPass.find("result")->getBool("createdTrack"),
+          "0.3.36: empty overdub pass creates no track");
+
+    sm.applyCommand([]() {
+      Json j = Json::makeObject(); j.set("command", Json::makeString("toggle_overdub_new_track"));
+      j.set("enabled", Json::makeBool(true)); return j;
+    }());
+    Json notedPass = sm.applyCommand([]() {
+      Json j = Json::makeObject(); j.set("command", Json::makeString("finish_overdub_pass"));
+      j.set("notesRecorded", Json::makeNumber(3)); return j;
+    }());
+    CHECK(notedPass.getBool("ok") && notedPass.find("result")->getBool("createdTrack"),
+          "0.3.36: noted overdub pass creates copied name+number track");
+
+    Json stemFail = sm.applyCommand([]() {
+      Json j = Json::makeObject(); j.set("command", Json::makeString("start_stem_job"));
+      j.set("engine", Json::makeString("ht-demucs")); return j;
+    }());
+    CHECK(!stemFail.getBool("ok"), "0.3.36: missing stem weights fail closed with plain reason");
+
+    fs::remove_all(card);
+  }
+
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

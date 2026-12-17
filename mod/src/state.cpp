@@ -295,6 +295,7 @@ StateModel::StateModel() {
   routing_.set("buffer", Json::makeNumber(256));
   routing_.set("preset", Json::makeString("default"));
   routing_.set("loopbackGuard", Json::makeBool(true));
+  initWingman0336Unlocked();
 }
 
 TrackState* StateModel::findTrack(int id) {
@@ -357,6 +358,7 @@ bool StateModel::writeSaveSnapshot(Logger* logger) const {
   doc.set("version", Json::makeNumber(Sidecar::kCurrentVersion));
   doc.set("phase2", phase2ToJsonUnlocked());
   doc.set("phase3", phase3ToJsonUnlocked());
+  doc.set("wingman0336", wingman0336ToJsonUnlocked());
   if (!writeFileAtomic(path, jsonSerialize(doc))) {
     if (logger) logger->error("snapshot: write failed: " + path);
     return false;
@@ -405,6 +407,9 @@ Json StateModel::toJson() const {
     j.set("solo", Json::makeBool(t.solo));
     j.set("color", Json::makeString(t.color));
     j.set("sample", Json::makeString(t.sample));
+    j.set("trackType", Json::makeString(t.trackType));
+    j.set("midiClock", Json::makeBool(t.midiClock));
+    j.set("muteGroup", Json::makeNumber(t.muteGroup));
     j.set("hasSample", Json::makeBool(trackHasSample(t)));
     j.set("noteCount", Json::makeNumber(static_cast<double>(t.notes.size())));
     j.set("notes", notes);
@@ -510,7 +515,13 @@ Json StateModel::toJson() const {
   state.set("quantize", quantizeToJsonUnlocked());
   state.set("midi", midiToJsonUnlocked());
   state.set("mod", mod);
-  state.set("jobs", Json::makeArray());
+  state.set("loadedProjectPath", Json::makeString(loadedProjectPath_));
+  state.set("wingman0336", wingman0336ToJsonUnlocked());
+  state.set("blackbox", blackBoxSummaryUnlocked());
+  if (wingman0336_.has("jobs") && wingman0336_.find("jobs")->isArray())
+    state.set("jobs", *wingman0336_.find("jobs"));
+  else
+    state.set("jobs", Json::makeArray());
   return state;
 }
 
@@ -1002,20 +1013,24 @@ bool StateModel::loadPhase2Json(const Json& phase2, std::string* error) {
 }
 
 void StateModel::writeToSidecar(Sidecar& sidecar) const {
-  // Only the phase2/phase3 keys are touched: unknown sidecar fields
+  // Only the phase2/phase3/wingman0336 keys are touched: unknown sidecar fields
   // are preserved verbatim.
   sidecar.doc().set("phase2", phase2ToJson());
   sidecar.doc().set("phase3", phase3ToJson());
+  std::lock_guard<std::mutex> lock(mutex_);
+  sidecar.doc().set("wingman0336", wingman0336ToJsonUnlocked());
 }
 bool StateModel::readFromSidecar(const Sidecar& sidecar, std::string* error) {
   const Json* phase2 = sidecar.doc().find("phase2");
   const Json* phase3 = sidecar.doc().find("phase3");
-  if (!phase2 && !phase3) {
+  const Json* w36 = sidecar.doc().find("wingman0336");
+  if (!phase2 && !phase3 && !w36) {
     if (error) *error = "sidecar has no phase2 model";
     return false;
   }
   if (phase2 && !loadPhase2Json(*phase2, error)) return false;
   if (phase3 && !loadPhase3Json(*phase3, error)) return false;
+  if (w36 && !loadWingman0336Json(*w36, error)) return false;
   return true;
 }
 
@@ -1582,8 +1597,9 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
     } else if (name == "load_project") {
       reason = kProjectReason;
       if (needConfirm()) {
-        if (cmd.getString("path", "").empty()) { ok = false; error = "path required"; }
-        else modelUpdated = true;
+        std::string p = cmd.getString("path", "");
+        if (p.empty()) { ok = false; error = "path required"; }
+        else { loadedProjectPath_ = p; modelUpdated = true; }
       }
     } else if (name == "save_project") {
       reason = kProjectReason;
@@ -2159,7 +2175,10 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
       }
       result.set("aliasOf", Json::makeString(name));
     }
-    else if (!applyPhase3Command(cmd, name, ok, applied, modelUpdated,
+    else if (!applyWingman0336Command(cmd, name, ok, applied, modelUpdated,
+                                      reason, error, warning, result,
+                                      hasResult) &&
+             !applyPhase3Command(cmd, name, ok, applied, modelUpdated,
                                  reason, error, warning, result, hasResult)) {
       ok = false;
       error = "unknown command: " + name;

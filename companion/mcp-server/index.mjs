@@ -132,6 +132,49 @@ export const TOOLS = [
   ['set_midi_settings', 'MIDI settings are auto-detected from the ALSA route; reports the detected route status.', obj()],
   ['set_note_probability', 'F04 set note probability 0-1 on the selection or one note (0 mutes the note). Destructive: needs confirm:true. preview:true reports the would-be change.', obj({ track: int, probability: num, startTick: int, endTick: int, noteId: int, confirm, preview: bool }, ['track', 'probability'])],
   ['update_song_step', 'F17 update one song step: repeats, hold, tempoBpm (0 = follow transport), mode (loop/once), sequence; sets selected step.', obj({ songStepId: int, repeats: int, hold: bool, tempoBpm: int, mode: str, sequence: int }, ['songStepId'])],
+  // 0.3.36 File (DFOS Trash/Snapshots/Expansions) & Extended Page Tools
+  ['explode_track', 'Explode track notes into per-pad tracks. Destructive: needs confirm:true.', obj({ track: int, confirm }, ['track'])],
+  ['set_track_meta', 'Set trackType (drum/keygroup/plugin/midi/cv/audio), midiClock, muteGroup.', obj({ track: int, trackType: str, midiClock: bool, muteGroup: int }, ['track'])],
+  ['set_sequence_extra', 'Set sequence bank A-H, tempoMode (seq/global), stepEdit, locators.', obj({ bank: str, tempoMode: str, stepEdit: bool })],
+  ['capture_sequence_state', 'Capture sequence state into sidecar.', obj()],
+  ['recall_sequence_state', 'Recall sequence state from sidecar.', obj()],
+  ['set_chop_128', 'Update 128-slice A-H chop config/slices.', obj({ mode: str, threshold: num, link: bool })],
+  ['chop_extract', 'Extract chopped slices to pad assignments. Destructive: needs confirm:true.', obj({ confirm })],
+  ['chop_assign_all', 'Assign all chopped slices across banks A-H. Destructive: needs confirm:true.', obj({ confirm })],
+  ['chop_remap', 'Remap chopped slices to pads/banks.', obj()],
+  ['start_sample_job', 'Start sample warp/process job (wingman-dsp/rubberband-r2/r3/signalsmith).', obj({ engine: str, pad: int, destructive: bool, confirm }, ['engine'])],
+  ['start_stem_job', 'Start stem separation job (spleeter/ht-demucs/scnet/open-unmix).', obj({ engine: str, target: str, pad: int }, ['engine'])],
+  ['cancel_sample_job', 'Cancel a sample/stem job.', obj({ jobId: str }, ['jobId'])],
+  ['set_sample_select', 'Set Sample Select prefs, pool, tags, homeFolder.', obj({ homeFolder: str, hideAutorun: bool })],
+  ['match_key_apply', 'Compute/apply Match Key semitone shift to pad.', obj({ pad: int, targetNote: str, semitones: int, detectedKey: str, autoWarp: bool })],
+  ['load_kit', 'Load Kit (.xpm) into model with missing-pad clearing. Destructive: needs confirm:true.', obj({ path: str, confirm }, ['path'])],
+  ['load_keygroup', 'Load Keygroup into pads. Destructive: needs confirm:true.', obj({ path: str, confirm }, ['path'])],
+  ['load_sxq', 'Load demo .sxq sequence. Destructive: needs confirm:true.', obj({ path: str, confirm }, ['path'])],
+  ['load_pad_bank', 'Load pad bank A-H. Destructive: needs confirm:true.', obj({ bank: str, confirm }, ['bank'])],
+  ['set_mixer_extra', 'Set Mixer inserts, sends, returns, outputs, multiSelect, autoMode/Shape.', obj({ autoMode: str, autoShape: str })],
+  ['set_pad_fx', 'Set Pad FX stack (max 4), latch, fixedFader, flexBeat, hides.', obj({ latch: bool, fixedFader: bool, flexBeat: bool, amount: num })],
+  ['print_pad_fx', 'Print Pad FX into pad. Destructive: needs confirm:true.', obj({ pad: int, confirm })],
+  ['print_knob_fx', 'Print Knob FX into pad. Destructive: needs confirm:true.', obj({ pad: int, confirm })],
+  ['remove_pad_fx', 'Remove Pad FX stack. Destructive: needs confirm:true.', obj({ confirm })],
+  ['set_sample_record', 'Set Sample Record config (inputSource, thresholdDb, seqLengthBars, targetPad, toSeq, looper).', obj({ inputSource: str, thresholdDb: num, seqLengthBars: int, targetPad: int, toSeq: bool })],
+  ['sample_record_action', 'Trigger Sample Record action (arm/start/stop/flatten/keep/discard).', obj({ action: str, confirm }, ['action'])],
+  ['set_seq_record', 'Set Seq Record flags (trackMuteStaysOpen, perSeqMuteRecall, noteRepeatRate).', obj({ trackMuteStaysOpen: bool, perSeqMuteRecall: bool, noteRepeatRate: str })],
+  ['toggle_overdub_new_track', 'Toggle Overdub into new track (SHIFT+B1).', obj({ enabled: bool })],
+  ['finish_overdub_pass', 'Finish overdub pass with recorded note count.', obj({ notesRecorded: int }, ['notesRecorded'])],
+  ['tracks_full_choice', 'Handle Tracks Full choice (keep-current, stop, new-sequence).', obj({ choice: str }, ['choice'])],
+  ['trash_file', 'Move card/internal file or folder to DFOS Trash (refuses loaded project/system). Destructive: needs confirm:true.', obj({ root: str, path: str, confirm }, ['path'])],
+  ['list_trash', 'List DFOS Trash items.', obj()],
+  ['restore_trash', 'Restore item from DFOS Trash. Destructive: needs confirm:true.', obj({ id: str, overwrite: bool, confirm }, ['id'])],
+  ['rename_file', 'Rename card/internal file or folder (updates sidecars).', obj({ root: str, path: str, newName: str }, ['path', 'newName'])],
+  ['move_file', 'Move file or folder. Destructive: needs confirm:true.', obj({ root: str, src: str, dst: str, overwrite: bool, confirm }, ['src', 'dst'])],
+  ['copy_file', 'Copy file or folder.', obj({ root: str, src: str, dst: str, overwrite: bool }, ['src', 'dst'])],
+  ['mkdir_file', 'Create folder under card or internal user area.', obj({ root: str, path: str }, ['path'])],
+  ['list_snapshots', 'List Wingman safety snapshots.', obj()],
+  ['restore_snapshot', 'Restore snapshot into WingmanQOL/restored. Destructive: needs confirm:true.', obj({ name: str, confirm }, ['name'])],
+  ['scan_expansions', 'Scan EXPANSIONS, Kit Home, current & internal Kits.', obj({ current: str, kitHome: str })],
+  ['inspect_kit', 'Inspect .xpm kit/keygroup, .sxq sequence, or .xpn expansion.', obj({ root: str, path: str }, ['path'])],
+  ['unpack_xpn', 'Unpack .xpn expansion archive safely. Destructive: needs confirm:true.', obj({ path: str, dest: str, overwrite: bool, confirm }, ['path'])],
+  ['debug_blackbox', 'Read Debug Black Box telemetry & crash-dump inventory.', obj()],
 ].map(([name, description, inputSchema]) => ({ name, description, inputSchema }));
 
 export const PHASE3_TOOLS = new Set([
@@ -149,6 +192,15 @@ export const PHASE3_TOOLS = new Set([
   'update_song_step',
   // Envelope-preserving unit mapping for MIDI-applied commands:
   'play', 'stop', 'stop_all', 'trigger_pad', 'select_sequence', 'set_bpm',
+  // 0.3.36 extended commands:
+  'explode_track', 'set_track_meta', 'set_sequence_extra', 'capture_sequence_state',
+  'recall_sequence_state', 'set_chop_128', 'chop_extract', 'chop_assign_all',
+  'chop_remap', 'start_sample_job', 'start_stem_job', 'cancel_sample_job',
+  'set_sample_select', 'match_key_apply', 'load_kit', 'load_keygroup',
+  'load_sxq', 'load_pad_bank', 'set_mixer_extra', 'set_pad_fx', 'print_pad_fx',
+  'print_knob_fx', 'remove_pad_fx', 'set_sample_record', 'sample_record_action',
+  'set_seq_record', 'toggle_overdub_new_track', 'finish_overdub_pass',
+  'tracks_full_choice',
 ]);
 export const PHASE2_TOOLS = new Set([
   'rename_track', 'set_track_pan', 'duplicate_track', 'clear_track',
@@ -178,6 +230,21 @@ const DESTRUCTIVE = {
   erase_automation: 'erase_automation (removes automation points)',
   clear_automation: 'clear_automation (removes automation points)',
   set_note_probability: 'set_note_probability (rewrites note probabilities)',
+  explode_track: 'explode_track (splits track into per-pad tracks)',
+  chop_extract: 'chop_extract (overwrites pad slice assignments)',
+  chop_assign_all: 'chop_assign_all (overwrites pad assignments)',
+  load_kit: 'load_kit (overwrites pad kit assignment)',
+  load_keygroup: 'load_keygroup (overwrites pad keygroup assignment)',
+  load_sxq: 'load_sxq (loads sequence over target slot)',
+  load_pad_bank: 'load_pad_bank (overwrites bank pads)',
+  print_pad_fx: 'print_pad_fx (prints Pad FX audio)',
+  print_knob_fx: 'print_knob_fx (prints Knob FX audio)',
+  remove_pad_fx: 'remove_pad_fx (clears Pad FX stack)',
+  trash_file: 'trash_file (moves file/folder to DFOS Trash)',
+  restore_trash: 'restore_trash (restores Trash item)',
+  move_file: 'move_file (moves file/folder)',
+  restore_snapshot: 'restore_snapshot (restores snapshot)',
+  unpack_xpn: 'unpack_xpn (unpacks expansion archive)',
 };
 
 class ToolError extends Error {}
@@ -269,6 +336,19 @@ async function callUnitTool(name, args) {
       if (!r.ok) fail(`Upload failed (${r.status}) — if the file exists, retry with confirm:true.`);
       return { uploaded: args.path };
     }
+    case 'trash_file': return (await unit('/api/files/delete', { method: 'POST', body: JSON.stringify(args) })).json();
+    case 'list_trash': return (await unit('/api/files/trash')).json();
+    case 'restore_trash': return (await unit('/api/files/restore', { method: 'POST', body: JSON.stringify(args) })).json();
+    case 'rename_file': return (await unit('/api/files/rename', { method: 'POST', body: JSON.stringify(args) })).json();
+    case 'move_file': return (await unit('/api/files/move', { method: 'POST', body: JSON.stringify(args) })).json();
+    case 'copy_file': return (await unit('/api/files/copy', { method: 'POST', body: JSON.stringify(args) })).json();
+    case 'mkdir_file': return (await unit('/api/files/mkdir', { method: 'POST', body: JSON.stringify(args) })).json();
+    case 'list_snapshots': return (await unit('/api/files/snapshots')).json();
+    case 'restore_snapshot': return (await unit('/api/files/snapshot-restore', { method: 'POST', body: JSON.stringify(args) })).json();
+    case 'scan_expansions': return (await unit(`/api/files/scan-expansions?current=${encodeURIComponent(args.current || '')}&kitHome=${encodeURIComponent(args.kitHome || 'Kits')}`)).json();
+    case 'inspect_kit': return (await unit('/api/files/inspect-kit', { method: 'POST', body: JSON.stringify(args) })).json();
+    case 'unpack_xpn': return (await unit('/api/files/unpack-xpn', { method: 'POST', body: JSON.stringify(args) })).json();
+    case 'debug_blackbox': return (await unit('/api/debug/blackbox')).json();
     default: return unitCommand({ type: name, ...args });
   }
 }

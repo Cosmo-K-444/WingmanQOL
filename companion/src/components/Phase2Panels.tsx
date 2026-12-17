@@ -134,10 +134,24 @@ export function TrackViewPanel() {
             <input value={nameDraft} maxLength={40} onChange={(e) => setNameDraft(e.target.value)}
               aria-label={`New name for track ${track.id}`} />
           </label>
-          <button type="submit">Rename track</button>
+          <button type="submit" className="src-both">Rename track</button>
         </form>
-        <button type="button" onClick={() => duplicateTrack(track.id)}>Duplicate track</button>
-        <button type="button" className="danger" onClick={() => {
+        <label className="inline">Type
+          <select value={track.trackType} onChange={(e) => void useStore.getState().command({ type: 'set_track_meta', track: track.id, trackType: e.target.value }, (s) => s)}>
+            {['drum', 'keygroup', 'plugin', 'midi', 'cv', 'audio'].map((tp) => <option key={tp} value={tp}>{tp}</option>)}
+          </select>
+        </label>
+        <button type="button" className={`src-dfos toggle${track.midiClock ? ' on' : ''}`}
+          onClick={() => void useStore.getState().command({ type: 'set_track_meta', track: track.id, midiClock: !track.midiClock }, (s) => s)}>
+          MIDI clock {track.midiClock ? 'on' : 'off'}</button>
+        <button type="button" className="src-sampqol" onClick={() => duplicateTrack(track.id)}>Duplicate track</button>
+        <button type="button" className="src-sampqol" onClick={() => void useStore.getState().command({ type: 'copy_track_region', track: track.id }, (s) => s)}>Copy region</button>
+        <button type="button" className="src-sampqol" onClick={() => void useStore.getState().command({ type: 'paste_track_region', track: track.id }, (s) => s)}>Paste region</button>
+        <button type="button" className="src-sampqol" onClick={() => {
+          if (!window.confirm(`Explode track ${track.id} (${track.name}) notes into per-pad tracks?`)) return;
+          void useStore.getState().command({ type: 'explode_track', track: track.id, confirm: true }, (s) => s);
+        }}>Explode track</button>
+        <button type="button" className="src-dfos danger" onClick={() => {
           clearTrack(track.id);
         }}>Clear track</button>
       </div>
@@ -293,6 +307,21 @@ export function StepEditPanel() {
           step={0.1} defaultValue={1} format={(v) => `${v.toFixed(1)}×`}
           ariaLabel="Step grid zoom" onChange={setZoom} />
       </div>
+      <div className="row wrap">
+        <label className="inline">Seq Bank
+          <select value={String((useStore.getState().state.wingman0336.sequenceExtra as Record<string, unknown> | undefined)?.bank ?? 'A')}
+            onChange={(e) => void useStore.getState().command({ type: 'set_sequence_extra', bank: e.target.value }, (s) => s)}>
+            {['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'].map((b) => <option key={b} value={b}>{b}</option>)}
+          </select></label>
+        <label className="inline">Tempo Mode
+          <select value={String((useStore.getState().state.wingman0336.sequenceExtra as Record<string, unknown> | undefined)?.tempoMode ?? 'seq')}
+            onChange={(e) => void useStore.getState().command({ type: 'set_sequence_extra', tempoMode: e.target.value }, (s) => s)}>
+            <option value="seq">SEQ</option><option value="global">GBL</option>
+          </select></label>
+        <button type="button" className="src-dfos" onClick={() => void useStore.getState().addSongStep(useStore.getState().state.transport.sequence)}>Quick Add to Song</button>
+        <button type="button" className="src-sampqol" onClick={() => void useStore.getState().command({ type: 'capture_sequence_state' }, (s) => s)}>Capture State</button>
+        <button type="button" className="src-sampqol" onClick={() => void useStore.getState().command({ type: 'recall_sequence_state' }, (s) => s)}>Recall State</button>
+      </div>
       <p className="muted">
         {fold
           ? padsWithNotes.size > 0
@@ -438,15 +467,34 @@ export function SamplePanel() {
 
       <div className="row wrap">
         {([['loop', 'Loop'], ['reverse', 'Reverse'], ['normalize', 'Normalize']] as const).map(([key, label]) => (
-          <button key={key} type="button" className={smp[key] ? 'toggle on' : 'toggle'}
+          <button key={key} type="button" className={`src-both ${smp[key] ? 'toggle on' : 'toggle'}`}
             aria-pressed={smp[key]}
             onClick={() => setPadSample(pad.id, { [key]: !smp[key] })}>
             {label} {smp[key] ? 'on' : 'off'}
           </button>
         ))}
-        <button type="button" onClick={() => setPadSample(pad.id, { trimStart: 0, trimEnd: 1 })}>
+        <button type="button" className="src-sampqol" onClick={() => setPadSample(pad.id, { trimStart: 0, trimEnd: 1 })}>
           Reset trim
         </button>
+        <button type="button" className="src-sampqol danger" onClick={() => {
+          if (!window.confirm('Apply destructive sample process / trim to disk (takes snapshot first)?')) return;
+          void useStore.getState().command({ type: 'start_sample_job', engine: 'wingman-dsp', pad: pad.id, destructive: true, confirm: true }, (s) => s);
+        }}>Destructive Process (Wingman DSP)</button>
+      </div>
+      <div className="callout">
+        <strong>Warp &amp; Stems (Decisions 18 Dec 2026)</strong>
+        <div className="row wrap">
+          <button type="button" className="src-sampqol" onClick={() => void useStore.getState().command({ type: 'start_sample_job', engine: 'rubberband-r2', pad: pad.id }, (s) => s)}>Warp Rubber Band R2 (unit default — unbundled)</button>
+          <button type="button" className="src-sampqol" onClick={() => void useStore.getState().command({ type: 'start_sample_job', engine: 'rubberband-r3', pad: pad.id }, (s) => s)}>Warp Rubber Band R3 (PC/HQ — unbundled)</button>
+          <button type="button" className="src-sampqol" onClick={() => void useStore.getState().command({ type: 'start_sample_job', engine: 'signalsmith', pad: pad.id }, (s) => s)}>Warp Signalsmith (MIT — unbundled)</button>
+        </div>
+        <div className="row wrap">
+          <button type="button" className="src-sampqol" onClick={() => void useStore.getState().command({ type: 'start_stem_job', engine: 'ht-demucs', target: 'unit', pad: pad.id }, (s) => s)}>Unit Stems: HT-Demucs (MIT)</button>
+          <button type="button" className="src-sampqol" onClick={() => void useStore.getState().command({ type: 'start_stem_job', engine: 'spleeter', target: 'unit', pad: pad.id }, (s) => s)}>Unit Stems: Spleeter (MIT)</button>
+          <button type="button" className="src-sampqol" onClick={() => void useStore.getState().command({ type: 'start_stem_job', engine: 'scnet', target: 'companion', pad: pad.id }, (s) => s)}>Companion Stems: SCNet (ONNX WebGPU/WASM)</button>
+          <button type="button" className="src-sampqol" onClick={() => void useStore.getState().command({ type: 'start_stem_job', engine: 'open-unmix', target: 'companion', pad: pad.id }, (s) => s)}>Companion Stems: Open-Unmix (MIT)</button>
+        </div>
+        <p className="muted">External Rubber Band (GPLv2/commercial), Signalsmith (MIT), and ONNX stem model weights require separate installation; jobs fail closed with exact missing-engine status (no silent fallback).</p>
       </div>
       <p className="muted">Trim, loop, reverse, normalize, gain and tune edit the companion
         model and are sent as <code>set_sample_trim</code> / <code>set_sample_loop</code> /
@@ -551,9 +599,17 @@ export function ChopPanel() {
           step={10} defaultValue={120} format={(v) => `${Math.round(v)} ms`}
           onChange={(v) => setChop({ minSliceMs: Math.round(v) })} />
         <span className="row wrap">
-          <button type="button" disabled={chop.slices.length === 0} onClick={() => {
+          <button type="button" className="src-sampqol" disabled={chop.slices.length === 0} onClick={() => {
+            if (!window.confirm('Auto-assign slices across banks A–H (overwriting occupied pads if planned)?')) return;
             autoAssignChop(plan);
           }}>Auto-assign to pads</button>
+          <button type="button" className="src-dfos" disabled={chop.slices.length === 0} onClick={() => {
+            if (!window.confirm('Extract chopped slices (overwriting target pad assignments)?')) return;
+            void useStore.getState().command({ type: 'chop_extract', confirm: true }, (s) => s);
+          }}>Extract slices</button>
+          <button type="button" className={`src-dfos toggle${(useStore.getState().state.wingman0336.chop128 as Record<string, unknown> | undefined)?.link ? ' on' : ''}`}
+            onClick={() => void useStore.getState().command({ type: 'set_chop_128', link: !((useStore.getState().state.wingman0336.chop128 as Record<string, unknown> | undefined)?.link) }, (s) => s)}>
+            Link {(useStore.getState().state.wingman0336.chop128 as Record<string, unknown> | undefined)?.link ? 'on' : 'off'}</button>
           <label>Auto-assign to pad (first pad)
             <select value={chop.autoAssignStartPad}
               onChange={(e) => { setChop({ autoAssignStartPad: Number(e.target.value) }); setOverrides({}); }}>
@@ -562,6 +618,7 @@ export function ChopPanel() {
           </label>
         </span>
       </div>
+      <p className="muted">Playback lights source: real device bank <code>{useStore.getState().state.padBank.letter}</code> ({useStore.getState().state.padBank.source}) · Supports 128 slices across banks A–H.</p>
       {plan.length > 0 && (
         <ol className="chop-assign-preview" aria-label="Auto-assign preview">
           {plan.map((a, i) => (

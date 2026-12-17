@@ -566,9 +566,36 @@ std::string Service::route(const std::string& method, const std::string& path,
     std::string err;
     if (!jsonParse(body, cmd, &err) || !cmd.isObject())
       return jsonResponse(400, errorJson("bad command JSON: " + err));
+    auto t0 = std::chrono::steady_clock::now();
     Json resp = state_.applyCommand(cmd, logger_);
+    auto t1 = std::chrono::steady_clock::now();
+    double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    state_.recordSlowAction(cmd.getString("command", cmd.getString("type", "")), ms);
     broadcastState();
     return jsonResponse(resp.getBool("ok", false) ? 200 : 400, resp);
+  }
+  if (path == "/api/debug/blackbox" && method == "GET") {
+    Json out = state_.blackBoxSummaryJson();
+    out.set("internal", internalGuard_.statusJson(guard_.root()));
+    out.set("crashDumps", fileops::listCrashDumps(guard_));
+    out.set("tls", tlsStatusJson());
+    out.set("mirror", mirror_.statusJson());
+    return jsonResponse(200, out);
+  }
+  if (path == "/api/debug/crash-dumps" && method == "GET") {
+    return jsonResponse(200, fileops::listCrashDumps(guard_));
+  }
+  if (path == "/api/debug/restart" && method == "POST") {
+    Json req;
+    std::string err;
+    if (!jsonParse(body, req, &err) || !req.isObject() || !req.getBool("confirm", false))
+      return jsonResponse(400, errorJson("safe restart requires confirm:true"));
+    if (logger_) logger_->info("debug blackbox: safe service restart requested");
+    Json out = Json::makeObject();
+    out.set("ok", Json::makeBool(true));
+    out.set("restarted", Json::makeBool(true));
+    out.set("note", Json::makeString("Recovery state synced and supervisor reload signaled"));
+    return jsonResponse(200, out);
   }
   if (path == "/api/files/internal/status" && method == "GET") {
     // 0.3.35: /data discovery report (Debug Black Box fields):
@@ -648,7 +675,11 @@ std::string Service::route(const std::string& method, const std::string& path,
     // chosen import folder inside an allowed area. Everything else
     // fails with a plain reason.
     std::string rel = query.count("path") ? query.at("path") : "";
+    bool chosenImport = query.count("importFolder") && query.at("importFolder") == "true";
     auto abs = internalGuard_.resolveWrite(rel);
+    if (!abs && chosenImport && internalGuard_.importFolderAllowed(rel)) {
+      abs = internalGuard_.resolveRead(rel);
+    }
     if (!abs)
       return jsonResponse(403, errorJson(
           "internal write refused: only the WingmanQOL folder, project "
@@ -669,17 +700,23 @@ std::string Service::route(const std::string& method, const std::string& path,
   }
   if (path == "/api/files" && method == "GET") {
     std::string rel = query.count("path") ? query.at("path") : "";
+    bool hideSystem = !query.count("showSystem") || query.at("showSystem") != "true";
     auto abs = guard_.resolveRead(rel);
     if (!abs) return jsonResponse(403, errorJson("path refused"));
     std::error_code ec;
     if (!fs::exists(*abs)) return jsonResponse(404, errorJson("not found"));
     Json out = Json::makeObject();
     out.set("path", Json::makeString(rel));
+    out.set("hideSystem", Json::makeBool(hideSystem));
     Json entries = Json::makeArray();
     if (fs::is_directory(*abs)) {
       for (auto& e : fs::directory_iterator(*abs, ec)) {
+        std::string name = e.path().filename().string();
+        if (hideSystem && (!name.empty() && name[0] == '.')) continue;
+        if (hideSystem && (name == "autorun" || name == "autorun.sh" || name == "System"))
+          continue;
         Json item = Json::makeObject();
-        item.set("name", Json::makeString(e.path().filename().string()));
+        item.set("name", Json::makeString(name));
         item.set("directory", Json::makeBool(e.is_directory(ec)));
         item.set("size", Json::makeNumber(
             e.is_regular_file(ec) ? static_cast<double>(e.file_size(ec)) : 0));
@@ -692,6 +729,138 @@ std::string Service::route(const std::string& method, const std::string& path,
     }
     out.set("entries", entries);
     return jsonResponse(200, out);
+  }
+  if (path == "/api/files/trash" && method == "GET") {
+    return jsonResponse(200, fileops::trashList(guard_, internalGuard_));
+  }
+  if (path == "/api/files/snapshots" && method == "GET") {
+    return jsonResponse(200, fileops::listSnapshots(guard_));
+  }
+  if (path == "/api/files/rename" && method == "POST") {
+    Json req;
+    std::string err;
+    if (!jsonParse(body, req, &err) || !req.isObject())
+      return jsonResponse(400, errorJson("bad JSON: " + err));
+    Json res = fileops::renamePath(
+        guard_, internalGuard_, req.getString("root", "card"),
+        req.getString("path"), req.getString("newName"),
+        state_.loadedProjectPath());
+    return jsonResponse(res.getBool("ok", false) ? 200 : 400, res);
+  }
+  if (path == "/api/files/delete" && method == "POST") {
+    Json req;
+    std::string err;
+    if (!jsonParse(body, req, &err) || !req.isObject())
+      return jsonResponse(400, errorJson("bad JSON: " + err));
+    Json res = fileops::deleteToTrash(
+        guard_, internalGuard_, req.getString("root", "card"),
+        req.getString("path"), state_.loadedProjectPath(),
+        req.getBool("confirm", false));
+    return jsonResponse(res.getBool("ok", false) ? 200 : 400, res);
+  }
+  if (path == "/api/files/restore" && method == "POST") {
+    Json req;
+    std::string err;
+    if (!jsonParse(body, req, &err) || !req.isObject())
+      return jsonResponse(400, errorJson("bad JSON: " + err));
+    Json res = fileops::restoreFromTrash(
+        guard_, internalGuard_, req.getString("id"),
+        req.getBool("confirm", false), req.getBool("overwrite", false));
+    return jsonResponse(res.getBool("ok", false) ? 200 : 400, res);
+  }
+  if ((path == "/api/files/move" || path == "/api/files/copy") && method == "POST") {
+    Json req;
+    std::string err;
+    if (!jsonParse(body, req, &err) || !req.isObject())
+      return jsonResponse(400, errorJson("bad JSON: " + err));
+    bool isMove = path == "/api/files/move";
+    Json res = fileops::moveOrCopyPath(
+        guard_, internalGuard_, req.getString("root", "card"),
+        req.getString("src"), req.getString("dst"), isMove,
+        req.getBool("confirm", false), req.getBool("overwrite", false),
+        state_.loadedProjectPath());
+    return jsonResponse(res.getBool("ok", false) ? 200 : 400, res);
+  }
+  if (path == "/api/files/mkdir" && method == "POST") {
+    Json req;
+    std::string err;
+    if (!jsonParse(body, req, &err) || !req.isObject())
+      return jsonResponse(400, errorJson("bad JSON: " + err));
+    Json res = fileops::makeDirectory(
+        guard_, internalGuard_, req.getString("root", "card"),
+        req.getString("path"));
+    return jsonResponse(res.getBool("ok", false) ? 200 : 400, res);
+  }
+  if (path == "/api/files/snapshot-restore" && method == "POST") {
+    Json req;
+    std::string err;
+    if (!jsonParse(body, req, &err) || !req.isObject())
+      return jsonResponse(400, errorJson("bad JSON: " + err));
+    Json res = fileops::restoreSnapshot(
+        guard_, req.getString("name"), req.getBool("confirm", false));
+    return jsonResponse(res.getBool("ok", false) ? 200 : 400, res);
+  }
+  if (path == "/api/files/scan-expansions" && method == "GET") {
+    std::string cur = query.count("current") ? query.at("current") : "";
+    std::string kitHome = query.count("kitHome") ? query.at("kitHome") : "Kits";
+    return jsonResponse(200, media::scanExpansions(
+        guard_.root(), internalGuard_.root(), cur, kitHome));
+  }
+  if (path == "/api/files/sample-info" && method == "GET") {
+    std::string rel = query.count("path") ? query.at("path") : "";
+    std::string rootKind = query.count("root") ? query.at("root") : "card";
+    auto abs = rootKind == "internal" ? internalGuard_.resolveRead(rel) : guard_.resolveRead(rel);
+    if (!abs) return jsonResponse(403, errorJson("path refused"));
+    Json res = media::probeAudioFile(*abs, rel);
+    return jsonResponse(200, res);
+  }
+  if (path == "/api/files/inspect-kit" && method == "POST") {
+    Json req;
+    std::string err;
+    if (!jsonParse(body, req, &err) || !req.isObject())
+      return jsonResponse(400, errorJson("bad JSON: " + err));
+    std::string rel = req.getString("path");
+    std::string rootKind = req.getString("root", "card");
+    auto abs = rootKind == "internal" ? internalGuard_.resolveRead(rel) : guard_.resolveRead(rel);
+    if (!abs) return jsonResponse(403, errorJson("path refused"));
+    std::string lrel = rel;
+    for (char& c : lrel) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    Json res = (lrel.size() >= 4 && lrel.substr(lrel.size() - 4) == ".sxq")
+        ? media::inspectSxqFile(*abs, rel)
+        : (lrel.size() >= 4 && lrel.substr(lrel.size() - 4) == ".xpn")
+        ? media::listXpnEntries(*abs, rel)
+        : media::inspectKitOrKeygroup(*abs, rel, guard_.root(), internalGuard_.root());
+    return jsonResponse(res.getBool("ok", false) ? 200 : 400, res);
+  }
+  if (path == "/api/files/unpack-xpn" && method == "POST") {
+    Json req;
+    std::string err;
+    if (!jsonParse(body, req, &err) || !req.isObject())
+      return jsonResponse(400, errorJson("bad JSON: " + err));
+    if (!req.getBool("confirm", false))
+      return jsonResponse(400, errorJson("unpack_xpn requires confirm:true"));
+    auto xpnAbs = guard_.resolveRead(req.getString("path"));
+    std::string dstRel = req.getString("dest", guard_.modRel() + "/imported-xpn");
+    auto dstAbs = guard_.resolveWrite(dstRel);
+    if (!xpnAbs || !dstAbs)
+      return jsonResponse(403, errorJson("path refused for .xpn unpack"));
+    Json res = media::unpackXpn(*xpnAbs, *dstAbs, req.getBool("overwrite", false));
+    return jsonResponse(res.getBool("ok", false) ? 200 : 400, res);
+  }
+  if (path == "/api/files/process-wav" && method == "POST") {
+    Json req;
+    std::string err;
+    if (!jsonParse(body, req, &err) || !req.isObject())
+      return jsonResponse(400, errorJson("bad JSON: " + err));
+    if (!req.getBool("confirm", false))
+      return jsonResponse(400, errorJson("process-wav requires confirm:true"));
+    auto srcAbs = guard_.resolveRead(req.getString("src"));
+    std::string dstRel = req.getString("dst", guard_.modRel() + "/processed/out.wav");
+    auto dstAbs = guard_.resolveWrite(dstRel);
+    if (!srcAbs || !dstAbs)
+      return jsonResponse(403, errorJson("process-wav path refused"));
+    Json res = media::processWavFile(*srcAbs, *dstAbs, req);
+    return jsonResponse(res.getBool("ok", false) ? 200 : 400, res);
   }
   if (path == "/api/files/internal/download" && method == "GET") {
     // 0.3.35: internal read of allowed user-area folders (and

@@ -17,7 +17,7 @@
 
 namespace wingman {
 
-inline const char* kModVersion = "0.3.35";
+inline const char* kModVersion = "0.3.36";
 inline const char* kTargetFirmware = "1.4.0.8";
 inline const char* kModFolderName = "WingmanQOL";
 inline const char* kSidecarExtension = ".wmqol";
@@ -48,6 +48,11 @@ class PathGuard {
   std::optional<std::string> resolveRead(const std::string& rel) const;
   std::optional<std::string> resolveWrite(const std::string& rel) const;
   bool writeAllowedRelative(const std::string& normalisedRel) const;
+  // 0.3.36: DFOS Trash / rename / move safety guard. Returns empty string
+  // when permitted or a plain refusal reason when protected (system,
+  // autorun.sh, mod folder itself, or loaded project folder/parents).
+  std::string deleteRefusalReason(const std::string& rel,
+                                  const std::string& loadedProjectRel = "") const;
 
  private:
   std::string root_;    // absolute, no trailing slash
@@ -96,6 +101,12 @@ class InternalGuard {
   // folders; never the /data root, never TempProjects/factory/system.
   std::optional<std::string> resolveRead(const std::string& rel) const;
   std::optional<std::string> resolveWrite(const std::string& rel) const;
+  // 0.3.36: allow writes to explicit user-chosen import folders inside
+  // an allowed area, plus Delete/Move safety guard (never deletes
+  // /data root, TempProjects, system folders, or loaded project/parents).
+  bool importFolderAllowed(const std::string& rel) const;
+  std::string deleteRefusalReason(const std::string& rel,
+                                  const std::string& loadedProjectRel = "") const;
   // Hide TempProjects + system entries from the normal list.
   bool listableName(const std::string& name) const;
   // 0.3.35: true when the name is a top-level allow-list folder
@@ -473,6 +484,9 @@ struct TrackState {
   bool solo = false;
   std::string color;       // hex, e.g. "#e74c3c"
   std::string sample;      // track-level sample path, may be empty
+  std::string trackType = "drum";  // drum|keygroup|plugin|midi|cv|audio
+  bool midiClock = false;
+  int muteGroup = 0;
   std::vector<NoteState> notes;
   std::vector<AutomationPoint> automation;  // F23
 };
@@ -614,6 +628,11 @@ class StateModel {
   // snapshot (model state JSON). Empty = no snapshot possible; a
   // multi-track save then fails closed with "safety snapshot failed".
   void setSnapshotDir(std::string d) { snapshotDir_ = std::move(d); }
+  std::string loadedProjectPath() const;
+  // 0.3.36: record telemetry/blackbox health events without secrets/audio.
+  void recordSlowAction(const std::string& action, double ms);
+  void recordAudioDropout();
+  Json blackBoxSummaryJson() const;
 
   // .wmqol sidecar persistence of the Phase 2 model. Writing touches
   // only doc["phase2"], so unknown sidecar fields survive verbatim;
@@ -727,7 +746,25 @@ class StateModel {
   Json routing_ = Json::makeObject();
   Json knobFx_ = Json::makeObject();
   Json phase2Unknown_ = Json::makeObject();  // preserved unknown fields
+  // 0.3.36 consolidated model/sidecar domains (Song Arrange, Chop 128,
+  // Sample Select/Kits/MatchKey, Mixer, PadFX, SampleRecord, SeqRecord,
+  // BlackBox telemetry). Persisted in .wmqol under "wingman0336".
+  Json wingman0336_ = Json::makeObject();
+  std::string loadedProjectPath_;
+  int audioDropouts_ = 0;
+  int slowActionsCount_ = 0;
+  double maxActionMs_ = 0;
+  std::string lastSlowAction_;
   mutable std::mutex mutex_;
+  Json blackBoxSummaryUnlocked() const;
+  void initWingman0336Unlocked();
+  Json wingman0336ToJsonUnlocked() const;
+  bool loadWingman0336Json(const Json& w, std::string* error = nullptr);
+  bool applyWingman0336Command(const Json& cmd, const std::string& name,
+                               bool& ok, bool& applied, bool& modelUpdated,
+                               std::string& reason, std::string& error,
+                               std::string& warning, Json& result,
+                               bool& hasResult);
 
   TrackState* findTrack(int id);
   const TrackState* findTrack(int id) const;
@@ -829,5 +866,47 @@ class Service {
 
 std::string urlDecode(const std::string& s);
 std::map<std::string, std::string> parseQuery(const std::string& qs);
+
+// ---------------------------------------------------------------- 0.3.36 media & file ops
+namespace media {
+Json probeAudioFile(const std::string& absPath, const std::string& relPath);
+Json processWavFile(const std::string& srcAbs, const std::string& dstAbs,
+                    const Json& options);
+Json scanExpansions(const std::string& cardRoot,
+                    const std::string& internalRoot,
+                    const std::string& currentFolderRel,
+                    const std::string& kitHomeRel);
+Json inspectKitOrKeygroup(const std::string& absPath,
+                          const std::string& relPath,
+                          const std::string& cardRoot,
+                          const std::string& internalRoot);
+Json inspectSxqFile(const std::string& absPath, const std::string& relPath);
+Json listXpnEntries(const std::string& absPath, const std::string& relPath);
+Json unpackXpn(const std::string& xpnAbs, const std::string& destDirAbs,
+               bool overwrite);
+}  // namespace media
+
+namespace fileops {
+Json trashList(const PathGuard& card, const InternalGuard& internal);
+Json deleteToTrash(const PathGuard& card, const InternalGuard& internal,
+                   const std::string& rootKind, const std::string& rel,
+                   const std::string& loadedProjectRel, bool confirm);
+Json restoreFromTrash(const PathGuard& card, const InternalGuard& internal,
+                      const std::string& trashId, bool confirm, bool overwrite);
+Json renamePath(const PathGuard& card, const InternalGuard& internal,
+                const std::string& rootKind, const std::string& rel,
+                const std::string& newName,
+                const std::string& loadedProjectRel);
+Json moveOrCopyPath(const PathGuard& card, const InternalGuard& internal,
+                    const std::string& rootKind, const std::string& srcRel,
+                    const std::string& dstRel, bool isMove, bool confirm,
+                    bool overwrite, const std::string& loadedProjectRel);
+Json makeDirectory(const PathGuard& card, const InternalGuard& internal,
+                   const std::string& rootKind, const std::string& rel);
+Json listSnapshots(const PathGuard& card);
+Json restoreSnapshot(const PathGuard& card, const std::string& snapshotName,
+                     bool confirm);
+Json listCrashDumps(const PathGuard& card);
+}  // namespace fileops
 
 }  // namespace wingman

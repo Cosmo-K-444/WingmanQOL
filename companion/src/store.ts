@@ -14,18 +14,32 @@ export type Mode = 'disconnected' | 'connected';
 /** This companion build. Shown right of "Companion" in the
  * header and compared with the unit mod version: a mismatch
  * means this tab is stale and must be hard-reloaded. */
-export const COMPANION_VERSION = '0.3.35';
+export const COMPANION_VERSION = '0.3.36';
 
 /** Last command verdict, shown in the result banner. */
 export interface LastResult extends CommandResult { at: number; }
 
-/** Debug Black Box (0.3.34): ring buffer of the last 500 companion
- * actions. Never holds passwords, tokens or project audio. */
-export interface BlackboxEntry { at: number; command: string; ok: boolean; error?: string; }
+/** Debug Black Box (0.3.34/0.3.36): ring buffer of the last 500 companion
+ * actions with source ID, test colour, duration, and slow-action flag.
+ * Never holds passwords, tokens or project audio. */
+export type SourceColorKind = 'sampqol' | 'dfos' | 'both' | 'core';
+export interface BlackboxEntry {
+  at: number;
+  command: string;
+  ok: boolean;
+  error?: string;
+  sourceId?: string;
+  sourceColor?: SourceColorKind;
+  durationMs?: number;
+  slow?: boolean;
+}
 export const blackboxActions: BlackboxEntry[] = [];
 export function blackboxPush(entry: BlackboxEntry) {
   blackboxActions.push(entry);
   if (blackboxActions.length > 500) blackboxActions.splice(0, blackboxActions.length - 500);
+}
+export function logControlClick(sourceId: string, sourceColor: SourceColorKind) {
+  blackboxPush({ at: Date.now(), command: `ui:${sourceId}`, ok: true, sourceId, sourceColor });
 }
 
 interface Store {
@@ -251,7 +265,10 @@ export const useStore = create<Store>((set, get) => ({
 
   command: (cmd, apply, onResult) => {
     const type = String(cmd.type ?? cmd.command ?? 'command');
+    const sourceId = typeof cmd._sourceId === 'string' ? cmd._sourceId : undefined;
+    const sourceColor = typeof cmd._sourceColor === 'string' ? (cmd._sourceColor as SourceColorKind) : undefined;
     const seq = ++commandSeq;
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     // Rollback target for item 40: previous unit state, restored
     // when a connected command fails and the connection held.
     const before = structuredClone(get().state);
@@ -265,12 +282,16 @@ export const useStore = create<Store>((set, get) => ({
       };
       // Roll the optimistic change back; nothing reached a unit.
       set({ state: before, lastResult: { ...result, at: Date.now() } });
-      blackboxPush({ at: Date.now(), command: type, ok: false, error: 'disconnected' });
+      blackboxPush({ at: Date.now(), command: type, ok: false, error: 'disconnected', sourceId, sourceColor });
       return Promise.resolve(result);
     }
+    const cleanCmd = { ...cmd };
+    delete cleanCmd._sourceId;
+    delete cleanCmd._sourceColor;
     return sendCommand(get().unitUrl, DESTRUCTIVE_COMMANDS.has(type)
-      ? { ...cmd, confirm: true } : cmd)
+      ? { ...cleanCmd, confirm: true } : cleanCmd)
       .then((result) => {
+        const durationMs = Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0);
         if (seq !== commandSeq) return result; // a newer command superseded this one
         set((s) => {
           // Server state wins for fields it reports; fields it omits keep
@@ -292,10 +313,15 @@ export const useStore = create<Store>((set, get) => ({
         });
         if (!result.ok) get().note(`${type} rejected: ${result.error ?? 'unknown error'}`);
         else if (result.warning) get().note(result.warning);
-        blackboxPush({ at: Date.now(), command: type, ok: result.ok, error: result.ok ? undefined : result.error });
+        blackboxPush({
+          at: Date.now(), command: type, ok: result.ok,
+          error: result.ok ? undefined : result.error,
+          sourceId, sourceColor, durationMs, slow: durationMs >= 50,
+        });
         return result;
       })
       .catch((e: Error) => {
+        const durationMs = Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0);
         if (seq === commandSeq) {
           // Item 40: roll the local change back to the previous unit
           // state, show the warning, stay connected unless the
@@ -313,7 +339,7 @@ export const useStore = create<Store>((set, get) => ({
           });
           get().note(e.message);
         }
-        blackboxPush({ at: Date.now(), command: type, ok: false, error: e.message });
+        blackboxPush({ at: Date.now(), command: type, ok: false, error: e.message, sourceId, sourceColor, durationMs, slow: durationMs >= 50 });
         return null;
       });
   },

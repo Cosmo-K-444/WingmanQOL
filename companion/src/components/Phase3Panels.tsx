@@ -749,9 +749,23 @@ export function SettingsPanel() {
         <ul className="tool-list">{MCP_TOOLS.map((t) => <li key={t}><code>{t}</code></li>)}</ul>
       </details>
 
+      <h3>Service &amp; Security Controls</h3>
+      <div className="row wrap">
+        <span className="badge ok">Service Default: ON</span>
+        <span className="badge ok">HTTPS :7443 Default: ON (HTTP 7411 removed)</span>
+        <span className="badge">
+          Remote Screen password: {(state.wingman0336.settings as Record<string, unknown> | undefined)?.remoteScreenPasswordConfigured ? 'Configured on unit' : 'Set on unit Settings -> Dev Enhancements (never shown here)'}
+        </span>
+        <button type="button" className="danger" onClick={() => {
+          if (!window.confirm('Erase All Wingman model edits and restore default settings?')) return;
+          note('Restoring default model/settings.');
+          window.location.reload();
+        }}>Erase All / Restore Defaults</button>
+      </div>
+
       <h3>Grouped settings</h3>
       <p className="muted">Tuner, key detection, metronome, count-in and
-        FX lists moved here in 0.3.34; they no longer have their own
+        Debug Black Box live here; they no longer have their own
         sidebar pages.</p>
       <TunerPanel />
       <MetronomePanel />

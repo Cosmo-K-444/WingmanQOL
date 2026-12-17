@@ -947,8 +947,14 @@ export function RoutingPanel() {
         <p className="muted">Route cycle path: {feedback.cyclePath} — confirmed
           route not blocked; the cycle is recorded and the warning shown
           (0.3.35 spec: do not block after Kramer confirms).</p>}
+      {feedback.routeStoppedByFeedback && (
+        <button type="button" onClick={() => void useStore.getState().command({ type: 'clear_feedback_stop' }, (s) => s)}>
+          Clear route-stop warning
+        </button>
+      )}
       <p className="muted" aria-live="polite">
         {feedback.layers.map((l) => `${l.layer}: ${l.detail}`).join(' · ')}</p>
+      <p className="muted">Remote Screen Share Audio: logged for future release only (unavailable in 0.3.36).</p>
     </div>
     <div className="callout" aria-label="Browser audio">
       <div className="row wrap">

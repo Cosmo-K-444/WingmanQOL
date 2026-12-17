@@ -54,6 +54,9 @@ export interface Track {
   color: string;
   /** Sample path assigned to the track, if any (service `sample`). */
   sample: string;
+  trackType: string;
+  midiClock: boolean;
+  muteGroup: number;
   volume: number; // 0-1
   pan: number; // -1..1
   mute: boolean;
@@ -265,6 +268,17 @@ export function defaultFeedback(): FeedbackState {
   };
 }
 
+export interface BlackBoxSummary {
+  buildFingerprint: string;
+  loadedProjectPath: string;
+  audioDropouts: number;
+  slowActionsCount: number;
+  maxActionMs: number;
+  lastSlowAction: string;
+  secretsIncluded: boolean;
+  projectAudioIncluded: boolean;
+}
+
 export interface UnitState {
   unit: { firmware: string; modVersion: string; connected: boolean };
   transport: { playing: boolean; bpm: number; sequence: number; bars: number };
@@ -301,6 +315,9 @@ export interface UnitState {
   padBank: { letter: string; held: boolean; source: string; watchdog: string; disconnected: boolean; stale: boolean };
   midi: MidiState;
   jobs: Job[];
+  loadedProjectPath: string;
+  blackbox: BlackBoxSummary;
+  wingman0336: Record<string, unknown>;
 }
 
 /** Result of POST /api/command, as reported by the unit service. */
@@ -322,20 +339,26 @@ export interface FileNode { name: string; path: string; kind: 'folder' | 'file';
 export const MCP_TOOLS = ['get_state','get_project','get_tracks','get_pads','get_sequences','get_parameters','screenshot','play','stop','trigger_pad','set_bpm','select_sequence','select_track','select_pad','set_parameter','set_track_volume','set_pad_volume','set_mute','set_solo','set_knob_fx','set_metronome','list_files','upload_sample','download_file','load_project','save_project','assign_sample_to_pad','get_routing','set_routing_preset','set_direction','set_buffer','start_job','job_status','cancel_job',
   'rename_track','set_track_pan','duplicate_track','clear_track','get_notes','add_note','delete_note','clear_notes','get_chops','chop_sample','set_chop_point','get_tuner','set_tuner_reference','get_key','set_key','get_sample_trim','set_sample_trim','apply_sample_trim',
   // Phase 3 + page sync
-  'phase3_status','remote_tap','remote_control','pad_bank_hold','get_pad_bank','preview_automation_erase','get_page','set_companion_page','set_mpc_page','get_track_view','set_track_selection','set_selection_loop','apply_selection_fades','set_rec_quantize','quantize_notes','humanize_notes','spread_notes','create_sequence','rename_sequence','duplicate_sequence','delete_sequence','set_song_chain','add_song_step','remove_song_step','move_song_step','update_song_step','clear_song','play_song','get_mutes','set_mutes','clear_mutes','set_note_probability','get_metronome_schedule','get_automation','add_automation_point','erase_automation','clear_automation','undo_phase3','set_committed_popup','get_committed_popup','clear_selection_loop','get_midi_status','set_midi_settings'] as const;
+  'phase3_status','remote_tap','remote_control','pad_bank_hold','get_pad_bank','preview_automation_erase','get_page','set_companion_page','set_mpc_page','get_track_view','set_track_selection','set_selection_loop','apply_selection_fades','set_rec_quantize','quantize_notes','humanize_notes','spread_notes','create_sequence','rename_sequence','duplicate_sequence','delete_sequence','set_song_chain','add_song_step','remove_song_step','move_song_step','update_song_step','clear_song','play_song','get_mutes','set_mutes','clear_mutes','set_note_probability','get_metronome_schedule','get_automation','add_automation_point','erase_automation','clear_automation','undo_phase3','set_committed_popup','get_committed_popup','clear_selection_loop','get_midi_status','set_midi_settings',
+  // 0.3.36 consolidated extensions
+  'explode_track','set_track_meta','set_sequence_extra','capture_sequence_state','recall_sequence_state','set_chop_128','chop_extract','chop_assign_all','chop_remap','start_sample_job','start_stem_job','cancel_sample_job','set_sample_select','match_key_apply','load_kit','load_keygroup','load_sxq','load_pad_bank','set_mixer_extra','set_pad_fx','print_pad_fx','print_knob_fx','remove_pad_fx','set_sample_record','sample_record_action','set_seq_record','toggle_overdub_new_track','finish_overdub_pass','tracks_full_choice','trash_file','list_trash','restore_trash','rename_file','move_file','copy_file','mkdir_file','list_snapshots','restore_snapshot','scan_expansions','inspect_kit','unpack_xpn','debug_blackbox'] as const;
 
 /** Default MIDI pitch per pad (GM-ish drum map, pads 1-16). */
 export const PAD_PITCH = [36, 38, 42, 46, 39, 37, 43, 48, 49, 51, 70, 63, 56, 60, 62, 64];
 
 /** 0.3.34 item 30: companion clicks send confirm:true automatically
  * for destructive commands; MCP/manual API still needs explicit
- * confirm:true; extra popups only for project delete / clear all. */
+ * confirm:true; extra popups only for project delete / clear all + table confirms. */
 export const DESTRUCTIVE_COMMANDS = new Set([
   'upload_sample', 'load_project', 'assign_sample_to_pad',
   'duplicate_track', 'clear_track', 'delete_note', 'clear_notes',
   'chop_sample', 'chop_assign', 'apply_sample_trim', 'apply_selection_fades',
   'quantize_notes', 'humanize_notes', 'spread_notes', 'delete_sequence',
   'clear_song', 'erase_automation', 'clear_automation',
+  'explode_track', 'chop_extract', 'chop_assign_all', 'load_kit',
+  'load_keygroup', 'load_sxq', 'load_pad_bank', 'print_pad_fx',
+  'print_knob_fx', 'remove_pad_fx', 'trash_file', 'restore_trash',
+  'move_file', 'restore_snapshot', 'unpack_xpn',
 ]);
 
 export function defaultSample(_padId: number): PadSample {
@@ -527,6 +550,9 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
       name: str(t.name, fb?.name ?? `Track ${id}`),
       color: str(t.color, fb?.color ?? ''),
       sample: typeof t.sample === 'string' ? t.sample : (fb?.sample ?? ''),
+      trackType: str(t.trackType, fb?.trackType ?? 'drum'),
+      midiClock: bool(t.midiClock, fb?.midiClock ?? false),
+      muteGroup: Math.max(0, Math.round(num(t.muteGroup, fb?.muteGroup ?? 0))),
       volume: clamp(num(t.volume, fb?.volume ?? 0.8), 0, 1),
       pan: clamp(num(t.pan, fb?.pan ?? 0), -1, 1),
       mute: bool(t.mute, fb?.mute ?? false),
@@ -854,6 +880,24 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
         progress: clamp(num(j.progress, 0), 0, 1),
       };
     }),
+    loadedProjectPath: str(s.loadedProjectPath, fallback?.loadedProjectPath ?? ''),
+    blackbox: (() => {
+      const bb = rec(s.blackbox);
+      const fb = fallback?.blackbox;
+      return {
+        buildFingerprint: str(bb.buildFingerprint, fb?.buildFingerprint ?? 'unknown'),
+        loadedProjectPath: str(bb.loadedProjectPath, fb?.loadedProjectPath ?? ''),
+        audioDropouts: Math.max(0, Math.round(num(bb.audioDropouts, fb?.audioDropouts ?? 0))),
+        slowActionsCount: Math.max(0, Math.round(num(bb.slowActionsCount, fb?.slowActionsCount ?? 0))),
+        maxActionMs: Math.max(0, num(bb.maxActionMs, fb?.maxActionMs ?? 0)),
+        lastSlowAction: str(bb.lastSlowAction, fb?.lastSlowAction ?? ''),
+        secretsIncluded: bool(bb.secretsIncluded, false),
+        projectAudioIncluded: bool(bb.projectAudioIncluded, false),
+      };
+    })(),
+    wingman0336: s.wingman0336 && typeof s.wingman0336 === 'object' && !Array.isArray(s.wingman0336)
+      ? (s.wingman0336 as Record<string, unknown>)
+      : structuredClone(fallback?.wingman0336 ?? {}),
   };
 }
 

@@ -2,5 +2,23 @@
 # Pin a point only from evidence captured on the target unit running
 # firmware 1.4.0.8, then rebuild. Never copy values from anywhere else.
 # Format: <feature> <name> <offset-hex> <expected-instruction-word-hex>
-# Example shape only (not real values):
+# All routes below remain unpinned until hardware capture on 1.4.0.8:
+# overlay frame-present 0x00000000 0x00000000
+# input event-dispatch 0x00000000 0x00000000
+# led led-update 0x00000000 0x00000000
 # transport play-stop 0x00000000 0x00000000
+# pads trigger-pad 0x00000000 0x00000000
+# project save-load 0x00000000 0x00000000
+# song arrange-state 0x00000000 0x00000000
+# song dfos-overlay 0x00000000 0x00000000
+# tracks timeline-edit 0x00000000 0x00000000
+# sequence transform-write 0x00000000 0x00000000
+# sample engine-edit 0x00000000 0x00000000
+# chop assign-extract 0x00000000 0x00000000
+# sample-select kit-assign 0x00000000 0x00000000
+# mixer engine-control 0x00000000 0x00000000
+# padfx engine-control 0x00000000 0x00000000
+# sample-record audio-engine 0x00000000 0x00000000
+# seq-record overdub-overlay 0x00000000 0x00000000
+# feedback audio-tap 0x00000000 0x00000000
+# feedback route-stop 0x00000000 0x00000000

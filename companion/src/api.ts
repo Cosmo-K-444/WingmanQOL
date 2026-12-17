@@ -142,3 +142,80 @@ export async function fetchMirrorFrame(
     bytes: await r.arrayBuffer(),
   };
 }
+
+// ---- 0.3.36 real file, expansion, sample, snapshot & blackbox APIs ----
+
+async function postJson(base: string, path: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const r = await fetch(`${trim(base)}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = await r.json().catch(() => ({})) as Record<string, unknown>;
+  if (!r.ok || data.ok === false) {
+    throw new Error(typeof data.error === 'string' ? data.error : `Request ${path} failed (${r.status})`);
+  }
+  return data;
+}
+
+async function getJson(base: string, path: string): Promise<Record<string, unknown>> {
+  const r = await fetch(`${trim(base)}${path}`);
+  const data = await r.json().catch(() => ({})) as Record<string, unknown>;
+  if (!r.ok || data.ok === false) {
+    throw new Error(typeof data.error === 'string' ? data.error : `Request ${path} failed (${r.status})`);
+  }
+  return data;
+}
+
+export const renameUnitFile = (base: string, root: 'card' | 'internal', path: string, newName: string) =>
+  postJson(base, '/api/files/rename', { root, path, newName });
+
+export const deleteToTrash = (base: string, root: 'card' | 'internal', path: string) =>
+  postJson(base, '/api/files/delete', { root, path, confirm: true });
+
+export const listTrash = (base: string) => getJson(base, '/api/files/trash');
+
+export const restoreFromTrash = (base: string, id: string, overwrite = false) =>
+  postJson(base, '/api/files/restore', { id, confirm: true, overwrite });
+
+export const moveUnitFile = (base: string, root: 'card' | 'internal', src: string, dst: string, overwrite = false) =>
+  postJson(base, '/api/files/move', { root, src, dst, confirm: true, overwrite });
+
+export const copyUnitFile = (base: string, root: 'card' | 'internal', src: string, dst: string, overwrite = false) =>
+  postJson(base, '/api/files/copy', { root, src, dst, overwrite });
+
+export const mkdirUnit = (base: string, root: 'card' | 'internal', path: string) =>
+  postJson(base, '/api/files/mkdir', { root, path });
+
+export const listSnapshots = (base: string) => getJson(base, '/api/files/snapshots');
+
+export const restoreSnapshot = (base: string, name: string) =>
+  postJson(base, '/api/files/snapshot-restore', { name, confirm: true });
+
+export const scanExpansions = (base: string, current = '', kitHome = 'Kits') =>
+  getJson(base, `/api/files/scan-expansions?current=${encodeURIComponent(current)}&kitHome=${encodeURIComponent(kitHome)}`);
+
+export const inspectKitOrSxq = (base: string, root: 'card' | 'internal', path: string) =>
+  postJson(base, '/api/files/inspect-kit', { root, path });
+
+export const unpackXpn = (base: string, path: string, dest: string, overwrite = false) =>
+  postJson(base, '/api/files/unpack-xpn', { path, dest, confirm: true, overwrite });
+
+export const probeSampleFile = (base: string, root: 'card' | 'internal', path: string) =>
+  getJson(base, `/api/files/sample-info?root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}`);
+
+export const uploadRawBytes = async (base: string, path: string, data: ArrayBuffer | Uint8Array): Promise<void> => {
+  const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+  const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'application/octet-stream' });
+  const r = await fetch(`${trim(base)}/api/files/upload?path=${encodeURIComponent(path)}`, {
+    method: 'POST',
+    body: blob,
+  });
+  const res = await r.json().catch(() => ({})) as Record<string, unknown>;
+  if (!r.ok || res.ok === false) throw new Error(typeof res.error === 'string' ? res.error : `Upload failed (${r.status})`);
+};
+
+export const fetchDebugBlackBox = (base: string) => getJson(base, '/api/debug/blackbox');
+
+export const requestSafeServiceRestart = (base: string) =>
+  postJson(base, '/api/debug/restart', { confirm: true });

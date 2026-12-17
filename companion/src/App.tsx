@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Component, type ErrorInfo, type ReactNode, useEffect, useRef, useState } from 'react';
 import { COMPANION_VERSION, blackboxPush, useStore } from './store';
 import { PAGES, type PageId } from './types';
 import { metronomeClick, startDefaultBrowserAudio } from './audio';
@@ -195,7 +195,46 @@ function usePlayhead() {
 }
 
 export default function App() {
+  return (
+    <CompanionErrorBoundary>
+      <AppInner />
+    </CompanionErrorBoundary>
+  );
+}
+
+class CompanionErrorBoundary extends Component<{ children: ReactNode }, { crashed: string | null }> {
+  state: { crashed: string | null } = { crashed: null };
+  static getDerivedStateFromError(error: Error) {
+    return { crashed: error.message || 'Companion UI error' };
+  }
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    const detail = `${error.message}${info.componentStack ? ` (${info.componentStack.split('\n')[1]?.trim() ?? ''})` : ''}`;
+    blackboxPush({ at: Date.now(), command: 'ui-crash', ok: false, error: detail });
+    try { window.localStorage.setItem('wingman-last-crash', detail); } catch { /* ignore */ }
+  }
+  render() {
+    if (this.state.crashed) {
+      return (
+        <div className="app disconnected-app" role="alert">
+          <div className="disconnected-screen">
+            <strong>Companion Error Caught</strong>
+            <p className="muted">{this.state.crashed}</p>
+            <button type="button" className="connect-button" onClick={() => window.location.reload()}>
+              Reload
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function AppInner() {
   usePlayhead();
+  const [prevCrash, setPrevCrash] = useState<string | null>(() => {
+    try { return window.localStorage.getItem('wingman-last-crash'); } catch { return null; }
+  });
   useEffect(() => { void useStore.getState().connect(); void startDefaultBrowserAudio(); }, []);
   useEffect(() => {
     const down = (e: KeyboardEvent) => { if (e.key === 'Shift') useStore.getState().setShift(true); };
@@ -204,6 +243,7 @@ export default function App() {
     // Debug Black Box: companion error catcher.
     const onError = (e: ErrorEvent) => {
       blackboxPush({ at: Date.now(), command: 'window-error', ok: false, error: e.message });
+      try { window.localStorage.setItem('wingman-last-crash', e.message); } catch { /* ignore */ }
     };
     window.addEventListener('error', onError);
     return () => {
@@ -212,6 +252,10 @@ export default function App() {
     };
   }, []);
   const sequenceFlash = useStore((s) => s.sequenceFlash);
+  const shiftHeld = useStore((s) => s.shiftHeld);
+  const wing = useStore((s) => s.state.wingman0336);
+  const seqRec = (wing.seqRecord as Record<string, unknown> | undefined) ?? {};
+  const overdubNewTrack = seqRec.overdubNewTrack === true;
   const mode = useStore((s) => s.mode);
   const status = useStore((s) => s.status);
   const page = useStore((s) => s.state.companionPage);
@@ -241,6 +285,20 @@ export default function App() {
   }
   return <div className="app">
     <Transport />
+    {prevCrash && (
+      <div className="applied-banner warn" role="alert">
+        <span><strong>Previous crash recorded:</strong> {prevCrash}</span>
+        <button type="button" className="banner-dismiss" onClick={() => {
+          try { window.localStorage.removeItem('wingman-last-crash'); } catch { /* ignore */ }
+          setPrevCrash(null);
+        }}>×</button>
+      </div>
+    )}
+    {shiftHeld && (
+      <div className="applied-banner" role="status">
+        <span><strong>SHIFT held:</strong> SHIFT+B1 Overdub into new track is <strong>{overdubNewTrack ? 'ON' : 'OFF'}</strong> (Seq Record) · SHIFT+PAD sends raw note · SHIFT+PAD8 opens Remote Screen Settings on device.</span>
+      </div>
+    )}
     {sequenceFlash && <div className="sequence-flash" role="status">{sequenceFlash}</div>}
     <AppliedBanner />
     {!inspectorVisible && (

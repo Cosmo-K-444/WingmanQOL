@@ -69,7 +69,9 @@ const EXPECTED = ['get_state','get_project','get_tracks','get_pads','get_sequenc
   'rename_track','set_track_pan','duplicate_track','clear_track','get_notes','add_note','delete_note','clear_notes','get_chops','chop_sample','set_chop_point','get_tuner','set_tuner_reference','get_key','set_key','get_sample_trim','set_sample_trim','apply_sample_trim',
   // Phase 3 + page sync
   'phase3_status', 'remote_tap', 'remote_control', 'pad_bank_hold', 'get_pad_bank', 'preview_automation_erase',
-  'get_page','set_companion_page','set_mpc_page','get_track_view','set_track_selection','set_selection_loop','apply_selection_fades','set_rec_quantize','quantize_notes','humanize_notes','spread_notes','create_sequence','rename_sequence','duplicate_sequence','delete_sequence','set_song_chain','add_song_step','remove_song_step','move_song_step','update_song_step','clear_song','play_song','get_mutes','set_mutes','clear_mutes','get_metronome_schedule','get_automation','add_automation_point','erase_automation','clear_automation','undo_phase3','set_committed_popup','get_committed_popup','clear_selection_loop','get_midi_status','set_midi_settings','set_note_probability','update_song_step'];
+  'get_page','set_companion_page','set_mpc_page','get_track_view','set_track_selection','set_selection_loop','apply_selection_fades','set_rec_quantize','quantize_notes','humanize_notes','spread_notes','create_sequence','rename_sequence','duplicate_sequence','delete_sequence','set_song_chain','add_song_step','remove_song_step','move_song_step','update_song_step','clear_song','play_song','get_mutes','set_mutes','clear_mutes','get_metronome_schedule','get_automation','add_automation_point','erase_automation','clear_automation','undo_phase3','set_committed_popup','get_committed_popup','clear_selection_loop','get_midi_status','set_midi_settings','set_note_probability','update_song_step',
+  // 0.3.36
+  'explode_track','set_track_meta','set_sequence_extra','capture_sequence_state','recall_sequence_state','set_chop_128','chop_extract','chop_assign_all','chop_remap','start_sample_job','start_stem_job','cancel_sample_job','set_sample_select','match_key_apply','load_kit','load_keygroup','load_sxq','load_pad_bank','set_mixer_extra','set_pad_fx','print_pad_fx','print_knob_fx','remove_pad_fx','set_sample_record','sample_record_action','set_seq_record','toggle_overdub_new_track','finish_overdub_pass','tracks_full_choice','trash_file','list_trash','restore_trash','rename_file','move_file','copy_file','mkdir_file','list_snapshots','restore_snapshot','scan_expansions','inspect_kit','unpack_xpn','debug_blackbox'];
 
 // ---- stub unit ----------------------------------------------------
 const STUB_STATE = {
@@ -98,6 +100,9 @@ const stub = createServer({ cert: TEST_ONLY_CERT, key: TEST_ONLY_KEY }, (req, re
   }
   if (req.method === 'GET' && (req.url === '/api/state' || req.url.startsWith('/api/state?'))) {
     send(200, STUB_STATE); return;
+  }
+  if (req.method === 'GET' && req.url === '/api/debug/blackbox') {
+    send(200, { ok: true, buildFingerprint: 'WingmanQOL-0.3.36-fw-1.4.0.8', secretsIncluded: false }); return;
   }
   send(404, { error: 'stub: no such route' });
 });
@@ -162,6 +167,12 @@ try {
   const saved = await call('save_project', {});
   assert.equal(saved.isError, false);
   console.log('ok destructive tools refused without confirm; save_project ungated');
+
+  const refusedTrash = await call('trash_file', { path: 'Projects/demo' });
+  assert.equal(refusedTrash.isError, true); assert.match(refusedTrash.content[0].text, /confirm:true/);
+  const bb = data(await call('debug_blackbox'));
+  assert.equal(bb.secretsIncluded, false);
+  console.log('ok 0.3.36 MCP guards and debug_blackbox');
 
   const loop = await call('set_direction', { direction: 'loopback' });
   assert.equal(loop.isError, true); assert.match(loop.content[0].text, /feedback/);
