@@ -35,3 +35,4 @@
 - Required checks: no CR byte in autorun.sh, WingmanQOL/scripts/*.sh, settings.conf, mod-pins.conf, supervisor.conf, hook-points.conf, firmware-pins.conf; zip listing must show WingmanQOL/companion/index.html with forward slashes, never WingmanQOL\companion\index.html.
 - .gitattributes now forces *.sh and *.conf to LF.
 - Generate mod-pins.conf only after LF normalization; CRLF script hashes caused pin check failed, plain stock, no logo on 0.3.36.
+- mod-pins.conf format must be sha256 plus two spaces plus relative path, no asterisk; asterisk path made supervisor pin check fail plain stock no logo.
