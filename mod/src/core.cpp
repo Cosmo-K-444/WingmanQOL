@@ -1,7 +1,9 @@
 // WingmanQOL core: paths, logging, settings, sidecar, hooks, safety, auth.
 #include "wingman/wingman.hpp"
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -125,6 +127,170 @@ std::optional<std::string> PathGuard::resolveWrite(const std::string& rel) const
   std::string abs = root_ + "/" + *norm;
   if (!underRootCanonical(abs)) return std::nullopt;
   return abs;
+}
+
+// ---------------------------------------------------------------- InternalGuard
+// 0.3.35: /data user-area allow-list. Same fail-closed shape as
+// PathGuard: normalise first, resolve .. and . before the check,
+// reject traversal, canonicalise symlinks so an escape outside the
+// root is refused (an unresolvable symlink target blocks the write).
+std::vector<std::string> InternalGuard::allowList() {
+  return {"Projects", "Samples", "User", "MPC-Sample",
+          "MPC-Sample/Projects", "MPC-Sample/Samples",
+          "MPC-Sample/Projects/User", "MPC-Sample/Samples/User",
+          "Projects/User", "Samples/User", "WingmanQOL"};
+}
+InternalGuard::InternalGuard(std::string root) {
+  if (root.empty()) {
+    const char* env = std::getenv("WINGMAN_INTERNAL_ROOT");
+    root = (env && *env) ? env : "/data";
+  }
+  while (root.size() > 1 && root.back() == '/') root.pop_back();
+  root_ = root;
+}
+std::optional<std::string> InternalGuard::normalise(const std::string& rel) const {
+  if (rel.find('\0') != std::string::npos) return std::nullopt;
+  if (!rel.empty() && (rel[0] == '/' || rel[0] == '\\')) return std::nullopt;
+  std::vector<std::string> parts;
+  size_t i = 0;
+  while (i <= rel.size()) {
+    size_t j = rel.find_first_of("/\\", i);
+    std::string part = rel.substr(i, j == std::string::npos ? std::string::npos : j - i);
+    if (part == "..") {
+      if (parts.empty()) return std::nullopt;  // escapes root
+      parts.pop_back();
+    } else if (!part.empty() && part != ".") {
+      parts.push_back(part);
+    }
+    if (j == std::string::npos) break;
+    i = j + 1;
+  }
+  std::string out;
+  for (size_t k = 0; k < parts.size(); ++k) { if (k) out += "/"; out += parts[k]; }
+  return out;
+}
+namespace {
+bool underInternalRoot(const std::string& root, const std::string& absPath) {
+  std::error_code ec;
+  fs::path p(absPath), suffix;
+  while (!p.empty() && !fs::exists(p, ec)) { suffix = p.filename() / suffix; p = p.parent_path(); }
+  fs::path canon = fs::canonical(p, ec);
+  if (ec) return false;  // unresolvable: block, report by caller
+  canon = canon / suffix;
+  std::string c = canon.lexically_normal().string();
+  std::string r = fs::path(root).lexically_normal().string();
+  return c == r || (c.size() > r.size() && c.compare(0, r.size(), r) == 0 && c[r.size()] == '/');
+}
+bool startsWithFolder(const std::string& n, const std::string& folder) {
+  return n == folder || (n.size() > folder.size() &&
+                         n.compare(0, folder.size(), folder) == 0 &&
+                         n[folder.size()] == '/');
+}
+}  // namespace
+bool InternalGuard::allowedReadFolder(const std::string& n) const {
+  if (n.empty()) return false;
+  for (const std::string& f : allowList())
+    if (startsWithFolder(n, f)) return true;
+  return false;  // TempProjects handled separately (read-only evidence)
+}
+bool InternalGuard::allowedWriteFolder(const std::string& n) const {
+  if (n.empty()) return false;
+  // Writes only inside the WingmanQOL folder (sidecars are checked
+  // by the caller via the .wmqol extension inside allowed Projects).
+  return startsWithFolder(n, "WingmanQOL");
+}
+InternalGuard::Discovery InternalGuard::discover() const {
+  Discovery d;
+  std::error_code ec;
+  if (!fs::is_directory(root_, ec)) { d.status = "unavailable"; return d; }
+  d.rootReadable = true;
+  int dirs = 0;
+  for (auto& e : fs::directory_iterator(root_, ec)) {
+    if (ec) break;
+    if (!e.is_directory(ec)) continue;
+    ++dirs;
+    std::string name = e.path().filename().string();
+    d.topLevel.push_back(name);
+    bool allowed = false;
+    for (const std::string& f : allowList())
+      if (f.find('/') == std::string::npos && f == name) allowed = true;
+    if (allowed) d.allowedFound.push_back(name);
+    else ++d.blockedSkipped;  // includes TempProjects: read-only evidence
+  }
+  std::sort(d.topLevel.begin(), d.topLevel.end());
+  std::sort(d.allowedFound.begin(), d.allowedFound.end());
+  d.status = d.allowedFound.empty() ? "no-user-area" : "ok";
+  (void)dirs;
+  return d;
+}
+const char* InternalGuard::unavailableMessage() {
+  return "Internal memory unavailable: /data not readable";
+}
+const char* InternalGuard::noUserAreaMessage() {
+  return "Internal memory user area not found. No allowed Projects or Samples folder under /data.";
+}
+bool InternalGuard::listableName(const std::string& name) const {
+  // Hide TempProjects (read-only evidence) and dot/system entries
+  // from the normal Internal list.
+  if (name == "TempProjects") return false;
+  if (!name.empty() && name[0] == '.') return false;
+  return true;
+}
+bool InternalGuard::topLevelAllowedName(const std::string& name) const {
+  for (const std::string& f : allowList())
+    if (f.find('/') == std::string::npos && f == name) return true;
+  return false;
+}
+std::optional<std::string> InternalGuard::resolveRead(const std::string& rel) const {
+  auto norm = normalise(rel);
+  if (!norm) return std::nullopt;
+  if (norm->empty()) return root_;  // root listing itself
+  bool allowed = allowedReadFolder(*norm) ||
+                 startsWithFolder(*norm, "TempProjects");
+  if (!allowed) return std::nullopt;
+  std::string abs = root_ + "/" + *norm;
+  if (!underInternalRoot(root_, abs)) return std::nullopt;
+  return abs;
+}
+std::optional<std::string> InternalGuard::resolveWrite(const std::string& rel) const {
+  auto norm = normalise(rel);
+  if (!norm) return std::nullopt;
+  // Write rules: WingmanQOL folder anywhere in the allow-list area,
+  // or a .wmqol project sidecar inside an allowed Projects folder.
+  // Never the /data root directly, never TempProjects/factory/system.
+  bool ok = allowedWriteFolder(*norm);
+  if (!ok && endsWith(*norm, kSidecarExtension)) {
+    // Sidecar allowed beside the project file inside an allowed
+    // Projects folder only (approved rule 8).
+    std::string dir = *norm;
+    size_t slash = dir.find_last_of('/');
+    if (slash != std::string::npos) dir = dir.substr(0, slash);
+    ok = startsWithFolder(dir, "Projects") ||
+         startsWithFolder(dir, "MPC-Sample/Projects");
+  }
+  if (!ok) return std::nullopt;
+  std::string abs = root_ + "/" + *norm;
+  if (!underInternalRoot(root_, abs)) return std::nullopt;
+  return abs;
+}
+Json InternalGuard::statusJson(const std::string& cardMount) const {
+  Discovery d = discover();
+  Json out = Json::makeObject();
+  out.set("cardMount", Json::makeString(cardMount));
+  out.set("internalRoot", Json::makeString(root_));
+  Json top = Json::makeArray();
+  for (const std::string& n : d.topLevel) top.arr.push_back(Json::makeString(n));
+  out.set("topLevelFolders", top);
+  Json allowed = Json::makeArray();
+  for (const std::string& n : d.allowedFound) allowed.arr.push_back(Json::makeString(n));
+  out.set("allowedFoldersFound", allowed);
+  out.set("blockedFoldersSkipped", Json::makeNumber(static_cast<double>(d.blockedSkipped)));
+  out.set("status", Json::makeString(d.status));
+  if (d.status == "unavailable")
+    out.set("message", Json::makeString(unavailableMessage()));
+  else if (d.status == "no-user-area")
+    out.set("message", Json::makeString(noUserAreaMessage()));
+  return out;
 }
 
 // ---------------------------------------------------------------- Logger

@@ -17,7 +17,7 @@
 
 namespace wingman {
 
-inline const char* kModVersion = "0.3.34";
+inline const char* kModVersion = "0.3.35";
 inline const char* kTargetFirmware = "1.4.0.8";
 inline const char* kModFolderName = "WingmanQOL";
 inline const char* kSidecarExtension = ".wmqol";
@@ -60,6 +60,58 @@ bool endsWith(const std::string& s, const std::string& suffix);
 std::string trim(const std::string& s);
 bool readFile(const std::string& path, std::string& out);
 bool writeFileAtomic(const std::string& path, const std::string& data);
+
+// ---------------------------------------------------------------- internal memory
+// 0.3.35: /data user-area allow-list. The File page Internal tab must
+// never fake internal memory with a card folder named "Internal".
+// /data is an internal root filtered by allow-list: reads only from
+// discovered user-area folders, writes only to the WingmanQOL folder,
+// project sidecars (.wmqol inside allowed Projects folders) and a
+// chosen import folder inside an allowed area. TempProjects is
+// read-only evidence and hidden from the normal list. Everything
+// else under /data is blocked, and the /data root itself is never
+// written directly. Root overridable via WINGMAN_INTERNAL_ROOT for
+// host tests.
+class InternalGuard {
+ public:
+  explicit InternalGuard(std::string root = "");
+  const std::string& root() const { return root_; }
+
+  struct Discovery {
+    bool rootReadable = false;
+    std::vector<std::string> topLevel;      // names only, no contents
+    std::vector<std::string> allowedFound;  // allow-list hits present
+    int blockedSkipped = 0;                 // non-allowed dirs skipped
+    std::string status;  // "ok" | "unavailable" | "no-user-area"
+  };
+  // Discover the actual top-level folders under /data at runtime.
+  Discovery discover() const;
+  // Exact File-tab messages (approved spec wording).
+  static const char* unavailableMessage();
+  static const char* noUserAreaMessage();
+
+  // Reads: allowed folder or TempProjects (read-only evidence) under
+  // the root; traversal/symlink escape refused. Writes: only the
+  // WingmanQOL folder and .wmqol sidecars inside allowed Projects
+  // folders; never the /data root, never TempProjects/factory/system.
+  std::optional<std::string> resolveRead(const std::string& rel) const;
+  std::optional<std::string> resolveWrite(const std::string& rel) const;
+  // Hide TempProjects + system entries from the normal list.
+  bool listableName(const std::string& name) const;
+  // 0.3.35: true when the name is a top-level allow-list folder
+  // (Projects/Samples/User/MPC-Sample/WingmanQOL). The Internal tab
+  // root lists allowed folders only.
+  bool topLevelAllowedName(const std::string& name) const;
+  // Debug Black Box fields, secret-free.
+  Json statusJson(const std::string& cardMount) const;
+
+ private:
+  std::string root_;
+  static std::vector<std::string> allowList();
+  std::optional<std::string> normalise(const std::string& rel) const;
+  bool allowedReadFolder(const std::string& n) const;
+  bool allowedWriteFolder(const std::string& n) const;
+};
 
 // ---------------------------------------------------------------- logging
 class Logger {
@@ -553,6 +605,11 @@ class StateModel {
   ~StateModel();
 
   SaveProjectAssessment assessStockSave() const;
+  // 0.3.35 feedback loop detection: model-side status. Layers with
+  // no data source report missing honestly; never active without
+  // data. Route stop state is model-only (no unit routing hook).
+  bool routeStoppedByFeedback() const { return routeStoppedByFeedback_; }
+  std::string feedbackCyclePath() const { return feedbackCyclePath_; }
   // 0.3.34 item 31: directory for the automatic pre-save safety
   // snapshot (model state JSON). Empty = no snapshot possible; a
   // multi-track save then fails closed with "safety snapshot failed".
@@ -594,6 +651,14 @@ class StateModel {
   std::string metronomeRouting_ = "monitor-only";
   bool metronomeExcludeFromRecordings_ = true;
   std::string lastPlaybackTrigger_;  // "pad" / "sequence" / "song" / ""
+  // 0.3.35 feedback loop detection (approved spec 18 Dec 2026). The
+  // pure detectors live in src/feedback.cpp; the model only carries
+  // the route-graph cycle result and the stop state. No audio level
+  // or sample data source exists in this build, so layers 2/3 report
+  // missing (decision needed: audio source) -- never silently safe.
+  bool routeStoppedByFeedback_ = false;
+  std::string feedbackCyclePath_;    // empty = no cycle seen / unknown
+  bool feedbackGraphDataMissing_ = false;
   bool songPlaying_ = false;
   int songCurrentStepId_ = 0;   // F17 step playing (0 = none)
   int songSelectedStepId_ = 0;  // F17 step last selected/edited
@@ -676,6 +741,7 @@ class StateModel {
   Json phase2ToJsonUnlocked() const;
   Json phase3ToJsonUnlocked() const;
   Json pageToJsonUnlocked() const;
+  Json feedbackToJsonUnlocked() const;
   Json surfaceToJsonUnlocked() const;
   Json metronomeToJsonUnlocked() const;
   Json sequencesToJsonUnlocked() const;
@@ -703,16 +769,13 @@ struct ServiceConfig {
   std::string modDir;         // actual mod dir under cardRoot (0.3.16);
                               // empty = <cardRoot>/WingmanQOL
   std::string bindAddress = "0.0.0.0";
-  int port = 7411;            // plain HTTP: API/MCP clients, companion
-  // HTTPS companion (0.3.15, mod-dir explicit in 0.3.16): browsers
-  // only prompt for audio-input
-  // permission in a secure context, which plain HTTP on
-  // 192.168.155.1 is not. HTTPS serves the same companion + API on
-  // its own port so existing HTTP API/MCP clients keep working
-  // unchanged. TLS uses the unit's OpenSSL via dlopen (no link
+  // 0.3.35: HTTP 7411 removed completely. The service binds HTTPS
+  // only (default 7443). Browsers only prompt for audio-input
+  // permission in a secure context; Companion, API and MCP are all
+  // HTTPS. TLS uses the unit's OpenSSL via dlopen (no link
   // dependency, same pattern as libzstd/libasound); when no usable
   // libssl exists on the unit, HTTPS stays off and status says so
-  // honestly while HTTP keeps serving. Settings keys
+  // honestly -- the service never falls back to HTTP. Settings keys
   // service.https_enabled / service.https_port override these.
   bool httpsEnabled = true;
   int httpsPort = 7443;
@@ -722,9 +785,8 @@ struct ServiceConfig {
 class Service {
  public:
   Service(ServiceConfig config, Logger* logger = nullptr);
-  bool start();               // binds and serves on a background thread
+  bool start();               // binds HTTPS and serves on a background thread
   void stop();
-  int port() const { return boundPort_; }
   int httpsPort() const { return boundHttpsPort_; }  // 0 = HTTPS off
   bool tlsAvailable() const { return tlsAvailable_; }
   // Honest TLS status: availability, port, URLs, self-signed cert
@@ -740,17 +802,16 @@ class Service {
   ServiceConfig config_;
   Logger* logger_;
   PathGuard guard_;
+  InternalGuard internalGuard_;  // 0.3.35: /data user-area allow-list
+  bool internalDiscoveryLogged_ = false;
   StateModel state_;
   MirrorManager mirror_;
   std::atomic<bool> running_{false};
-  int listenFd_ = -1;
-  int boundPort_ = 0;
   int tlsListenFd_ = -1;
   int boundHttpsPort_ = 0;
   bool tlsAvailable_ = false;
   std::string tlsDetail_ = "https not started";
   void* tlsCtx_ = nullptr;  // OpenSSL SSL_CTX via dlopen, server.cpp
-  void* threadImpl_ = nullptr;
   void* tlsThreadImpl_ = nullptr;
   void* syncThreadImpl_ = nullptr;
   std::mutex clientsMutex_;
@@ -762,7 +823,7 @@ class Service {
                     const std::string& body, bool* upgrade, std::string* wsKey);
   void serveLoop(int listenFd, bool tls);
   void handleClient(int fd, void* ssl);  // ssl null = plain HTTP
-  bool startTls();  // best-effort; failure leaves HTTP serving
+  bool startTls();  // the only listener since 0.3.35: failure = no service port
   friend struct ServiceThreadHelper;
 };
 

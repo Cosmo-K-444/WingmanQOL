@@ -11,8 +11,9 @@ editor and Muse can control it through the companion.
 - Knobs everywhere, no sliders: own arc+pointer component,
   45px standard / 35px small, mouse wheel, Shift-fine, vertical
   drag, double-click reset, keyboard arrows, bipolar pan/tune.
-- Served from the unit, reached over network-over-USB at
-  `http://192.168.155.1:7411/`. It connects automatically on open.
+- Served from the unit over HTTPS at
+  `https://192.168.155.1:7443/` (0.3.35 removed HTTP 7411; the unit
+  binds HTTPS only). It connects automatically on open.
 - No auth: reachable only via the USB network link; anyone with USB
   access to the unit can use the API.
 - If no unit is reachable, the app falls back to mock mode
@@ -115,7 +116,7 @@ npm run preview   # usually http://localhost:4173/
 
 ## Connecting to a unit
 
-Just open `http://192.168.155.1:7411/` — the companion is served by
+Just open `https://192.168.155.1:7443/` — the companion is served by
 the unit and connects automatically, nothing to enter. (Unit URL in
 the transport bar can be changed for other setups.) The app then:
 

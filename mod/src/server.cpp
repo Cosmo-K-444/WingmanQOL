@@ -1,14 +1,16 @@
-// WingmanQOL on-unit HTTP/HTTPS/WebSocket service (0.3.16).
+// WingmanQOL on-unit HTTPS/WebSocket service (0.3.35: HTTP 7411
+// removed completely).
 // POSIX sockets; TLS via the unit's OpenSSL dlopen'd at runtime
 // (no link dependency: the aarch64 cross toolchain has no OpenSSL
 // sysroot, and the unit's libssl presence/version is only known on
-// hardware -- same dlopen pattern as libzstd/libasound). Plain
-// HTTP stays on 7411 for API/MCP clients; HTTPS on 7443 serves the
-// same companion + API so the browser gets a secure context and
-// can prompt for audio-input permission. No auth: reachable only
-// via the USB network link (192.168.155.1); anyone with USB access
-// to the unit can use the API. Writes pass the path guard:
-// actual mod folder (explicit modDir, 0.3.16) and .wmqol sidecars only.
+// hardware -- same dlopen pattern as libzstd/libasound). HTTPS on
+// 7443 serves the companion + API + MCP so the browser gets a
+// secure context and can prompt for audio-input permission. No
+// HTTP port is bound in any mode and there is no HTTP fallback.
+// No auth: reachable only via the USB network link (192.168.155.1);
+// anyone with USB access to the unit can use the API. Writes pass
+// the path guard: actual mod folder (explicit modDir, 0.3.16) and
+// .wmqol sidecars only.
 #include "wingman/wingman.hpp"
 #include <arpa/inet.h>
 #include <dlfcn.h>
@@ -199,7 +201,7 @@ TlsApi& tlsApi() {
   }
   if (!ssl || !crypto) {
     api.detail = "no usable libssl/libcrypto on this unit; https off, "
-                 "http companion has no secure context";
+                 "no service port bound (http 7411 removed in 0.3.35)";
     return api;
   }
   auto sym = [](void* h, const char* n) { return ::dlsym(h, n); };
@@ -496,14 +498,14 @@ std::string Service::route(const std::string& method, const std::string& path,
     // What the unit can honestly report: this service is reachable.
     // The MCP server runs on the computer, so whether an MCP client
     // is connected there is not determinable from the unit.
-    std::string host = "192.168.155.1:7411";
+    std::string host = "192.168.155.1:7443";
     auto hostIt = headers.find("host");
     if (hostIt != headers.end() && !hostIt->second.empty())
       host = hostIt->second;
     Json out = Json::makeObject();
     out.set("ok", Json::makeBool(true));
     out.set("serviceReachable", Json::makeBool(true));
-    out.set("unitAddress", Json::makeString("http://" + host));
+    out.set("unitAddress", Json::makeString("https://" + host));
     out.set("mcpClientConnected", Json::null());
     out.set("mcpClientStatus", Json::makeString(
         "unknown from unit: the MCP server runs on the computer; "
@@ -568,6 +570,103 @@ std::string Service::route(const std::string& method, const std::string& path,
     broadcastState();
     return jsonResponse(resp.getBool("ok", false) ? 200 : 400, resp);
   }
+  if (path == "/api/files/internal/status" && method == "GET") {
+    // 0.3.35: /data discovery report (Debug Black Box fields):
+    // card mount path, internal root checked, discovered top-level
+    // folder names, allowed folders found, blocked count, tab
+    // status. Names only, never file contents, never secrets.
+    InternalGuard::Discovery d = internalGuard_.discover();
+    Json out = internalGuard_.statusJson(guard_.root());
+    if (!internalDiscoveryLogged_ && logger_) {
+      internalDiscoveryLogged_ = true;
+      std::string topList, allowList;
+      for (size_t i = 0; i < d.topLevel.size(); ++i) {
+        if (i) topList += ",";
+        topList += d.topLevel[i];
+      }
+      for (size_t i = 0; i < d.allowedFound.size(); ++i) {
+        if (i) allowList += ",";
+        allowList += d.allowedFound[i];
+      }
+      logger_->info("internal discovery: cardMount=" + guard_.root() +
+                    " internalRoot=" + internalGuard_.root() +
+                    " topLevel=[" + topList + "]" +
+                    " allowed=[" + allowList + "]" +
+                    " blockedSkipped=" + std::to_string(d.blockedSkipped) +
+                    " status=" + d.status);
+    }
+    return jsonResponse(200, out);
+  }
+  if (path == "/api/files/internal" && method == "GET") {
+    // Internal tab listing: allowed folders under /data only. Never
+    // a card folder named Internal, never the /data root contents
+    // beyond the allow-list, TempProjects hidden from the list.
+    std::string rel = query.count("path") ? query.at("path") : "";
+    auto abs = internalGuard_.resolveRead(rel);
+    if (!abs) {
+      auto d = internalGuard_.discover();
+      return jsonResponse(403, errorJson(
+          d.status == "unavailable" ? InternalGuard::unavailableMessage()
+          : d.status == "no-user-area" ? InternalGuard::noUserAreaMessage()
+          : "path refused: not an allowed internal user-area folder"));
+    }
+    std::error_code ec;
+    if (!fs::exists(*abs, ec)) {
+      auto d = internalGuard_.discover();
+      return jsonResponse(404, errorJson(
+          d.status == "unavailable" ? InternalGuard::unavailableMessage()
+          : "not found"));
+    }
+    Json out = Json::makeObject();
+    out.set("path", Json::makeString(rel));
+    out.set("internalRoot", Json::makeString(internalGuard_.root()));
+    Json entries = Json::makeArray();
+    if (fs::is_directory(*abs, ec)) {
+      for (auto& e : fs::directory_iterator(*abs, ec)) {
+        std::string name = e.path().filename().string();
+        if (!internalGuard_.listableName(name)) continue;
+        // Root listing: allowed folders only (approved spec).
+        if (rel.empty() && !internalGuard_.topLevelAllowedName(name))
+          continue;
+        Json item = Json::makeObject();
+        item.set("name", Json::makeString(name));
+        item.set("directory", Json::makeBool(e.is_directory(ec)));
+        item.set("size", Json::makeNumber(
+            e.is_regular_file(ec) ? static_cast<double>(e.file_size(ec)) : 0));
+        entries.arr.push_back(item);
+      }
+      std::sort(entries.arr.begin(), entries.arr.end(),
+                [](const Json& a, const Json& b) {
+                  return a.getString("name") < b.getString("name");
+                });
+    }
+    out.set("entries", entries);
+    return jsonResponse(200, out);
+  }
+  if (path == "/api/files/internal/upload" && method == "POST") {
+    // Writes only to the WingmanQOL folder / project sidecars / a
+    // chosen import folder inside an allowed area. Everything else
+    // fails with a plain reason.
+    std::string rel = query.count("path") ? query.at("path") : "";
+    auto abs = internalGuard_.resolveWrite(rel);
+    if (!abs)
+      return jsonResponse(403, errorJson(
+          "internal write refused: only the WingmanQOL folder, project "
+          "sidecars and a chosen import folder inside an allowed "
+          "user-area folder are writable under /data"));
+    std::error_code ec;
+    fs::create_directories(fs::path(abs->c_str()).parent_path(), ec);
+    if (!writeFileAtomic(*abs, body))
+      return jsonResponse(500, errorJson("internal write failed"));
+    if (logger_)
+      logger_->info("internal upload wrote " + rel + " (" +
+                    std::to_string(body.size()) + " bytes)");
+    Json out = Json::makeObject();
+    out.set("ok", Json::makeBool(true));
+    out.set("path", Json::makeString(rel));
+    out.set("bytes", Json::makeNumber(static_cast<double>(body.size())));
+    return jsonResponse(200, out);
+  }
   if (path == "/api/files" && method == "GET") {
     std::string rel = query.count("path") ? query.at("path") : "";
     auto abs = guard_.resolveRead(rel);
@@ -593,6 +692,23 @@ std::string Service::route(const std::string& method, const std::string& path,
     }
     out.set("entries", entries);
     return jsonResponse(200, out);
+  }
+  if (path == "/api/files/internal/download" && method == "GET") {
+    // 0.3.35: internal read of allowed user-area folders (and
+    // TempProjects read-only evidence). Allow-list enforced by
+    // InternalGuard; outside reads fail with a plain reason.
+    std::string rel = query.count("path") ? query.at("path") : "";
+    auto abs = internalGuard_.resolveRead(rel);
+    if (!abs) {
+      auto d = internalGuard_.discover();
+      return jsonResponse(403, errorJson(
+          d.status == "unavailable" ? InternalGuard::unavailableMessage()
+          : d.status == "no-user-area" ? InternalGuard::noUserAreaMessage()
+          : "path refused: not an allowed internal user-area folder"));
+    }
+    std::string data;
+    if (!readFile(*abs, data)) return jsonResponse(404, errorJson("not found"));
+    return httpResponse(200, "application/octet-stream", data);
   }
   if (path == "/api/files/download" && method == "GET") {
     std::string rel = query.count("path") ? query.at("path") : "";
@@ -751,15 +867,15 @@ Json Service::tlsStatusJson() const {
   out.set("httpsEnabled", Json::makeBool(config_.httpsEnabled));
   out.set("httpsAvailable", Json::makeBool(tlsAvailable_));
   out.set("httpsPort", Json::makeNumber(boundHttpsPort_));
-  out.set("httpPort", Json::makeNumber(boundPort_ ? boundPort_
-                                                  : config_.port));
   out.set("httpsUrl", Json::makeString(
                           tlsAvailable_
                               ? "https://192.168.155.1:" +
                                     std::to_string(boundHttpsPort_) + "/"
                               : ""));
-  out.set("httpUrl", Json::makeString("http://192.168.155.1:" +
-                                      std::to_string(config_.port) + "/"));
+  out.set("httpRemoved", Json::makeBool(true));
+  out.set("httpRemovedNote", Json::makeString(
+      "HTTP 7411 removed completely in 0.3.35; no HTTP port is bound "
+      "in any mode and there is no HTTP fallback"));
   out.set("certificate", Json::makeString(
                              "self-signed, generated on this unit on "
                              "first https start and reused; not a "
@@ -777,8 +893,9 @@ Json Service::tlsStatusJson() const {
 bool Service::startTls() {
   if (!config_.httpsEnabled) {
     tlsDetail_ = "https disabled in settings "
-                 "(service.https_enabled=false); http only, no "
-                 "secure context for browser audio";
+                 "(service.https_enabled=false); 0.3.35 removed HTTP "
+                 "7411 completely, so the service binds no port at all "
+                 "until https is on";
     return false;
   }
   TlsApi& a = tlsApi();
@@ -878,33 +995,17 @@ bool Service::startTls() {
 }
 
 bool Service::start() {
-  listenFd_ = ::socket(AF_INET, SOCK_STREAM, 0);
-  if (listenFd_ < 0) return false;
-  int yes = 1;
-  ::setsockopt(listenFd_, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
-  sockaddr_in addr{};
-  addr.sin_family = AF_INET;
-  addr.sin_port = htons(static_cast<uint16_t>(config_.port));
-  if (::inet_pton(AF_INET, config_.bindAddress.c_str(), &addr.sin_addr) != 1) {
-    ::close(listenFd_); listenFd_ = -1; return false;
-  }
-  if (::bind(listenFd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
-      ::listen(listenFd_, 16) != 0) {
-    ::close(listenFd_); listenFd_ = -1; return false;
-  }
-  sockaddr_in bound{};
-  socklen_t len = sizeof(bound);
-  ::getsockname(listenFd_, reinterpret_cast<sockaddr*>(&bound), &len);
-  boundPort_ = ntohs(bound.sin_port);
+  // 0.3.35: HTTPS is the only transport. No HTTP port is bound in
+  // any mode; a failed https start means the service is not serving
+  // and says so honestly -- never a silent HTTP fallback.
   running_ = true;
-  auto* t = new std::thread([this] { serveLoop(listenFd_, false); });
-  threadImpl_ = t;
-  if (logger_)
-    logger_->info("service listening on " + config_.bindAddress + ":" +
-                  std::to_string(boundPort_));
-  // HTTPS is best-effort alongside HTTP: failure never takes the
-  // HTTP API/companion down, and tlsStatusJson says why.
-  startTls();
+  if (!startTls()) {
+    running_ = false;
+    if (logger_)
+      logger_->error("service not listening: " + tlsDetail_ +
+                     " (http 7411 removed in 0.3.35, no fallback)");
+    return false;
+  }
   auto* syncT = new std::thread([this] {
     while (running_) {
       std::this_thread::sleep_for(std::chrono::milliseconds(75));
@@ -1023,7 +1124,6 @@ void Service::handleClient(int fd, void* ssl) {
 
 void Service::stop() {
   if (!running_.exchange(false)) return;
-  if (listenFd_ >= 0) { ::shutdown(listenFd_, SHUT_RDWR); ::close(listenFd_); listenFd_ = -1; }
   if (tlsListenFd_ >= 0) { ::shutdown(tlsListenFd_, SHUT_RDWR); ::close(tlsListenFd_); tlsListenFd_ = -1; }
   {
     std::lock_guard<std::mutex> lock(clientsMutex_);
@@ -1037,12 +1137,6 @@ void Service::stop() {
       if (wsClients_.empty()) break;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
-  }
-  if (threadImpl_) {
-    auto* t = static_cast<std::thread*>(threadImpl_);
-    t->join();
-    delete t;
-    threadImpl_ = nullptr;
   }
   if (tlsThreadImpl_) {
     auto* t = static_cast<std::thread*>(tlsThreadImpl_);

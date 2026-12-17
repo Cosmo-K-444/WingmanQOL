@@ -3,14 +3,22 @@
 // Minimal MCP JSON-RPC implementation: initialize, ping, tools/list, tools/call
 // over stdio (newline-delimited) and HTTP POST /mcp. No external dependencies,
 // so it runs anywhere Node 18+ runs, including offline.
-// UNIT_URL=http://192.168.155.1:7411 proxies the unit API.
+// UNIT_URL=https://192.168.155.1:7443 proxies the unit API over HTTPS
+// (0.3.35: the unit service binds HTTPS only; HTTP 7411 removed).
+// The unit certificate is self-signed, so Node needs
+// NODE_TLS_REJECT_UNAUTHORIZED=0 for this self-signed test cert --
+// see README; that setting only affects this process.
 // No auth: unit API reachable only via the USB network link.
 import { createServer } from 'node:http';
 import { createInterface } from 'node:readline';
 
 const UNIT_URL = (process.env.UNIT_URL || '').replace(/\/+$/, '');
 if (!UNIT_URL) {
-  console.error('wingman-qol MCP needs UNIT_URL (the unit on the USB network link), e.g. UNIT_URL=http://192.168.155.1:7411');
+  console.error('wingman-qol MCP needs UNIT_URL (the unit on the USB network link), e.g. UNIT_URL=https://192.168.155.1:7443');
+  process.exit(1);
+}
+if (!UNIT_URL.startsWith('https://')) {
+  console.error('wingman-qol MCP: UNIT_URL must start with https:// (0.3.35 removed HTTP 7411; the unit binds HTTPS only), got: ' + UNIT_URL);
   process.exit(1);
 }
 

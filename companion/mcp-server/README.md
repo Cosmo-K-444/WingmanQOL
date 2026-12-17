@@ -93,18 +93,28 @@ server surfaces that error instead of faking success.
 Against a real unit (UNIT_URL is required):
 
 ```sh
-UNIT_URL=http://192.168.155.1:7411 node index.mjs            # stdio
-UNIT_URL=http://192.168.155.1:7411 node index.mjs --http     # http://127.0.0.1:47822/mcp
+UNIT_URL=https://192.168.155.1:7443 node index.mjs            # stdio
+UNIT_URL=https://192.168.155.1:7443 node index.mjs --http     # http://127.0.0.1:47822/mcp
+```
+
+The unit certificate is self-signed, so Node rejects it by default.
+Set `NODE_TLS_REJECT_UNAUTHORIZED=0` for the MCP server process
+(test-only handling; it only affects that process):
+
+```sh
+NODE_TLS_REJECT_UNAUTHORIZED=0 UNIT_URL=https://192.168.155.1:7443 node index.mjs
 ```
 
 Environment:
 
-- `UNIT_URL` — unit base URL, e.g. `http://192.168.155.1:7411`
-  (required; the server exits with an error when it is unset)
+- `UNIT_URL` — unit base URL, e.g. `https://192.168.155.1:7443`
+  (required; must start with `https://` — 0.3.35 removed HTTP 7411
+  and the service binds no HTTP port; the server exits with an error
+  when UNIT_URL is unset or not https)
   - `192.168.155.1` is the USB-network fallback IP and the
     reliable address. `wingman.local` (mDNS) is planned / in
     the service-side code path but untested on the unit;
-    use `http://wingman.local:7411` only once mDNS is proven
+    use `https://wingman.local:7443` only once mDNS is proven
     on hardware, and fall back to the IP if it does not resolve.
 - No auth anywhere: the unit API is reachable only via the USB
   network link, and the MCP HTTP endpoint binds 127.0.0.1 only.
@@ -122,7 +132,8 @@ computer.
     "wingman-qol": {
       "command": "node",
       "args": ["/path/to/wingman-qol/companion/mcp-server/index.mjs"],
-      "env": { "UNIT_URL": "http://192.168.155.1:7411" }
+      "env": { "UNIT_URL": "https://192.168.155.1:7443",
+               "NODE_TLS_REJECT_UNAUTHORIZED": "0" }
     }
   }
 }

@@ -12,6 +12,7 @@
 // precise per-feature unpinned reason. No stock addresses anywhere.
 #include "wingman/wingman.hpp"
 #include "wingman/helper.hpp"
+#include "wingman/feedback.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -86,6 +87,26 @@ bool writeHelperTrigger(const std::string& trigger) {
                          static_cast<long long>(seq), trigger.c_str()) > 0;
   ok = ok && std::fflush(f) == 0;
   return std::fclose(f) == 0 && ok;
+}
+
+// 0.3.35 feedback loop detection: join helpers for the route-graph
+// cycle log lines. Pure string formatting of names already in the
+// graph; never invents a node or edge.
+std::string joinMissing(const std::vector<std::string>& nodes) {
+  std::string out;
+  for (size_t i = 0; i < nodes.size(); ++i) {
+    if (i) out += ", ";
+    out += nodes[i];
+  }
+  return out.empty() ? std::string("none") : out;
+}
+std::string joinCycle(const std::vector<std::string>& cycle) {
+  std::string out;
+  for (size_t i = 0; i < cycle.size(); ++i) {
+    if (i) out += " -> ";
+    out += cycle[i];
+  }
+  return out;
 }
 
 }  // namespace
@@ -464,6 +485,7 @@ Json StateModel::toJson() const {
   state.set("pianoRoll", pianoRoll);
   state.set("metronome", metronome);
   state.set("routing", routing_);
+  state.set("feedback", feedbackToJsonUnlocked());
   state.set("knobFx", knobFx_);
   state.set("selection", selection);
   Json padBank=Json::makeObject(); std::string bankLetter=readPadBankLetter();
@@ -1369,7 +1391,8 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
         reason = wrote
             ? "synthetic surface pad trigger sent to helper (" +
                   trigger +
-                  (bankChoice?"; bank commits on pad press":"; plays once and switches selection"))
+                  (bankChoice ? "; bank commits on pad press"
+                              : "; plays once and switches selection")
             : "synthetic surface pad trigger file could not be written";
         result = Json::makeObject(); hasResult = true;
         result.set("helper", Json::makeString(
@@ -2148,6 +2171,35 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
                  " applied=" + (applied ? "true" : "false") +
                  (error.empty() ? "" : " error=" + error));
 
+  // 0.3.35 feedback loop detection, layer 1: route graph cycle check
+  // runs when a routing direction is (re)confirmed. A confirmed
+  // both-ways/loopback route is never blocked; the cycle path (or
+  // the missing-data state) is recorded in state and the log.
+  if (ok && name == "set_routing") {
+    RouteGraph graph = routeGraphFromSettings(routing_);
+    if (!graph.valid) {
+      feedbackGraphDataMissing_ = true;
+      feedbackCyclePath_.clear();
+      if (logger)
+        logger->info("feedback cycle check: route graph data missing (" +
+                     joinMissing(graph.missingNodes) +
+                     "); cycle state not guessed");
+    } else {
+      feedbackGraphDataMissing_ = false;
+      auto cycle = graph.findCycle();
+      if (cycle) {
+        feedbackCyclePath_ = joinCycle(*cycle);
+        if (logger)
+          logger->info("feedback cycle check: cycle path " +
+                       feedbackCyclePath_ +
+                       "; confirmed route not blocked, warning shown");
+      } else {
+        feedbackCyclePath_.clear();
+        if (logger) logger->info("feedback cycle check: no cycle");
+      }
+    }
+  }
+
   Json resp = Json::makeObject();
   resp.set("ok", Json::makeBool(ok));
   resp.set("command", Json::makeString(name));
@@ -2159,6 +2211,52 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
   if (hasResult) resp.set("result", result);
   resp.set("state", toJson());
   return resp;
+}
+
+// 0.3.35 feedback loop detection status. No audio level or sample
+// data source exists in this build, so layers 2 and 3 report
+// missing honestly (decision needed: audio source). Layer 1 reports
+// the route-graph cycle result. Never shows active without data.
+Json StateModel::feedbackToJsonUnlocked() const {
+  Json out = Json::makeObject();
+  out.set("status", Json::makeString(
+      routeStoppedByFeedback_
+          ? kFeedbackStoppedText
+          : feedbackDetectorStatusText(false, false)));
+  out.set("routeStoppedByFeedback", Json::makeBool(routeStoppedByFeedback_));
+  out.set("cyclePath", Json::makeString(feedbackCyclePath_));
+  out.set("graphDataMissing", Json::makeBool(feedbackGraphDataMissing_));
+  Json layers = Json::makeArray();
+  {
+    Json l = Json::makeObject();
+    l.set("layer", Json::makeString("route-graph-cycle"));
+    l.set("active", Json::makeBool(!feedbackGraphDataMissing_));
+    l.set("available", Json::makeBool(!feedbackGraphDataMissing_));
+    l.set("detail", Json::makeString(feedbackGraphDataMissing_
+        ? "route graph data missing; cycle state not guessed"
+        : "route graph built from routing settings"));
+    layers.arr.push_back(l);
+  }
+  {
+    Json l = Json::makeObject();
+    l.set("layer", Json::makeString("level-growth"));
+    l.set("active", Json::makeBool(false));
+    l.set("available", Json::makeBool(false));
+    l.set("detail", Json::makeString(
+        "Feedback level detector unavailable: no audio level data."));
+    layers.arr.push_back(l);
+  }
+  {
+    Json l = Json::makeObject();
+    l.set("layer", Json::makeString("narrowband-howl"));
+    l.set("active", Json::makeBool(false));
+    l.set("available", Json::makeBool(false));
+    l.set("detail", Json::makeString(
+        "Feedback howl detector unavailable: no audio sample data."));
+    layers.arr.push_back(l);
+  }
+  out.set("layers", layers);
+  return out;
 }
 
 }  // namespace wingman

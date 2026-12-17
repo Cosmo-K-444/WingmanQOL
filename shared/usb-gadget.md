@@ -25,7 +25,8 @@ and MIDI.
   3. Both are config values, not constants:
      `USB_NET_ADDRESS`, `USB_NET_PREFIX`, `MDNS_NAME`
      in `WingmanQOL/supervisor.conf`.
-- Service port: 7411 by default, `service.port` in settings.
+- Service port: HTTPS 7443 by default, `service.https_port` in
+  settings. 0.3.35 removed HTTP 7411 completely; no HTTP fallback.
 - Trusted computer only:
   - Developer Mode also exposes other USB services.
   - Our service has no auth, so physical USB access is the gate.

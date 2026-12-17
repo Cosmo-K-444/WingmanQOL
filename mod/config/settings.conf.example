@@ -1,4 +1,4 @@
-# WingmanQOL settings (0.3.34). Copy to WingmanQOL/settings.conf on the card.
+# WingmanQOL settings (0.3.35). Copy to WingmanQOL/settings.conf on the card.
 # Unknown keys are preserved. Bad lines are ignored, not fatal.
 
 # The one harmless Phase 0 toggle: overlay badge on/off.
@@ -8,19 +8,17 @@ overlay.badge=true
 # the USB network link (192.168.155.1); anyone with USB access to the
 # unit can use the API.
 service.enabled=true
-service.port=7411
 service.bind=0.0.0.0
 
-# HTTPS companion (0.3.14): same companion + API over HTTPS so the
-# browser gets a secure context and can prompt for audio-input
-# permission (plain HTTP on 192.168.155.1 cannot). HTTP on 7411
-# stays for API/MCP clients. The certificate is self-signed,
+# HTTPS companion (0.3.35): the service binds HTTPS only. HTTP port
+# 7411 is removed completely; the service never falls back to HTTP in
+# any mode (service off, https off, or no libssl on the unit: no port
+# is bound, /api/tls/status says so). HTTPS gives the browser a secure
+# context for audio-input permission. The certificate is self-signed,
 # generated on this unit on first HTTPS start (never shipped or
-# shared), stored under WingmanQOL/tls/ and reused; the browser
-# will show a trust warning the first time -- accept the exception
-# for 192.168.155.1. Uses the unit's OpenSSL via dlopen; if no
-# usable libssl exists on the unit, HTTPS stays off and
-# /api/tls/status says so while HTTP keeps serving.
+# shared), stored under WingmanQOL/tls/ and reused; the browser will
+# show a trust warning the first time -- accept the exception for
+# 192.168.155.1. Uses the unit's OpenSSL via dlopen.
 service.https_enabled=true
 service.https_port=7443
 

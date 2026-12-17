@@ -91,6 +91,28 @@ export async function listFiles(base: string, path: string): Promise<UnitFileEnt
   }).filter((e) => e.name !== '');
 }
 
+/** 0.3.35: one directory listing from the internal /data user area.
+ * The unit enforces the allow-list; exact messages (unavailable /
+ * no user area) come from the unit body and are shown as-is. */
+export async function listInternalFiles(base: string, path: string): Promise<UnitFileEntry[]> {
+  const r = await fetch(`${trim(base)}/api/files/internal?path=${encodeURIComponent(path)}`);
+  const body = await r.json().catch(() => ({})) as { entries?: unknown; error?: string };
+  if (!r.ok) {
+    throw new Error(typeof body.error === 'string' && body.error !== ''
+      ? body.error
+      : `Internal file list failed (${r.status})`);
+  }
+  const entries = Array.isArray(body.entries) ? body.entries : [];
+  return entries.map((e) => {
+    const rec = (e ?? {}) as Record<string, unknown>;
+    return {
+      name: typeof rec.name === 'string' ? rec.name : '',
+      directory: rec.directory === true,
+      size: typeof rec.size === 'number' ? rec.size : 0,
+    };
+  }).filter((e) => e.name !== '');
+}
+
 export interface MirrorBatch {
   generation: number;
   state: string;

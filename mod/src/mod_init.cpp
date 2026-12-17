@@ -62,14 +62,15 @@ extern "C" void wingman_init() {
   }
   g_logger->info("build identity ok");
 
-  if (!settings.getBool("service.enabled", false)) {
+  if (!settings.getBool("service.enabled", true)) {
     g_logger->info("service disabled in settings");
     return;
   }
   ServiceConfig config;
   config.cardRoot = cardRoot;
   config.modDir = guard.modDir();
-  config.port = std::atoi(settings.get("service.port", "7411").c_str());
+  // 0.3.35: no service.port any more -- HTTP 7411 removed completely;
+  // the service binds HTTPS only (service.https_enabled/https_port).
   config.bindAddress = settings.get("service.bind", "0.0.0.0");
   g_service = std::make_unique<Service>(config, g_logger.get());
   g_service->state().setBadge(badge);

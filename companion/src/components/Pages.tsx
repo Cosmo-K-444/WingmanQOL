@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { COMPANION_VERSION, blackboxActions, blackboxPush, useStore } from '../store';
-import { listFiles, type UnitFileEntry } from '../api';
+import { listFiles, listInternalFiles, type UnitFileEntry } from '../api';
 import type { SongStep } from '../types';
 
 /* 0.3.34 sidebar pages: Song (DFOS Arrange view), Pad FX, Sample
@@ -361,9 +361,13 @@ export function SeqRecordPanel() {
   );
 }
 
-/** File page (prompt key-page spec 10): real unit file list, Card/Internal
- * tabs, search/sort/filter/preview, upload, Save Project. Rename/delete/
- * move have no unit command yet — decision-needed, listed plainly. */
+/** File page (0.3.35 internal memory spec): real unit file list, Card
+ * tab lists the card root (autorun/system hidden by default), Internal
+ * tab lists the allowed /data user-area folders only -- never a card
+ * folder named Internal, never the /data root contents beyond the
+ * allow-list. Exact unavailable/no-user-area messages come from the
+ * unit. Rename/delete/move/import/export have no unit command yet --
+ * decision-needed, listed plainly. */
 export function FilePanel() {
   const unitUrl = useStore((s) => s.unitUrl);
   const command = useStore((s) => s.command);
@@ -374,27 +378,33 @@ export function FilePanel() {
   const [error, setError] = useState('');
   const [filter, setFilter] = useState('');
   const [sort, setSort] = useState<'name' | 'size'>('name');
-  const root = tab === 'card' ? 'Card' : 'Internal';
-  const refresh = async (p: string) => {
+  const refresh = async (p: string, which: 'card' | 'internal') => {
     setPath(p); setError('');
-    try { setEntries(await listFiles(unitUrl, p)); }
+    try {
+      setEntries(which === 'card' ? await listFiles(unitUrl, p)
+                                  : await listInternalFiles(unitUrl, p));
+    }
     catch (e) { setEntries([]); setError(e instanceof Error ? e.message : 'list failed'); }
   };
-  useEffect(() => { void refresh(root); }, [unitUrl, tab]);
+  useEffect(() => { void refresh('', tab); }, [unitUrl, tab]);
   const shown = entries
     .filter((e) => !e.name.startsWith('.') && e.name.toLowerCase().includes(filter.toLowerCase()))
     .sort((a, b) => sort === 'name' ? a.name.localeCompare(b.name) : b.size - a.size);
+  const downloadBase = tab === 'card'
+    ? `${unitUrl.replace(/\/+$/, '')}/api/files/download`
+    : `${unitUrl.replace(/\/+$/, '')}/api/files/internal/download`;
   return (
     <section className="panel" aria-label="File">
       <div className="panel-head"><h2>File — unit files</h2>
-        <span className="muted">{path || root} · {shown.length} shown · system entries hidden</span></div>
+        <span className="muted">
+          {path || (tab === 'card' ? 'Card root' : '/data')} · {shown.length} shown · system entries hidden</span></div>
       <div className="row wrap">
         <button type="button" className={tab === 'card' ? 'toggle on' : 'toggle'}
           aria-pressed={tab === 'card'} onClick={() => setTab('card')}>Card</button>
         <button type="button" className={tab === 'internal' ? 'toggle on' : 'toggle'}
           aria-pressed={tab === 'internal'} onClick={() => setTab('internal')}>Internal</button>
         <button type="button" disabled={!path}
-          onClick={() => { const parts = path.split('/').filter(Boolean); parts.pop(); void refresh(parts.join('/')); }}>Up</button>
+          onClick={() => { const parts = path.split('/').filter(Boolean); parts.pop(); void refresh(parts.join('/'), tab); }}>Up</button>
         <input value={filter} onChange={(e) => setFilter(e.target.value)}
           placeholder="search / filter" aria-label="Filter files" />
         <label className="inline">Sort
@@ -409,20 +419,21 @@ export function FilePanel() {
       <ul className="file-list">
         {shown.filter((e) => e.directory).map((e) => (
           <li key={e.name}><button type="button"
-            onClick={() => void refresh(path ? `${path}/${e.name}` : e.name)}>{e.name}/</button></li>
+            onClick={() => void refresh(path ? `${path}/${e.name}` : e.name, tab)}>{e.name}/</button></li>
         ))}
         {shown.filter((e) => !e.directory).map((e) => (
           <li key={e.name} className="row wrap">
             <span>{e.name} <small className="muted">{e.size} bytes</small></span>
-            <a href={`${unitUrl.replace(/\/+$/, '')}/api/files/download?path=${encodeURIComponent(path ? `${path}/${e.name}` : e.name)}`}
+            <a href={`${downloadBase}?path=${encodeURIComponent(path ? `${path}/${e.name}` : e.name)}`}
               download>Preview / download</a>
           </li>
         ))}
       </ul>
-      <p className="muted">Decision needed (no unit command exists): rename,
-        delete, copy, move, new folder, import/export, kit listing,
-        sidecar/snapshot listing, overwrite restore. Path guard and
-        hide-system default are on (unit side).</p>
+      <p className="muted">Internal tab: /data allow-list only (unit side);
+        TempProjects hidden from the normal list. Decision needed (no unit
+        command exists): rename, delete, copy, move, new folder,
+        import/export, kit listing, sidecar/snapshot listing, overwrite
+        restore. Path guard and hide-system default are on (unit side).</p>
     </section>
   );
 }

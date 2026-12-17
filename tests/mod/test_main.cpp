@@ -11,6 +11,7 @@
 #include "wingman/wingman.hpp"
 #include "wingman/helper.hpp"
 #include "wingman/remote_screen.hpp"
+#include "wingman/feedback.hpp"
 #include <cstdlib>
 #include <cstring>
 #include <cmath>
@@ -110,11 +111,11 @@ int main() {
                     "overlay.badge=true\n"
                     "future.feature.level=7\n"
                     "bad line without equals\n"
-                    "service.port=7411\n");
+                    "legacy.example.key=1\n");
     Settings s;
     s.load(path);
     CHECK(s.getBool("overlay.badge", false), "badge reads true");
-    CHECK(s.unknownKeyCount({"overlay.badge", "service.port"}) == 1,
+    CHECK(s.unknownKeyCount({"overlay.badge", "legacy.example.key"}) == 1,
           "one unknown key counted");
     s.setBool("overlay.badge", false);
     s.set("service.enabled", "true");
@@ -765,7 +766,6 @@ int main() {
   {
     ServiceConfig config;
     config.cardRoot = root;
-    config.port = 0;
     Logger logger(root + "/WingmanQOL/logs/wingman.log");
     Service service(config, &logger);
 
@@ -1421,10 +1421,9 @@ int main() {
     }
     ServiceConfig config;
     config.cardRoot = root;
-    config.port = 0;
     Service service(config, nullptr);
     std::string page = service.handleRequest(
-        "POST /api/page HTTP/1.1\r\nHost: 192.168.155.1:7411\r\n"
+        "POST /api/page HTTP/1.1\r\nHost: 192.168.155.1:7443\r\n"
         "Content-Length: 40\r\n\r\n"
         "{\"page\":\"settings\",\"origin\":\"companion\"}");
     CHECK(page.find("200") != std::string::npos &&
@@ -1437,12 +1436,15 @@ int main() {
               std::string::npos,
           "GET /api/page exposes companionPage/mpcPage");
     std::string mcp = service.handleRequest(
-        "GET /api/mcp/status HTTP/1.1\r\nHost: 192.168.155.1:7411\r\n\r\n");
+        "GET /api/mcp/status HTTP/1.1\r\nHost: 192.168.155.1:7443\r\n\r\n");
     CHECK(mcp.find("\"serviceReachable\":true") != std::string::npos &&
               mcp.find("unknown from unit") != std::string::npos &&
               mcp.find("/api/mcp-pc/wingman-mcp-pc.zip") !=
                   std::string::npos,
           "MCP status honest + installer download path");
+    CHECK(mcp.find("https://192.168.155.1:7443") != std::string::npos &&
+              mcp.find("7411") == std::string::npos,
+          "MCP status reports the https unit address, no http port");
     std::string zip = service.handleRequest(
         "GET /api/mcp-pc/wingman-mcp-pc.zip HTTP/1.1\r\n\r\n");
     CHECK(zip.find("200") != std::string::npos &&
@@ -2443,14 +2445,14 @@ int main() {
     }
   }
 
-  // 0.3.16 version + HTTPS companion transport.
+  // 0.3.35 version + HTTPS-only transport (http 7411 removed).
   {
-    CHECK(std::string(kModVersion) == "0.3.34",
-          "version is 0.3.34");
+    CHECK(std::string(kModVersion) == "0.3.35",
+          "version is 0.3.35");
     StateModel versionState;
     CHECK(versionState.toJson().find("unit")->getString("modVersion") ==
-              "0.3.34",
-          "state reports modVersion 0.3.34");
+              "0.3.35",
+          "state reports modVersion 0.3.35");
     fs::path root = fs::temp_directory_path() / "wingman-https-test-card";
     fs::remove_all(root);
     fs::create_directories(root / "WingmanQOL" / "companion");
@@ -2459,17 +2461,14 @@ int main() {
     ServiceConfig config;
     config.cardRoot = root.string();
     config.bindAddress = "127.0.0.1";
-    config.port = 0;       // ephemeral HTTP
-    config.httpsPort = 0;  // ephemeral HTTPS
+    config.httpsPort = 0;  // ephemeral HTTPS; no http port exists
     std::string certFirst;
     {
       Service service(config, nullptr);
-      CHECK(service.start(), "https: service starts with http+https");
-      Json tls = service.tlsStatusJson();
+      bool started = service.start();
       if (service.tlsAvailable()) {
-        CHECK(service.httpsPort() > 0 && service.port() > 0 &&
-                  tls.getBool("httpsAvailable"),
-              "https: tls available on its own port beside http");
+        CHECK(started && service.httpsPort() > 0,
+              "https: service starts on its https port");
         std::string cert, key;
         CHECK(readFile((root / "WingmanQOL" / "tls" /
                         "companion-cert.pem").string(), cert) &&
@@ -2482,11 +2481,18 @@ int main() {
         std::string resp = service.handleRequest(
             "GET /api/tls/status HTTP/1.1\r\nHost: 192.168.155.1\r\n\r\n");
         CHECK(resp.find("httpsAvailable") != std::string::npos &&
-                  resp.find("PRIVATE KEY") == std::string::npos,
-              "https: tls status route honest, never leaks key");
+                  resp.find("PRIVATE KEY") == std::string::npos &&
+                  resp.find("httpUrl") == std::string::npos &&
+                  resp.find("7411") == std::string::npos,
+              "https: tls status honest, no key, no http fields");
       } else {
-        CHECK(!tls.getString("detail").empty() && service.port() > 0,
-              "https: unavailable tls reported honestly, http serves");
+        CHECK(!started,
+              "https: unavailable tls -> service not listening, "
+              "no http fallback port");
+        Json tls = service.tlsStatusJson();
+        CHECK(!tls.getString("detail").empty() &&
+                  tls.getBool("httpRemoved"),
+              "https: unavailable reported honestly, http removed");
       }
       service.stop();
     }
@@ -2504,7 +2510,35 @@ int main() {
             "https: certificate reused across restarts, not regenerated");
       service.stop();
     }
-    fs::remove_all(root);
+    // 0.3.35 settings rules: unreadable file keeps service/https
+    // defaults on; https off binds nothing (no silent http); the
+    // service.enabled key defaults on when absent.
+    {
+      fs::path cfg = root / "WingmanQOL" / "settings.conf";
+      // Missing file: defaults on (service.enabled default true).
+      Settings fresh;
+      CHECK(fresh.load(cfg.string()), "missing settings file loads ok");
+      CHECK(fresh.getBool("service.enabled", true),
+            "service defaults on when key absent");
+      // HTTPS off must not open any port.
+      writeFileAtomic(cfg.string(), "service.https_enabled=false\n");
+      ServiceConfig off = config;
+      off.cardRoot = root.string();
+      Service svcOff(off, nullptr);
+      CHECK(!svcOff.start(),
+            "https off in settings: service binds no port (no http)");
+      svcOff.stop();
+      // Unreadable settings: load reports false, defaults kept on.
+      fs::permissions(cfg, fs::perms::none);
+      Settings bad;
+      CHECK(!bad.load(cfg.string()),
+            "unreadable settings file reports false");
+      CHECK(bad.getBool("service.https_enabled", true) &&
+                bad.getBool("service.enabled", true),
+            "unreadable settings keep service/https defaults on");
+      fs::permissions(cfg, fs::perms::owner_read | fs::perms::owner_write);
+      fs::remove_all(root);
+    }
   }
 
 
@@ -2573,7 +2607,6 @@ int main() {
     config.cardRoot = root.string();
     config.modDir = mod.string();
     config.bindAddress = "127.0.0.1";
-    config.port = 0;
     config.httpsPort = 0;
     Service service(config, &logger);
     std::string index =
@@ -2622,7 +2655,10 @@ int main() {
               settingsText.find("layout.marker=" + rel) !=
                   std::string::npos,
           "layout: settings persisted in actual mod dir, keys kept");
-    CHECK(service.start(), "layout: service starts http+https");
+    bool layoutStarted = service.start();
+    CHECK(layoutStarted == service.tlsAvailable(),
+          "layout: service listens exactly when https is available "
+          "(no http port)");
     if (service.tlsAvailable()) {
       CHECK(fs::exists(mod / "tls" / "companion-cert.pem") &&
                 fs::exists(mod / "tls" / "companion-key.pem"),
@@ -2817,6 +2853,236 @@ int main() {
     ::unsetenv("WINGMAN_PAD_BANK_STATE_PATH");
     ::unsetenv("WINGMAN_HELPER_TRIGGER_PATH");
     fs::remove_all(wdTmp);
+  }
+
+  // ---- 0.3.35 feedback loop detection (approved spec)
+  {
+    // Layer 1: route graph cycle check.
+    Json routing = Json::makeObject();
+    routing.set("direction", Json::makeString("both"));
+    routing.set("source", Json::makeString("mpc-out"));
+    routing.set("destination", Json::makeString("pc-in"));
+    routing.set("monitorPath", Json::makeString("open"));
+    RouteGraph g = routeGraphFromSettings(routing);
+    CHECK(g.valid, "feedback L1: graph valid with direction + nodes");
+    auto cycle = g.findCycle();
+    CHECK(cycle.has_value() && cycle->size() >= 3 &&
+              cycle->front() == cycle->back(),
+          "feedback L1: both-ways route with monitor path finds cycle");
+    Json oneWay = Json::makeObject();
+    oneWay.set("direction", Json::makeString("mpc_to_pc"));
+    oneWay.set("source", Json::makeString("mpc-out"));
+    oneWay.set("destination", Json::makeString("pc-in"));
+    RouteGraph g2 = routeGraphFromSettings(oneWay);
+    CHECK(!g2.findCycle().has_value(),
+          "feedback L1: one-way route has no cycle");
+    Json missing = Json::makeObject();
+    RouteGraph g3 = routeGraphFromSettings(missing);
+    CHECK(!g3.valid && !g3.missingNodes.empty(),
+          "feedback L1: missing direction marks graph missing, no guess");
+    // Layer 2: level growth / sustained overload (synthetic frames).
+    {
+      LevelGrowthDetector d;
+      // Six rising frames, 15 dB total rise -> sign.
+      bool sign = false;
+      double lvl = -40;
+      for (int i = 0; i < 6; ++i) {
+        LevelFrame f;
+        f.tMs = i * 25;
+        f.inRmsDb = lvl; f.outRmsDb = lvl;
+        f.inPeakDbfs = lvl + 3; f.outPeakDbfs = lvl + 3;
+        sign = d.feed(f) || sign;
+        lvl += 2.5;  // +15 dB total over the streak
+      }
+      CHECK(sign, "feedback L2: 12 dB+ rise over 6 frames detected");
+      LevelGrowthDetector o;
+      // Sustained overload: peak >= -1 dBFS for 150 ms.
+      bool ov = false;
+      for (int i = 0; i < 8; ++i) {
+        LevelFrame f;
+        f.tMs = i * 25;
+        f.inPeakDbfs = -0.5; f.outPeakDbfs = -0.5;
+        ov = o.feed(f) || ov;
+      }
+      CHECK(ov, "feedback L2: sustained overload >= 150 ms detected");
+      LevelGrowthDetector n;
+      // Small rise below thresholds must not fire.
+      bool no = false;
+      lvl = -40;
+      for (int i = 0; i < 6; ++i) {
+        LevelFrame f;
+        f.tMs = i * 25;
+        f.inRmsDb = lvl; f.outRmsDb = lvl;
+        no = n.feed(f) || no;
+        lvl += 0.5;  // 3 dB total: below 12 dB
+      }
+      CHECK(!no, "feedback L2: 3 dB rise below threshold does not fire");
+    }
+    // Layer 3: narrowband howl (synthetic spectrum frames).
+    {
+      HowlDetector d;
+      bool sign = false;
+      for (int i = 0; i < 4; ++i) {
+        SpectrumFrame f;
+        f.tMs = i * 50;
+        f.binHz = 10.0;  // 1024-point-ish window
+        f.magDb.assign(128, -60.0);
+        int peakBin = 50;
+        f.magDb[peakBin] = 10.0 + i;          // rising, prominent
+        f.magDb[peakBin - 1] = -40.0;         // narrow: Q > 10
+        f.magDb[peakBin + 1] = -40.0;
+        sign = d.feed(f) || sign;
+      }
+      CHECK(sign, "feedback L3: rising narrowband peak detected");
+      HowlDetector wide;
+      bool no = false;
+      for (int i = 0; i < 4; ++i) {
+        SpectrumFrame f;
+        f.tMs = i * 50;
+        f.binHz = 10.0;
+        f.magDb.assign(128, -20.0 + i);  // broad rise, no narrow peak
+        no = wide.feed(f) || no;
+      }
+      CHECK(!no, "feedback L3: broad spectrum change is not a howl");
+    }
+    // Stop rule: 2 of 3 signs; never narrowband alone.
+    FeedbackSigns two;
+    two.cycleRouteActive = true; two.narrowbandHowl = true;
+    CHECK(shouldStopRoute(two), "stop rule: cycle + howl stops");
+    FeedbackSigns twoB;
+    twoB.levelGrowthOrOverload = true; twoB.narrowbandHowl = true;
+    CHECK(shouldStopRoute(twoB), "stop rule: level + howl stops");
+    FeedbackSigns narrowOnly;
+    narrowOnly.narrowbandHowl = true;
+    CHECK(!shouldStopRoute(narrowOnly),
+          "stop rule: narrowband alone never stops");
+    FeedbackSigns levelOnly;
+    levelOnly.levelGrowthOrOverload = true;
+    CHECK(!shouldStopRoute(levelOnly),
+          "stop rule: level rise alone never stops");
+    FeedbackSigns clip;
+    clip.cycleRouteActive = true; clip.sustainedClipping = true;
+    CHECK(immediateStopFromClipping(clip),
+          "stop rule: sustained clipping + cycle stops immediately");
+    FeedbackSigns clipNoCycle;
+    clipNoCycle.sustainedClipping = true;
+    CHECK(!immediateStopFromClipping(clipNoCycle),
+          "stop rule: clipping without cycle does not immediate-stop");
+    // Missing data status: never silently safe.
+    CHECK(feedbackDetectorStatusText(false, false) ==
+              "Feedback detector unavailable: no level or audio sample "
+              "data.",
+          "status: no data reports unavailable");
+    CHECK(feedbackDetectorStatusText(true, false) ==
+              "Feedback detector partial: audio sample data missing.",
+          "status: level-only partial reported");
+    CHECK(feedbackDetectorStatusText(false, true) ==
+              "Feedback detector partial: level data missing.",
+          "status: samples-only partial reported");
+    CHECK(feedbackDetectorStatusText(true, true) ==
+              "Feedback detector active.",
+          "status: active only when both data sources exist");
+    // State model carries the honest status; no level/sample source
+    // exists in this build, so it must report unavailable.
+    StateModel fb;
+    const Json* fbj = fb.toJson().find("feedback");
+    CHECK(fbj && fbj->getString("status") ==
+              "Feedback detector unavailable: no level or audio sample "
+              "data.",
+          "state: feedback status unavailable without data sources");
+    CHECK(fbj && fbj->getBool("routeStoppedByFeedback") == false,
+          "state: route not stopped without detection");
+    // Route stop state is model-only: set_routing with a confirmed
+    // both-ways route records the cycle path, never blocks.
+    Json cmd = Json::makeObject();
+    cmd.set("command", Json::makeString("set_routing"));
+    Json r = Json::makeObject();
+    r.set("direction", Json::makeString("both"));
+    r.set("source", Json::makeString("mpc-out"));
+    r.set("destination", Json::makeString("pc-in"));
+    r.set("monitorPath", Json::makeString("open"));
+    cmd.set("routing", r);
+    cmd.set("confirm", Json::makeBool(true));
+    Json resp = fb.applyCommand(cmd);
+    CHECK(resp.getBool("ok"), "feedback: confirmed both-ways route not blocked");
+    CHECK(!fb.feedbackCyclePath().empty(),
+          "feedback: cycle path recorded in state for confirmed route");
+  }
+
+  // ---- 0.3.35 internal memory /data allow-list
+  {
+    fs::path root = fs::temp_directory_path() / "wingman-internal-test";
+    fs::remove_all(root);
+    // Fixture /data: allowed + blocked + evidence + card-style
+    // trap folder.
+    fs::path data = root / "data";
+    fs::create_directories(data / "Projects");
+    fs::create_directories(data / "Samples" / "User");
+    fs::create_directories(data / "TempProjects");
+    fs::create_directories(data / "factory");
+    fs::create_directories(data / "etc");
+    { std::ofstream out(data / "Projects" / "song.wmqol"); out << "{}"; }
+    { std::ofstream out(data / "TempProjects" / "temp.wav"); out << "x"; }
+    setenv("WINGMAN_INTERNAL_ROOT", data.string().c_str(), 1);
+    InternalGuard ig;
+    InternalGuard::Discovery d = ig.discover();
+    CHECK(d.rootReadable && d.status == "ok",
+          "internal: fixture root readable, status ok");
+    CHECK(d.allowedFound.size() >= 2,
+          "internal: Projects and Samples discovered as allowed");
+    CHECK(d.blockedSkipped >= 2,
+          "internal: factory/etc/TempProjects counted as skipped");
+    // Card-style Internal folder must never be internal memory.
+    fs::create_directories(root / "Internal");
+    { std::ofstream out(root / "Internal" / "fake.wav"); out << "x"; }
+    CHECK(!ig.resolveRead("Internal/fake.wav").has_value(),
+          "internal: card Internal folder is not internal memory");
+    CHECK(ig.resolveRead("Projects/song.wmqol").has_value(),
+          "internal: /data/Projects readable when present");
+    CHECK(ig.resolveRead("Samples/User").has_value(),
+          "internal: /data/Samples/User readable when present");
+    CHECK(!ig.resolveWrite("TempProjects/x.wav").has_value(),
+          "internal: TempProjects write blocked");
+    CHECK(!ig.resolveWrite("factory/lib.so").has_value(),
+          "internal: /factory write blocked");
+    CHECK(!ig.resolveWrite("../escape.wav").has_value(),
+          "internal: .. traversal write blocked");
+    CHECK(!ig.resolveRead("../escape.wav").has_value(),
+          "internal: .. traversal read blocked");
+    CHECK(ig.resolveWrite("Projects/song.wmqol").has_value(),
+          "internal: sidecar write beside project allowed");
+    CHECK(ig.resolveWrite("WingmanQOL/data.json").has_value(),
+          "internal: WingmanQOL folder write allowed");
+    CHECK(!ig.resolveWrite("Projects/evil.txt").has_value(),
+          "internal: non-sidecar write inside Projects blocked");
+    CHECK(!ig.listableName("TempProjects"),
+          "internal: TempProjects hidden from normal list");
+    // Symlink escape: link inside the allowed area pointing outside.
+    {
+      std::error_code ec;
+      fs::path link = data / "Projects" / "escape-link";
+      fs::create_directory_symlink(root, link, ec);
+      if (!ec) {
+        CHECK(!ig.resolveRead("Projects/escape-link/x.wav").has_value(),
+              "internal: symlink escape refused");
+        fs::remove(link, ec);
+      }
+    }
+    // Unavailable + no-user-area messages.
+    setenv("WINGMAN_INTERNAL_ROOT", (root / "missing-data").string().c_str(), 1);
+    InternalGuard gone;
+    CHECK(gone.discover().status == "unavailable" &&
+              std::string(InternalGuard::unavailableMessage()) ==
+                  "Internal memory unavailable: /data not readable",
+          "internal: unavailable message exact");
+    InternalGuard empty(root.string());
+    CHECK(empty.discover().status == "no-user-area" &&
+              std::string(InternalGuard::noUserAreaMessage()) ==
+                  "Internal memory user area not found. No allowed "
+                  "Projects or Samples folder under /data.",
+          "internal: no-user-area message exact");
+    unsetenv("WINGMAN_INTERNAL_ROOT");
+    fs::remove_all(root);
   }
 
   std::printf("%d checks, %d failures\n", checks, failures);

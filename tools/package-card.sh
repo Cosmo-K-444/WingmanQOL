@@ -61,7 +61,8 @@ files = [
     "tools/mcp-pc/uninstall-mcp-pc.ps1",
     "tools/mcp-pc/README.md",
     "companion/mcp-server/index.mjs",
-    "companion/mcp-server/mock-state.mjs",
+    # 0.3.35: mock-state.mjs was removed with 0.3.34; do not list it
+    # here or packaging fails on a missing source file.
     "companion/mcp-server/test.mjs",
     "companion/mcp-server/package.json",
     "companion/mcp-server/README.md",

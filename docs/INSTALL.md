@@ -38,22 +38,29 @@ Read this fully before the first card test.
 
 The service logs in to Remote Screen automatically from the
 device's own stock settings. The companion never asks for a
-password. Facts proven on hardware (read-only probe, 14 Dec
-2026): the stock settings file is
-`/data/Settings/MPC Sample/MPC Sample.settings` and the password
-is stored under the key `Enhancements.RemoteScreenPassword`;
-Remote Screen is toggled by `Enhancements.RemoteScreen` with
-`Enhancements.Enabled`.
+password and has no password entry anywhere. Facts proven on
+hardware (read-only probe, 14 Dec 2026): the stock settings
+file is `/data/Settings/MPC Sample/MPC Sample.settings` and
+the password is stored under the key
+`Enhancements.RemoteScreenPassword`; Remote Screen is toggled
+by `Enhancements.RemoteScreen` with `Enhancements.Enabled`.
 
-1. On the MPC, open the device Settings page for Dev
-   Enhancements (the exact stock menu path is not captured in
-   repo evidence — decision needed if it must be spelled out).
-2. Turn Remote Screen on.
-3. Set the Remote Screen password in the device Settings. The
-   value is never shown or logged by the service.
-4. Open the Companion Mirror page. With a password set, the
-   mirror goes live. With the password missing, the Mirror stays
-   blank and shows the exact message "Disconnected".
+Device-side steps (exact stock path, 0.3.35):
+
+a. On MPC Sample, hold SHIFT and press PAD 8 (MIDI CONFIG).
+b. Scroll to Dev Enhancements (Beta).
+c. Turn on Remote Screen.
+d. MPC Sample will show Address and Password.
+e. Return to Companion and press Connect.
+
+Companion Mirror page: with a password set the mirror goes
+live. With the password missing (or Remote Screen off) the
+Mirror stays blank and shows the exact message
+"Disconnected. Set password for remote screen in device
+Settings", with the steps above under it. There is no
+Companion password entry — the service reads the password
+from the device settings and the value is never shown or
+logged.
 
 ## 0.3.20 — Reboot evidence, square pads, stale-tab warning
 
@@ -429,13 +436,15 @@ Verified on hardware 12 Dec 2026 (firmware 1.4.0.8):
    Boot with Yes. The supervisor copies the service binary
    to `/tmp` (card mount is noexec), starts it non-blocking,
    and still relaunches stock.
-2. Companion page, served from the unit:
-   - Just open `http://192.168.155.1:7411/` on the computer
+2. Companion page, served from the unit (0.3.35: HTTPS only):
+   - Just open `https://192.168.155.1:7443/` on the computer
      connected by USB. It connects automatically; there is
-     nothing to enter.
+     nothing to enter. The self-signed certificate shows a
+     trust warning the first time -- accept it for
+     192.168.155.1.
    - `wingman.local` (mDNS): planned / in the service-side
      code path, **untested on the unit**. If
-     `http://wingman.local:7411/` resolves, it should reach
+     `https://wingman.local:7443/` resolves, it should reach
      the same service — but do not debug mDNS before the IP
      works. The fallback IP `192.168.155.1` is the reliable
      address and the one to report results against. Windows
@@ -531,9 +540,9 @@ Status, plainly:
    A blank screen beyond ~30 seconds is a failure:
    power off, card out, boot stock, send the logs.
 6. Check the service from the computer by USB:
-   - `http://192.168.155.1:7411/` loads the companion.
+   - `https://192.168.155.1:7443/` loads the companion.
    - `GET /api/state` returns state JSON, firmware 1.4.0.8.
-   - Only then, optionally, try `http://wingman.local:7411/`
+   - Only then, optionally, try `https://wingman.local:7443/`
      and record whether mDNS resolves. IP first, name second.
 7. Install the permanent MCP server on the PC:
    - Follow `tools/mcp-pc/README.md` exactly
@@ -566,7 +575,7 @@ these are observed on the unit, not inferred from the VM:
 
 1. Boot with Yes: stock UI within seconds, stock process
    verified in `supervisor.log`, no blank-screen hang.
-2. Companion loads at `http://192.168.155.1:7411/` and
+2. Companion loads at `https://192.168.155.1:7443/` and
    `/api/state` reports firmware 1.4.0.8.
 3. `wingman.local` result recorded either way (resolves
    and serves, or does not); fallback IP works regardless.
@@ -640,7 +649,7 @@ Status, plainly:
    (installer zip + scripts).
 4. Copy `autorun.sh` + `WingmanQOL/` to the card as in Step 3.
 5. Boot with a **throwaway project**, answer **Yes**.
-6. Open `http://192.168.155.1:7411/`:
+6. Open `https://192.168.155.1:7443/`:
    - Sidebar pages switch; inspector follows the page.
    - Settings page: run the MCP status check, download
      `wingman-mcp-pc.zip` from the unit, follow its README

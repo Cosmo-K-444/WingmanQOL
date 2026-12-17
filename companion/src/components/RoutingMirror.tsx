@@ -204,9 +204,19 @@ function MirrorCanvas({ expanded = false }: { expanded?: boolean }) {
     let hasFrame = false;
     const describe = () => {
       const { state, diag } = hub.current;
-      // 0.3.34 item 35: Remote Screen password missing on the unit ->
-      // blank Mirror and the exact message "Disconnected".
-      if (state === 'credential-unavailable') return 'Disconnected';
+      // 0.3.35 Remote Screen spec: password missing, empty,
+      // unreadable, or Remote Screen off -> fail closed with the
+      // exact message and the exact device steps. Never ask for a
+      // password in Companion; the service reads it from device
+      // settings and the value is never shown.
+      if (state === 'credential-unavailable' ||
+          state === 'remote-screen-off')
+        return 'Disconnected. Set password for remote screen in device Settings\n' +
+          'a. On MPC Sample, hold SHIFT and press PAD 8 (MIDI CONFIG).\n' +
+          'b. Scroll to Dev Enhancements (Beta).\n' +
+          'c. Turn on Remote Screen.\n' +
+          'd. MPC Sample will show Address and Password.\n' +
+          'e. Return to Companion and press Connect.';
       if (state === 'live')
         return 'Mirror starting — waiting for the first live frame. ' +
           'Remote Screen must be on in Dev Enhancements.';
@@ -864,6 +874,7 @@ export function MirrorPanel() {
 
 export function RoutingPanel() {
   const routing = useStore((s) => s.state.routing); const helperStatus = useStore((s) => s.helperStatus);
+  const feedback = useStore((s) => s.state.feedback);
   const setHelperStatus = useStore((s) => s.setHelperStatus); const setRouting = useStore((s) => s.setRouting);
   const note = useStore((s) => s.note);
   const [code, setCode] = useState(''); const [paired, setPaired] = useState(false);
@@ -925,6 +936,20 @@ export function RoutingPanel() {
       </select></label>
     </div>
     {!ready && <p className="muted">Direction, buffer and preset unlock after the helper answers and pairing succeeds.</p>}
+    <div className="callout" aria-label="Feedback detector">
+      <div className="row wrap">
+        <strong>Feedback loop detection</strong>
+        <span className={feedback.routeStoppedByFeedback ? 'badge'
+          : feedback.status === 'Feedback detector active.' ? 'badge ok' : 'badge'}
+          role="status">{feedback.status}</span>
+      </div>
+      {feedback.cyclePath !== '' &&
+        <p className="muted">Route cycle path: {feedback.cyclePath} — confirmed
+          route not blocked; the cycle is recorded and the warning shown
+          (0.3.35 spec: do not block after Kramer confirms).</p>}
+      <p className="muted" aria-live="polite">
+        {feedback.layers.map((l) => `${l.layer}: ${l.detail}`).join(' · ')}</p>
+    </div>
     <div className="callout" aria-label="Browser audio">
       <div className="row wrap">
         <strong>Browser output</strong>

@@ -242,6 +242,29 @@ export function defaultSurface(): SurfaceState {
   };
 }
 
+/** 0.3.35 feedback loop detection status (unit state.feedback). */
+export interface FeedbackLayerState {
+  layer: string;
+  active: boolean;
+  available: boolean;
+  detail: string;
+}
+export interface FeedbackState {
+  /** Exact UI status string (approved spec values a-e). */
+  status: string;
+  routeStoppedByFeedback: boolean;
+  cyclePath: string;
+  graphDataMissing: boolean;
+  layers: FeedbackLayerState[];
+}
+export function defaultFeedback(): FeedbackState {
+  return {
+    status: 'Feedback detector unavailable: no level or audio sample data.',
+    routeStoppedByFeedback: false, cyclePath: '', graphDataMissing: false,
+    layers: [],
+  };
+}
+
 export interface UnitState {
   unit: { firmware: string; modVersion: string; connected: boolean };
   transport: { playing: boolean; bpm: number; sequence: number; bars: number };
@@ -270,6 +293,8 @@ export interface UnitState {
   trackView: TrackViewState;
   quantize: QuantizeState;
   routing: { direction: string; buffer: number; preset: string; helperPresent: boolean };
+  /** 0.3.35 feedback loop detection status. */
+  feedback: FeedbackState;
   chop: ChopState;
   tuner: TunerState;
   selection: { track: number; pad: number };
@@ -490,6 +515,7 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
   const sequence = rec(s.sequence);
   const metronome = rec(s.metronome);
   const routing = rec(s.routing);
+  const feedback = rec(s.feedback);
   const selection = rec(s.selection);
   const rawTracks = arr(s.tracks).map(rec);
   const rawPads = arr(s.pads).map(rec);
@@ -774,6 +800,26 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
       preset: str(routing.preset, fallback?.routing.preset ?? 'default'),
       helperPresent: bool(routing.helperPresent, fallback?.routing.helperPresent ?? false),
     },
+    feedback: (() => {
+      const fb = fallback?.feedback ?? defaultFeedback();
+      const layers = arr(feedback.layers).map(rec).map((l) => ({
+        layer: str(l.layer, ''),
+        active: bool(l.active, false),
+        available: bool(l.available, false),
+        detail: str(l.detail, ''),
+      })).filter((l) => l.layer !== '');
+      return {
+        status: str(feedback.status, fb.status),
+        routeStoppedByFeedback:
+          bool(feedback.routeStoppedByFeedback, fb.routeStoppedByFeedback),
+        // cyclePath '' is meaningful (no cycle): keep it exactly.
+        cyclePath: typeof feedback.cyclePath === 'string'
+          ? feedback.cyclePath : fb.cyclePath,
+        graphDataMissing:
+          bool(feedback.graphDataMissing, fb.graphDataMissing),
+        layers: layers.length ? layers : fb.layers,
+      };
+    })(),
     chop,
     tuner: normTuner(s.tuner, fallback?.tuner),
     selection: {

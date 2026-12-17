@@ -8,7 +8,8 @@ the unit, or any MCP client config.
 - The card package serves this package from the unit:
   - Companion **Settings** page links the download and shows a
     copy-paste client config with the unit address.
-  - Direct URL: `http://192.168.155.1:7411/api/mcp-pc/wingman-mcp-pc.zip`
+  - Direct URL: `https://192.168.155.1:7443/api/mcp-pc/wingman-mcp-pc.zip`
+    (0.3.35: the unit binds HTTPS only; HTTP 7411 removed)
   - The zip keeps the layout below (`tools/mcp-pc/` next to
     `companion/mcp-server/`); unzip it and follow these steps.
   - `READ-FIRST.md` on the card carries the same MCP line.
@@ -81,7 +82,7 @@ the unit, or any MCP client config.
 
 5. Type `INSTALL` when asked. It then:
    - creates `%LOCALAPPDATA%\WingmanQOL\mcp`,
-   - copies `index.mjs`, `mock-state.mjs`, `test.mjs`,
+   - copies `index.mjs`, `test.mjs`,
      `package.json`, `README.md`,
    - writes `start-mcp.ps1` and `mcp-client-config.example.json`
      (both reference the detected Node: plain `node` for a PATH
@@ -107,12 +108,16 @@ the unit, or any MCP client config.
 ## Modes and address
 
 - Unit mode (default): the config example sets
-  `UNIT_URL=http://192.168.155.1:7411`.
+  `UNIT_URL=https://192.168.155.1:7443` (and
+  `NODE_TLS_REJECT_UNAUTHORIZED=0`, because the unit certificate is
+  self-signed; that setting only affects the MCP server process).
+  0.3.35: the unit binds HTTPS only; HTTP 7411 is removed and a
+  plain http:// UnitUrl is refused by the installer.
   - That is the USB-network fallback IP and the reliable address.
   - `wingman.local` (mDNS) is planned / in the service-side
     code path but **untested on the unit** — do not depend on
     it yet. Once it is proven on hardware, re-run with
-    `-UnitUrl http://wingman.local:7411` if you prefer the name.
+    `-UnitUrl https://wingman.local:7443` if you prefer the name.
   - The unit must be connected by USB and booted with Yes
     (service running) for unit-mode tools to answer.
   - No auth: the unit API is reachable only via the USB
