@@ -1,0 +1,114 @@
+WingmanQOL HTTP 7411 removal fix spec for OpenCode
+
+Kramer decision:
+1. Approved 18 Dec 2026.
+2. Remove HTTP 7411 completely.
+3. Steps and changes must be clearly stated for OpenCode.
+4. No guess.
+5. No fail silent.
+6. Do not keep HTTP for API or MCP silently.
+7. Do not decide optional scope.
+8. Do not decide implementation order.
+9. Report real, model, placeholder status plainly.
+
+Approved rule:
+1. Default service on.
+2. Default HTTPS on.
+3. Keep Settings off switches.
+4. Unreadable settings defaults service on and HTTPS on, with log warning.
+5. Remove HTTP fallback port 7411 completely.
+6. Companion HTTPS only.
+7. API HTTPS only.
+8. MCP HTTPS only.
+
+Required changes:
+1. Remove unit service bind/listen on HTTP port 7411.
+2. Remove HTTP server start code for port 7411 if it exists only for fallback/API/MCP.
+3. Remove Companion fallback URL using http://192.168.155.1:7411.
+4. Remove API client fallback to HTTP 7411.
+5. Remove MCP client/server fallback to HTTP 7411.
+6. Remove docs saying HTTP 7411 is available, except historical changelog if clearly marked old version.
+7. Remove tests expecting HTTP 7411 to work.
+8. Add or update tests expecting HTTPS 7443 only.
+9. Keep HTTPS 7443 working.
+10. Keep Settings service off switch.
+11. Keep Settings HTTPS off switch.
+12. If HTTPS is off in Settings, service must not silently open HTTP 7411 instead.
+13. If service is off in Settings, service must not silently open HTTP 7411.
+14. If settings file is unreadable, default service on and HTTPS on, log warning, still no HTTP 7411.
+
+Search steps OpenCode must do:
+1. Search repo for 7411.
+2. Search repo for http://192.168.155.1.
+3. Search repo for HTTP fallback.
+4. Search repo for fallback port.
+5. Search repo for apiUrl, baseUrl, MCP URL, companion URL.
+6. List every remaining 7411 reference in final report.
+7. For each remaining reference, state why it remains.
+8. Remaining reference is allowed only if historical changelog or test proving 7411 is closed/refused.
+9. If remaining reference is active code, fix is not complete.
+
+MCP rule:
+1. MCP must connect through HTTPS 7443.
+2. If MCP client cannot use HTTPS, report exact error plainly.
+3. Do not keep HTTP 7411 as workaround.
+4. Do not claim MCP works if MCP test used HTTP.
+5. MCP test must state transport URL scheme used, without password or token.
+6. If self-signed HTTPS certificate handling is needed, state exact handling used.
+7. Do not disable certificate checking silently in production code.
+8. Test-only certificate handling must be clearly marked test-only.
+
+Companion rule:
+1. Default Companion URL is https://192.168.155.1:7443.
+2. Connect button retries HTTPS only.
+3. Auto-reconnect retries HTTPS only.
+4. Disconnected screen shows Disconnected and Connect button at top.
+5. No HTTP fallback message.
+6. No mock mode.
+7. If HTTPS fails, show disconnected state and log error reason without password or token.
+
+Service rule:
+1. Service binds HTTPS 7443 when service on and HTTPS on.
+2. Service does not bind HTTP 7411 in any mode.
+3. Service log must state HTTPS bind result.
+4. Service log must not claim HTTP fallback available.
+5. If HTTPS bind fails, log exact failure and show service error status.
+6. Do not fall back to HTTP after HTTPS bind failure.
+
+Tests OpenCode must run or report not run:
+1. Companion build.
+2. MCP test over HTTPS.
+3. C++ compile with PC tools now installed: sh, make, ninja, zig, aarch64 wrapper.
+4. C++ tests if test target exists.
+5. Supervisor tests if script exists.
+6. Helper-capture tests if script exists.
+7. Package build if package script exists.
+8. Search test: no active 7411 code reference remains.
+9. Unit or integration test: HTTP 7411 connection refused or not listening, if test harness can check.
+10. Unit or integration test: HTTPS 7443 still works, if test harness can check.
+11. Settings test: unreadable settings defaults service on, HTTPS on, no HTTP.
+12. Settings test: HTTPS off does not open HTTP.
+13. Settings test: service off does not open HTTP.
+
+Report required from OpenCode:
+1. Exact files changed.
+2. Exact 7411 references removed.
+3. Exact remaining 7411 references and reason.
+4. Whether service bind code removed.
+5. Whether Companion fallback removed.
+6. Whether API fallback removed.
+7. Whether MCP fallback removed.
+8. MCP transport used in test.
+9. Exact tests run and raw pass or fail.
+10. Exact tests not run and reason.
+11. Package hash and size if package built.
+12. Commit hash, branch, tree clean or dirty.
+13. No merge, no install, no push unless Kramer says exact go-ahead for that action.
+14. Merge only if Kramer says exact words: merge into main.
+
+No guess rules:
+1. If MCP HTTPS support is unclear, report exact blocker.
+2. Do not keep HTTP because MCP might need it.
+3. Do not invent certificate bypass.
+4. Do not claim HTTPS-only if 7411 still binds.
+5. Do not claim complete if search still finds active 7411 code.

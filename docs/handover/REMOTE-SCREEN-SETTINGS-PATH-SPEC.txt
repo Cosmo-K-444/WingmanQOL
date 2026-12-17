@@ -1,0 +1,71 @@
+WingmanQOL Remote Screen Settings path fix spec for OpenCode
+
+Kramer decision:
+1. Muse checks exact Remote Screen Settings path first.
+2. No guess.
+3. No fail silent.
+4. Companion must not ask Kramer to enter password.
+5. WingmanQOL service reads Remote Screen password from device settings.
+6. Password value must never be shown, logged, stored in repo, or sent to chat.
+
+Exact stock path found:
+1. Press and hold SHIFT.
+2. Press PAD 8, MIDI CONFIG.
+3. Scroll to Dev Enhancements (Beta).
+4. Select Dev Enhancements (Beta).
+5. Turn on Remote Screen.
+6. MPC Sample generates and displays Address and Password in Remote Screen section.
+7. Refresh Rate can be High or Low.
+8. Share Audio can be enabled for Remote Screen Viewer audio.
+
+Source basis:
+1. Akai support FAQ: SHIFT + PAD 8 MIDI CONFIG, select Dev Enhancements (Beta), enable Remote Screen, MPC Sample generates and displays Address and Password.
+2. SampleScope setup page gives same path: SHIFT + PAD 8 MIDI CONFIG, scroll to Dev Enhancements (Beta), turn it on, turn on Remote Screen, MPC shows Address and Password.
+
+Important wording correction:
+1. Do not say user sets password manually unless stock screen proves manual set.
+2. Correct plain wording: turn on Remote Screen on MPC Sample; MPC Sample shows Address and Password.
+3. Companion missing-password message must be exact: Disconnected. Set password for remote screen in device Settings
+4. Under that message, show steps:
+   a. On MPC Sample, hold SHIFT and press PAD 8 (MIDI CONFIG).
+   b. Scroll to Dev Enhancements (Beta).
+   c. Turn on Remote Screen.
+   d. MPC Sample will show Address and Password.
+   e. Return to Companion and press Connect.
+5. Do not add Companion password entry field.
+6. Do not ask Kramer to type password into Companion.
+7. Service reads password from device settings and bypasses password entry.
+
+Required changes:
+1. Update Mirror Remote Screen missing-password message to exact message.
+2. Add exact device steps under message.
+3. Update INSTALL.md with exact path.
+4. Remove guessed Settings path if present.
+5. Remove Companion password entry if present.
+6. Keep password value hidden everywhere.
+7. If password missing, empty, unreadable, or Remote Screen off, fail closed with exact message and steps.
+8. If password present, service uses it without showing value.
+9. Log only status: present, missing, empty, unreadable, off, connected, failed.
+10. Never log password value.
+
+Tests OpenCode must run or report not run:
+1. Companion build.
+2. MCP test.
+3. Search repo for Companion password entry field.
+4. Search repo for guessed Remote Screen Settings path.
+5. Test missing password state shows exact message and steps.
+6. Test password present state does not show password value.
+7. C++ compile with PC tools now installed.
+8. Package build if package script exists.
+
+Report required from OpenCode:
+1. Exact message used.
+2. Exact steps shown.
+3. Files changed.
+4. Whether Companion password entry exists.
+5. Whether password value can appear in UI, log, bundle, or repo.
+6. Tests run and raw pass or fail.
+7. Tests not run and reason.
+8. Commit hash, branch, tree clean or dirty.
+9. No merge, no install, no push unless Kramer says exact go-ahead.
+10. Merge only if Kramer says exact words: merge into main.

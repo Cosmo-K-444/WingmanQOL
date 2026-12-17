@@ -1,0 +1,88 @@
+# WingmanQOL Antigravity handover
+
+Date: 18 Dec 2026
+Repo: https://github.com/Cosmo-K-444/WingmanQOL
+Review branch: opencode-phase3-review-20261217
+Main: 6c179858c33672bfa70895d657f2caf26d786175, version 0.3.32
+Review branch before handover pack: af4e81e17c90c5f00c62f0b32318e826c4b7c3f7
+OpenCode 0.3.35 commit: 4fe98a878852e55d3c856a10c6cfeeeee0ff65d2
+OpenCode 0.3.34 commit: f3aeb8661df531c9d1a5f42f8b38183a2bd9c86b
+
+## Separation rule
+
+- Antigravity must use separate clone/folder/branch.
+- Do not work in E:\OpenCode\wingmanqol-review.
+- Do not overlap or copy OpenCode side into Gemini/Antigravity side without Kramer decision.
+- Suggested Antigravity folder from other chat: E:\Antigravity\WingmanQOL-gemini.
+- Antigravity works in local Git checkout folder, not GitHub URL only.
+
+## Kramer standing rules
+
+- No merge into main until Kramer says exact words: merge into main.
+- No install without separate exact go-ahead.
+- Building is not installing.
+- Only literal go ahead authorises build/change/install of named scope.
+- Question is answer/log only.
+- No optional scope decision by Muse, Gemini, Antigravity, OpenCode, subagents.
+- No implementation order decision by builder tools.
+- Everything Kramer lists is included unless Kramer explicitly says optional/excluded/removed.
+- Unclear scope/order/amount: decision needed from Kramer, with recommendation and reasons, buttons.
+- No proving gates. No adding gates without Kramer knowledge and approval.
+- Stance: help move project forward, not block or hold it back.
+- No silent failure on instructed settings.
+- Zero brief mode. Plain layman full explanation: important points complete, who does what, why, expected result, failure meaning, next action with buttons.
+- Lists in chat numbered, plain lines, letters/Roman only when needed.
+- Documents: bullets, numbered points, short paragraphs, never big single blocks.
+- Buttons for next action, decision, go-ahead choices.
+- Estimates in tokens, not days.
+- No guesses. Ask Kramer if not sure.
+- Large Gemini/Antigravity output by file/branch only, not chat paste.
+- Never buy anything for Kramer.
+- DFOS public reference only, no decompile, no copied code.
+- SampQOL method/manual reference only, no copied code.
+- Public repo history cleaned of SampQOL/REA/decompiling mentions; do not reintroduce them in public docs/code. Decision/handover docs in this branch are working docs; check wording before any main merge.
+
+## Read first
+
+1. docs/DECISIONS-20261218.md
+2. docs/handover/PAGE-CONTROL-TABLES.txt
+3. docs/handover/FEEDBACK-LOOP-DETECTION-SPEC.txt
+4. docs/handover/HTTP-7411-REMOVAL-SPEC.txt
+5. docs/handover/REMOTE-SCREEN-SETTINGS-PATH-SPEC.txt
+6. docs/handover/INTERNAL-MEMORY-PATH-SPEC.txt
+7. docs/handover/STATUS-0.3.35.md
+8. docs/handover/LESSONS-SUMMARY.md
+9. docs/NEXT-BUILD.md
+10. docs/INSTALL.md
+
+## Current status plain
+
+- 0.3.35 built, not installed, not merged.
+- Feedback detector built; layers 2/3 runtime unavailable until helper audio tap/meter feed live; route stop model-only until unit routing hook real.
+- HTTP 7411 removal done in 0.3.35 report: HTTPS only, no active 7411 bind/use.
+- Remote Screen exact message/steps done, no Companion password entry.
+- Internal /data allow-list done, no card-Internal fallback.
+- Page tables audited in 0.3.35; Routing, File, Mirror fixed; decision-needed controls remain per page.
+- Companion build passed, MCP HTTPS passed 97 tools, C++ compile passed Zig aarch64, package build passed.
+- C++ unit tests, helper-capture test, live 7411/7443 tests not run on PC due no POSIX runtime/WSL/Docker.
+- Supervisor test 21 failures reported pre-existing environmental identical at base.
+- Route analysis: most Companion controls staged/model-only for unit edits; synthetic surface route exists for stock screens/buttons; bulk timeline/grid/transform/mixer/FX/sample assignment needs direct in-process hook; sidecar required where stock cannot store Wingman data; sidecar alone does not change stock playback.
+
+## Next builder prompt requirements
+
+- Include exact page tables, not summaries only.
+- Include exact route per control: stock button, direct hook, sidecar, model-only, placeholder, unavailable.
+- Include sidecar fields, confirm rules, failure messages.
+- Include real/model/sidecar/placeholder/unavailable reporting per control.
+- No generic decision-needed without exact evidence: files/functions checked, missing data path, exact blocker.
+- Pre-builder analysis first: flag missing routes/blockers to Kramer before build starts.
+- Builder must not be first to discover decision-needed unit-command gaps during build.
+- One consolidated build, no piecemeal builds.
+- Test steps filtered against existing tests/manual/stock/prior proof; include only new functionality or truly needed new test.
+- Report every 10 minutes during builds, include errors and elapsed time, pause on missing tools/error.
+- OpenCode/Antigravity learning checked after each step; append lessons; learning is not a gate.
+
+## Decisions summary
+
+See docs/DECISIONS-20261218.md for full decisions.
+Key decisions: Rubber Band warp main plus Signalsmith fallback; on-unit stems Spleeter/HT-Demucs both included; Companion stems Spleeter/HT-Demucs/SCNet/Open-Unmix; kit all layers; kit missing partial load; .xpn unpack/list/load; keygroup-to-pads; .sxq preview/load; expansion scan EXPANSIONS+Kit Home+current folder; FLAC/MP3 native first/decode preview/fallback WAV; File DFOS-style Trash never permanent.
