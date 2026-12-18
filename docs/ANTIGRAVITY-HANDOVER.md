@@ -2,18 +2,23 @@
 
 Date: 18 Dec 2026
 Repo: https://github.com/Cosmo-K-444/WingmanQOL
-Review branch: opencode-phase3-review-20261217
-Main: 6c179858c33672bfa70895d657f2caf26d786175, version 0.3.32
-Review branch before handover pack: af4e81e17c90c5f00c62f0b32318e826c4b7c3f7
-OpenCode 0.3.35 commit: 4fe98a878852e55d3c856a10c6cfeeeee0ff65d2
-OpenCode 0.3.34 commit: f3aeb8661df531c9d1a5f42f8b38183a2bd9c86b
+Review branch: antigravity-20261218
+Review branch head before reconciliation fix: 29f08f6636d97a9ea662f82bb46781764e6ff082
+Main: c4965925a66fd71f8864ad114bb5480c550fa7a8
+Installed and verified on MPC Sample: 0.3.36, firmware 1.4.0.8
+Song UI documents pushed to review branch at 29f08f66.
+Walk items 1 to 7 decided. Item 8 onward open. Left click Arrange cell open.
+History only, not current starting point:
+- Old review branch: opencode-phase3-review-20261217, rewritten head 4ed9f1adcbe18d7aabf36c843cdb415d4427d9f4.
+- Old main before identity rewrite: 24c213052f7191302fea4e531f15a54757d90533.
+- OpenCode 0.3.35 and 0.3.34 commits in old history are history only.
 
 ## Separation rule
 
 - Antigravity must use separate clone/folder/branch.
 - Do not work in E:\OpenCode\wingmanqol-review.
 - Do not overlap or copy OpenCode side into Gemini/Antigravity side without Kramer decision.
-- Suggested Antigravity folder from other chat: E:\Antigravity\WingmanQOL-gemini.
+- Antigravity folder: E:\Antigravity\WingmanQOL. Its clone holds old diverged history; fetch or re-clone review branch before use. Exact refresh method is unknown item 20, decision needed from Kramer.
 - Antigravity works in local Git checkout folder, not GitHub URL only.
 
 ## Kramer standing rules
@@ -42,7 +47,8 @@ OpenCode 0.3.34 commit: f3aeb8661df531c9d1a5f42f8b38183a2bd9c86b
 - Never buy anything for Kramer.
 - DFOS public reference only, no decompile, no copied code.
 - SampQOL method/manual reference only, no copied code.
-- Public repo history cleaned of SampQOL/REA/decompiling mentions; do not reintroduce them in public docs/code. Decision/handover docs in this branch are working docs; check wording before any main merge.
+- Public repo history cleaned of SampQOL/REA/decompiling mentions; do not reintroduce them in public docs/code. Decision/handover docs in this branch are working docs.
+- Pre-merge wording scan: before any main merge, scan changed docs/code for SampQOL, REA, decompile, decompiling, DFOS copied-code claims, personal Gmail, home address, tokens, private keys. Report every hit plainly. Do not merge until Kramer says exact words: merge into main.
 
 ## Read first
 
@@ -63,7 +69,11 @@ OpenCode 0.3.34 commit: f3aeb8661df531c9d1a5f42f8b38183a2bd9c86b
 
 ## Current status plain
 
-- 0.3.35 built, not installed, not merged.
+- 0.3.36 Antigravity build installed and verified running 18 Dec 2026, firmware 1.4.0.8.
+- Song UI work pack pushed to review branch antigravity-20261218 at 29f08f66 before reconciliation fix.
+- Walk items 1 to 7 decided. Item 8 undo scope open. Items 9 to 24 open. Left click Arrange cell open.
+- No Antigravity Song UI build authorised by this handover. Antigravity builds only when Kramer separately instructs Antigravity.
+- History only below: 0.3.35 built, not installed, not merged at that time.
 - Feedback detector built; layers 2/3 runtime unavailable until helper audio tap/meter feed live; route stop model-only until unit routing hook real.
 - HTTP 7411 removal done in 0.3.35 report: HTTPS only, no active 7411 bind/use.
 - Remote Screen exact message/steps done, no Companion password entry.
@@ -131,7 +141,10 @@ Key decisions: Rubber Band warp main plus Signalsmith fallback; on-unit stems Sp
 - Standing instruction: do not add text or comments on your own.
 - Song mockup hint texts are mouseover tooltips on Song, Selected step, and Arrange titles.
 - No Hold or Hold off in Song UI. Drag handle alone, not a button.
-- Local clone history is old diverged history after GitHub identity rewrite.
-- Refresh or re-clone before Antigravity starts.
+- GitHub review branch head before reconciliation fix: 29f08f6636d97a9ea662f82bb46781764e6ff082.
+- Local Muse clone and PC Antigravity clone hold old diverged history after GitHub identity rewrite.
+- Do not push old clones as-is.
+- Antigravity must fetch or re-clone review branch antigravity-20261218 at current GitHub head before starting.
+- Exact PC clone refresh method is unknown item 20, decision needed from Kramer.
 - No commit without Kramer go ahead for that commit.
 - No merge into main until Kramer says exact words: merge into main.

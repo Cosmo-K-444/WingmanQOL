@@ -48,6 +48,21 @@ Date: 18 Dec 2026
    - Later cells shift right by same bars.
    - Song grows.
    - No split. No replace.
+   - Decision-needed sub-list, Kramer not decided yet:
+     - Playhead snap: bar, beat, or step start.
+     - Added sequence repeats.
+     - Added step tempo.
+     - Added step Playback Loop or Once.
+     - Selected step after add.
+     - Cell silences copied, empty, or other rule.
+     - Empty song behaviour.
+     - Playhead at end behaviour.
+     - Playing versus stopped behaviour.
+     - Popup open behaviour.
+     - Exact order: add sequence, select sequence, open grid, fake SHIFT+SEQ press.
+     - Rollback if fake press fails after sequence already added.
+     - Exact failure words, Kramer approval needed under no added text rule.
+     - Page end state: stay on Song, open Sequence grid, or return to Song.
 
 5. Drag handle exact behaviour. Decided Choice A, 18 Dec 2026.
    - Drag handle inserts at target step.
@@ -75,17 +90,30 @@ Date: 18 Dec 2026
    - Antigravity report must state exact project facts fingerprint uses.
    - No silent claim that every note was checked unless WingmanQOL read every note.
 
-8. Undo and redo scope.
+8. Undo and redo scope. Open, Kramer not decided.
    - Known current code: Song history snapshots Song steps only.
-   - Unknown: undo should include mute, volume, solo, section removal data, or Song steps only.
-   - Muse recommendation: Song steps and selected-step editor only; mute, solo, volume stay outside Song undo.
+   - Choice A: song steps and selected-step editor only.
+   - Choice B: song steps, editor, M whole-track mute, S solo, volume, cell mute.
+   - Choice C: every companion change.
+   - Unknown: section removal data in undo, one undo step per action list.
+   - Work pack undo list is pending this decision, not decided behaviour.
    - Decision needed from Kramer.
 
 9. Arrange silencing data model.
    - Known DFOS fact: silence one track at one song step without changing sequence.
    - Known current code: no per-step silent track field in `SongStep`.
-   - Unknown: sidecar field name, step id key, track id list, deleted step cleanup, duplicate step copy rule.
-   - Muse recommendation: add `silentTracks` list on each Song step in sidecar model; duplicate copies list; delete removes list with step.
+   - Decided meaning: M whole track, cell mute one cell, volume sequence track volume.
+   - Data table, decision needed where unknown is written:
+
+     | Data | Meaning | Saves where | Duplicate | Delete | Clear All | Reload | Undo |
+     |---|---|---|---|---|---|---|---|
+     | Whole-track mute | M silences whole track row, row dimmed | Decision needed: sequence mute route, sidecar, or both | Decision needed | Decision needed | Decision needed | Decision needed | Item 8 |
+     | Cell mute | One track at one step or repeat cell silenced, cell dimmed | Decision needed: silentTracks list per step is Muse recommendation only | Decision needed item 23 | Decision needed | Decision needed | Decision needed | Item 8 |
+     | Solo | S solo through existing route | Decision needed: sequence solo route, sidecar, or both | Decision needed | Decision needed | Decision needed | Decision needed | Item 8 |
+     | Volume | Sequence track volume, same every step using sequence | Existing track volume route | No per-step copy | No per-step copy | No per-step copy | Existing route result | Item 8 |
+
+   - Unknown: sidecar field names, step id key, track id list, unmute cell rule, whole-track plus cell interaction, dimming precedence, solo with mute interaction.
+   - Muse recommendation only: `silentTracks` list on each Song step for cell mute. Recommendation is not approval.
    - Decision needed from Kramer.
 
 10. Loop brace data.
@@ -158,12 +186,13 @@ Date: 18 Dec 2026
     - Muse recommendation: companion styles plus repo design record in handover docs; danger red stays `#C62F36`.
     - Decision needed from Kramer.
 
-20. Repo diverged history refresh.
-    - Known local clone: branch `antigravity-20261218`, head `e880870`, old history.
-    - Known GitHub rewritten head: `173d390`.
-    - Block: Antigravity must not start from old diverged clone and push.
-    - Unknown: Kramer wants fresh clone, reset local branch, or new Antigravity branch name.
-    - Muse recommendation: fresh clone from GitHub rewritten history, new branch name named by Kramer.
+20. PC Antigravity clone refresh method.
+    - Known GitHub review branch: `antigravity-20261218`, head before reconciliation fix `29f08f6636d97a9ea662f82bb46781764e6ff082`.
+    - Known docs push used rewritten history on top of `173d390`.
+    - Known PC Antigravity clone and local Muse clone hold old diverged history.
+    - Block: Antigravity must not start from old diverged clone and push as-is.
+    - Unknown narrowed to PC clone refresh method only: fetch and reset branch, fresh clone in same folder, or fresh clone in new folder named by Kramer.
+    - Muse recommendation: fresh clone from GitHub review branch, then confirm branch, head, clean tree.
     - Decision needed from Kramer.
 
 21. Song play icon exact action.

@@ -28,13 +28,14 @@ Date: 18 Dec 2026
 
 ## Repo state warning
 
-- This pack was written in the local clone on branch `antigravity-20261218`.
-- Local head at writing time: `e880870eb5d3726ec1a1b9b0eeb972ded5c98e15`.
-- GitHub history was identity-rewritten on 18 Dec 2026.
-- GitHub branch head after rewrite: `173d390a0a0c8ef319450123834ac451353d9ca3`.
-- The local clone holds old diverged history.
-- Do not push from the old local clone as-is.
-- Refresh or re-clone to the rewritten GitHub history before Antigravity starts.
+- Review branch: `antigravity-20261218`.
+- GitHub review branch head before reconciliation fix: `29f08f6636d97a9ea662f82bb46781764e6ff082`.
+- Parent of pushed Song UI docs commit: rewritten head `173d390a0a0c8ef319450123834ac451353d9ca3`.
+- Main: `c4965925a66fd71f8864ad114bb5480c550fa7a8`.
+- Local Muse clone and PC Antigravity clone hold old diverged history.
+- Do not push old clones as-is.
+- Antigravity must fetch or re-clone review branch at current GitHub head before starting.
+- Exact PC clone refresh method is unknown item 20, decision needed from Kramer.
 - Confirm branch, head, and clean tree in the first Antigravity report.
 - No commit without Kramer go ahead for that commit.
 - No merge into main until Kramer says exact words: `merge into main`.
@@ -67,9 +68,51 @@ Approved Stitch Director rows:
 - 29 Narrow screens
 - 36 Song play button label
 
-Not approved rows, no change from these rows:
 
-- 1, 3, 6, 21, 22, 24, 28, 30, 32, 33, 34, 35
+## Approved row table
+
+| Row | Exact change | Consequence | Unknown link | Verification |
+|---:|---|---|---|---:|
+| 2 | Header Play and Stop icon plus words | Same actions, clearer words | None | 6 |
+| 4 | Sequence picker number first | Real id, name, bars shown | None | 6 |
+| 5 | Header small logo plus WingmanQOL, sidebar small pill | Brand in header and sidebar | None | 6, 7 |
+| 7 | Song title and steps/bars summary | DFOS Arrange title and SHIFT+PAD12 note removed | None | 10 |
+| 8 | Remove honesty sentence and model badge | Wording only, status still reported in build report | None | 10 |
+| 10 | Step buttons removed, right-click/long-press menu, drag, undo keys | Visible step buttons gone exactly as approved | Items 8, 22, 23, 24 | 11, 13, 52-54 |
+| 11 | Editor labels Sequence, Repeats, Tempo (BPM), Playback | Clearer labels | None | 24 |
+| 12 | Section and Open step sequence removed from Song panel, drag handle alone, no Hold | Section control gone from Song panel exactly as approved | Item 13 old section data | 11, 20, 21 |
+| 13 | Convert song to sequence and Export to Sequence removed from Song panel | Song panel cannot export to sequence | Item 14 command survival | 11 |
+| 14 | Arrange 16 lanes, loop brace, playhead, dimmed silence | All tracks shown | Items 2, 9, 10, 11 | 29-35, 48 |
+| 17 | New and Rename removed from Song page, Seq section on Sequence page | Controls move page | Item 15 exact place | 11, 38 |
+| 18 | Second Song chain list removed | Its per-step editing, Play song, Clear song gone exactly as approved | None | 11 |
+| 19 | M, S, volume slider each track, R removed, Clear all mutes and recall note removed | Track controls on Arrange rows | Items 1, 3, 9 | 29, 32-35 |
+| 20 | Inspector Selected step card, Load Step Sequence | Card must match selected step | Item 4 missing pieces | 36, 37, 55-58 |
+| 23 | Page footer removed | Version and connection note at page bottom gone exactly as approved | None | 8 |
+| 25 | Extra colours added, danger red stays #C62F36 | Named colours in design record/styles | Item 19 application place | 39 |
+| 26 | Display 26px, micro 12px, 120ms, 60ms | Type and movement values defined | Item 19 application place | 40 |
+| 27 | Component Kit section and five files in design record | Files exist in Stitch, not repo yet | Items 16, 17 | 41 |
+| 29 | Desktop fixed sidebar and Inspector, narrow version later by Stitch | Narrow behaviour not invented | Item 18 | 42 |
+| 36 | Small Song play icon, no words | Icon action not decided yet | Item 21 | 10, 52 |
+
+- Row 26 note: Kramer pasted tick list labelled row 26 as extra colours again. Stitch Director row 26 is type sizes and movement. Row number controls over pasted label.
+
+
+## Not approved row table, no change
+
+| Row | Title | Stitch change | Kramer decision | Current behaviour to keep |
+|---:|---|---|---|---|
+| 1 | Header version | v0.9-alpha | No change | Real version from current code, 0.3.36 in current work |
+| 3 | Header connection words | Connected, Firmware 1.4.2, MPC Sample ready | No change | Current connection, page-sync, mode, status words; real firmware 1.4.0.8 |
+| 6 | Sidebar Follow note | Shorter Follow note | No change to Stitch wording, comment remove note altogether | Follow note removed completely |
+| 21 | Selected step mismatch | Editor and Inspector disagree | No change | One selected step everywhere |
+| 22 | Inspector Mirror | Empty box plus Reconnect | No change | Real Mirror controls, no Reconnect |
+| 24 | Fonts in DESIGN.md | Inter and Source Code Pro from Google Fonts | No change | System fonts, offline |
+| 28 | How Stitch code is built | Tailwind, Google Fonts, Material Symbols from internet | No change | Companion built-in styles, offline |
+| 30 | Example data | Invented names, tempos, bars | No change | Real project data only, mockup data not hard-coded |
+| 32 | Arrangement blocks do not match song | Only Main Beat bars 1-4 | No change | Blocks cover every step and repeat |
+| 33 | Invented track types and Add track | DRUM, PLUG, S TAKE, R, Add track | No change | No track types, no R, no Add track on Song page |
+| 34 | Per-track sequence blocks | Each track chooses own sequence | No change | One sequence per song step |
+| 35 | Arrangement ruler and song position | Ruler bars 1-8 only | No change | Ruler every step, repeats, bar span, loop brace, playhead |
 
 Row 6 is not approved, but Kramer comment still applies:
 
@@ -95,6 +138,10 @@ Row 6 is not approved, but Kramer comment still applies:
 - HTML SHA-256: `ce256b808869322e4c3c5f791b3371c4beaafb5d609eb038a156cb2c7cefb4c3`
 - PNG SHA-256: `a39856244aa353def92a788819a065a49aec2cdc387b9c534f5a00e73aa17ead`
 - Mockup is design reference only.
+- Repo mockup HTML hash above is source of truth for mockup copy.
+- Hosted Song Panel Mockup may contain extra Selected step tooltip drag-handle wording.
+- Hosted extra tooltip wording is not approved by Kramer. Do not copy it.
+- Removal of hosted extra wording is still open and needs Kramer go ahead.
 - Mockup example data must not be hard-coded.
 - Mockup maths example:
   - Intro: 2 bars × 2 repeats = 4 bars.
@@ -170,9 +217,10 @@ Read these files before changing anything:
 - Row 8 comment: remove `model` badge as well.
 - Row 36: small play icon at top right of Song panel.
 - Row 36: no words on that Song panel play icon.
-- Song panel play icon uses existing `playSong` action.
+- Song panel play icon exact action is decision needed item 21. Do not decide whole song, selected step, or preview.
+- Muse recommendation only: whole song through existing `playSong` action. Recommendation is not approval.
 - Header Play and Stop words remain.
-- Empty song: Song play icon disabled, same empty-song meaning as current Play song.
+- Empty song behaviour for Song play icon is part of item 21 decision needed.
 - Do not show fake example names, tempos, or bars as real data.
 - No visible hint text under the song steps.
 - Mouseover tooltip on `Song` title, exact existing words: `Drag a step to arrange the song. Right-click a step for Add, Delete, Duplicate, and Clear All. Keyboard: Ctrl + Z undo, Ctrl + Shift + Z or Ctrl + Y redo.`
@@ -189,12 +237,13 @@ Read these files before changing anything:
 - Right-click menu opens from Song panel and from a song step.
 - Right-click on a step selects that step first.
 - Menu items exact: `Add`, `Delete`, `Duplicate`, `Clear All`.
-- Add adds current header sequence as a new step after selected step.
-- If no step exists, Add adds current header sequence as first step.
+- Add insertion point is decision needed item 22. Do not decide after selected, at end, or before selected.
+- Muse recommendation only: after selected step, first step if song empty. Recommendation is not approval.
 - Delete deletes selected step.
-- Duplicate duplicates selected step sequence, repeats, tempo, and playback mode.
-- Duplicate inserts copy after selected step.
-- Clear All asks plain confirm first, then clears all steps.
+- Duplicate copy rule is decision needed item 23. Do not decide copy fields, silent tracks, section data, or insert place.
+- Muse recommendation only: copy all step fields and silent track list, new step id, after selected. Recommendation is not approval.
+- Clear All confirm wording is decision needed item 24. Exact words need Kramer approval.
+- Muse recommendation only: keep current wording `Clear the whole song chain?`. Recommendation is not approval.
 - Row 10 comment: drag and drop arranges sequences.
 - Drag a step onto another step inserts it at that target step position.
 - Steps after target shift right.
@@ -206,7 +255,8 @@ Read these files before changing anything:
 - `Ctrl+Y` redo.
 - Undo and redo scope is item 8, still open. Do not decide it.
 - Undo and redo must not run while typing in input, select, or textarea.
-- Every Add, Delete, Duplicate, Clear All, drag reorder, and selected-step edit is one undo step.
+- Undo scope is item 8, still open. Pending Kramer decision, do not treat song-steps-only list as decided.
+- Decision needed: whether Add, Delete, Duplicate, Clear All, drag reorder, selected-step edit, M, S, volume, and cell mute are each one undo step.
 - History restore must keep selected step valid.
 - If selected step was deleted, select nearest remaining step.
 - If song becomes empty, editor and Inspector show plain empty state.
@@ -245,7 +295,9 @@ Read these files before changing anything:
 - Row 17: remove `New sequence` from Song page.
 - Row 17: remove Rename current box and button from Song page.
 - Row 17 comment: sequence rename and new are in Seq section.
-- Put `New sequence` and Rename current in Seq section on Sequence page.
+- New and Rename belong in Seq section on Sequence page, Kramer comment row 17.
+- Exact Seq section panel and heading place is decision needed item 15.
+- Muse recommendation only: Sequence page top Seq section. Recommendation is not approval.
 - Reuse existing `createSequence` and `renameSequence` store actions.
 - Row 18: remove second Song chain list panel from Song page.
 - Song page must not render `SequencesSongPanel`.
@@ -300,7 +352,8 @@ Read these files before changing anything:
 - Clicking `Load Step Sequence` loads sequence into companion grid by adding sequence at playhead in Song Arrange.
 - Clicking it also changes MPC Sample screen through fake SHIFT+SEQ route, item 4 decided Choice B.
 - Route: existing `select_sequence` command, companion Sequence grid page, helper fake SHIFT+SEQ press.
-- Plain failure words if fake press route fails.
+- Failure words exact text needs Kramer approval. Decision needed, do not invent failure words.
+- Missing Load Step pieces are decision needed in unknown item 4: playhead snap, repeats, tempo, Playback, selected step after add, cell silences, empty song, playhead at end, playing, popup, action order, rollback after failed fake press, page end state.
 - No invented direct hook.
 - Added sequence length is max number of bars in sequence.
 - If playhead is inside a cell, whole cell shifts right by added sequence bars.
@@ -358,7 +411,11 @@ Read these files before changing anything:
 - Do not label narrow work optional or deferred.
 - Kramer decides narrow behaviour until Stitch narrow version exists.
 
-## Stock and DFOS facts
+## Stock and DFOS facts, reference only
+
+- Facts in this section are reference only.
+- Reference facts are not approved scope.
+- Do not copy DFOS scope into WingmanQOL from this section.
 
 - Tracks live inside sequences.
 - Song has no separate tracks of its own.
@@ -376,8 +433,18 @@ Read these files before changing anything:
 - Stock Save Project does not save WingmanQOL-only track silencing.
 - WingmanQOL-only Song data needs `.wmqol` sidecar.
 - Removing microSD and booting stock loses WingmanQOL-only Song changes.
+- Stock does not directly import a sequence from another project into Song.
+- Stock song step has no own track properties.
+- Changing a track inside a sequence changes every song step using that sequence.
+- DFOS has 32 songs, each up to 64 steps.
 - DFOS Song step has sequence, repeats, tempo, section name.
+- DFOS Capture turns live-played sequences into song steps and repeats.
 - DFOS Arrange has 16 track lanes, loop brace, playhead, track silence per step.
+- DFOS Arrange can record into steps as they play.
+- DFOS can export loop or whole song WAV and track stems.
+- DFOS undo is SHIFT+minus, redo is SHIFT+plus, Menu B1 opens undo history.
+- DFOS Last Session brings back work saved or not. Auto Save is a setting, off at first.
+- DFOS saves song-step settings in DFOS project data. Stock does not understand DFOS song data.
 - DFOS Clip Matrix is not approved in this work.
 - Row 34 per-track sequence blocks is not approved.
 - DFOS is public reference only.
@@ -410,6 +477,37 @@ Antigravity report must state status per control plainly:
 - Wording removal does not make Song changes stock playback.
 - No placeholder added.
 - Live MPC Sample behaviour stays unproven until Kramer tests on hardware.
+
+
+## Per-control route table
+
+Failure words column: exact words need Kramer approval where decision needed is written. Do not invent failure words.
+
+| Control | Route | Saves where | Stock Save Project result | Failure words | Verification |
+|---|---|---|---|---|---:|
+| Header Play | Existing transport | No Song data | Stock playback only | Existing words | 6 |
+| Header Stop | Existing transport, double-press stop-all kept | No Song data | Stock playback only | Existing words | 6 |
+| Header Sequence picker | Existing selectSequence | Current sequence state | Stock sequence selection | Existing words | 6 |
+| Song play icon | Decision needed item 21 | Decision needed | Decision needed | Decision needed from Kramer | 52 |
+| Add | Right-click/long-press menu, insertion point decision needed item 22 | Song sidecar model | WingmanQOL-only step not kept by stock | Decision needed from Kramer | 53 |
+| Delete | Existing removeSongStep route | Song sidecar model | WingmanQOL-only step not kept by stock | Decision needed from Kramer | 22 |
+| Duplicate | Menu, copy rule decision needed item 23 | Song sidecar model | WingmanQOL-only step not kept by stock | Decision needed from Kramer | 14, 54 |
+| Clear All | Existing clearSong route, wording decision needed item 24 | Song sidecar model | WingmanQOL-only steps not kept by stock | Decision needed from Kramer | 23 |
+| Drag step | Existing moveSongStep route, insert at target | Song sidecar model | WingmanQOL-only order not kept by stock | Decision needed from Kramer | 19 |
+| Drag handle | Drag source, insert at target, not button | Song sidecar model | WingmanQOL-only order not kept by stock | Decision needed from Kramer | 20, 21 |
+| Editor Sequence | Existing updateSongStep | Song sidecar model | WingmanQOL-only step not kept by stock | Decision needed from Kramer | 24, 25 |
+| Editor Repeats | Existing updateSongStep | Song sidecar model | WingmanQOL-only repeats not kept by stock | Decision needed from Kramer | 26 |
+| Editor Tempo | Existing updateSongStep | Song sidecar model | Per-step tempo not kept by stock | Decision needed from Kramer | 27 |
+| Editor Playback | Existing updateSongStep | Song sidecar model | Playback mode not kept by stock | Decision needed from Kramer | 28 |
+| M whole track | Existing mute route, item 1 decided | Item 9 data table decision needed | Report real route result plainly | Decision needed from Kramer | 32, 33, 59 |
+| S solo | Existing solo route | Item 9 data table decision needed | Report real route result plainly | Decision needed from Kramer | 34, 60 |
+| Volume slider | Existing track volume route, sequence track volume | Sequence track volume route | Every step using sequence hears same volume | Decision needed from Kramer | 35, 61 |
+| Cell mute | Right-click/long-press cell menu, item 2 decided | Item 9 data table decision needed | Cell silence WingmanQOL-only unless route proves stock | Decision needed from Kramer | 48, 59 |
+| Left click cell | Decision needed item 2 | Decision needed | Decision needed | Decision needed from Kramer | 62 |
+| Load Step Sequence | select_sequence, companion grid, helper fake SHIFT+SEQ, add at playhead | Song sidecar model plus screen change | Added step WingmanQOL-only | Decision needed from Kramer | 37, 55-58 |
+| New sequence | Existing createSequence, exact place item 15 | Stock sequence route | Stock sequence saved by stock route | Existing words | 38 |
+| Rename sequence | Existing renameSequence, exact place item 15 | Stock sequence route | Stock name saved by stock route | Existing words | 38 |
+| Undo and redo | Scope decision needed item 8, history sidecar item 7 | Sidecar undo history | Undo history WingmanQOL-only | Decision needed from Kramer | 15-18, 63 |
 
 ## Packaging rules if Antigravity later builds
 

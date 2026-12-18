@@ -102,9 +102,8 @@ Date: 18 Dec 2026
     - Pass: touch long-press step opens same menu.
     - Fail: browser menu only, or menu missing item.
 14. Use Duplicate from menu.
-    - Pass: step count goes up by one.
-    - Pass: copy sits after selected step.
-    - Pass: copy keeps sequence, repeats, tempo, playback.
+    - Decision-dependent: copy rule is unknown item 23.
+    - Pass only after Kramer decision: copy place and copied fields match Kramer decision exactly.
 15. Press Ctrl+Z.
     - Pass: duplicate removed.
     - Pass: selected step still valid.
@@ -134,9 +133,8 @@ Date: 18 Dec 2026
     - Pass: selected step removed.
     - Pass: nearest remaining step selected.
 23. Use Clear All from right-click menu.
-    - Pass: plain confirm appears first.
-    - Pass: cancel keeps song.
-    - Pass: confirm clears song and shows empty state.
+    - Decision-dependent: confirm wording is unknown item 24.
+    - Pass only after Kramer decision: exact confirm words match Kramer approved words, cancel keeps song, confirm clears song and shows empty state.
 
 ## Selected step editor checks
 
@@ -210,16 +208,16 @@ Date: 18 Dec 2026
     - Pass: added length is max number of bars in sequence.
     - Pass: playhead inside cell shifts whole cell right by added bars.
     - Pass: later cells shift right, song grows, no split, no replace.
-    - Pass: Sequence grid page opens with selected step sequence loaded.
+    - Decision-dependent: page end state and missing Load Step pieces are unknown item 4 sub-list.
     - Pass: MPC Sample screen changes through fake SHIFT+SEQ route.
-    - Pass: fake press failure shows plain failure words.
+    - Pass only after Kramer decision: page end state, snap, repeats, tempo, Playback, selected step, failure words, rollback match Kramer decision exactly.
     - Pass: header Sequence picker shows same sequence number first.
 
 ## Seq section checks
 
 38. Open Sequence page Seq section.
-    - Pass: `New sequence` present in Seq section.
-    - Pass: Rename current present in Seq section.
+    - Decision-dependent: exact Seq section place is unknown item 15.
+    - Pass only after Kramer decision: `New sequence` and Rename current present in exact Seq section place Kramer decided.
     - Pass: New sequence uses existing create route.
     - Pass: Rename uses existing rename route.
     - Fail: New or Rename only on Song page.
@@ -267,6 +265,7 @@ Date: 18 Dec 2026
     - Pass: no commit unless Kramer said go ahead for that commit.
     - Pass: no merge unless Kramer said `merge into main`.
     - Pass: no push or install unless Kramer separately instructed it.
+    - Pass: pre-merge wording scan done before any merge, hits reported plainly.
 
 48. Right-click Arrange cell and choose mute.
     - Pass: that cell only is silenced.
@@ -287,6 +286,49 @@ Date: 18 Dec 2026
     - Pass: missing sequence step is marked missing, not deleted silently.
     - Pass: damaged sidecar or missing fingerprint turns undo off.
     - Pass: plain warning shown.
+52. Song play icon action.
+    - Decision-dependent: unknown item 21.
+    - Pass only after Kramer decision: icon action and empty-song behaviour match Kramer decision exactly.
+53. Add step insertion point.
+    - Decision-dependent: unknown item 22.
+    - Pass only after Kramer decision: Add place and empty-song Add match Kramer decision exactly.
+54. Duplicate silent tracks and section data.
+    - Decision-dependent: unknown items 13 and 23.
+    - Pass only after Kramer decision: duplicate copy rule matches Kramer decision exactly.
+55. Load Step Sequence empty song and playhead at end.
+    - Decision-dependent: unknown item 4 sub-list.
+    - Pass only after Kramer decision: empty and end behaviour match Kramer decision exactly.
+56. Load Step Sequence while playing and popup open.
+    - Decision-dependent: unknown item 4 sub-list.
+    - Pass only after Kramer decision: playing and popup behaviour match Kramer decision exactly.
+57. Load Step Sequence fake press failure rollback.
+    - Decision-dependent: unknown item 4 sub-list.
+    - Pass only after Kramer decision: added step rollback or keep rule and exact failure words match Kramer decision exactly.
+58. Load Step Sequence added step values.
+    - Decision-dependent: unknown item 4 sub-list.
+    - Pass only after Kramer decision: snap, repeats, tempo, Playback, selected step, cell silences match Kramer decision exactly.
+59. Cell unmute and whole-track plus cell mute together.
+    - Decision-dependent: unknown item 9.
+    - Pass only after Kramer decision: unmute, dimming precedence, reload behaviour match Kramer decision exactly.
+60. Solo with mute.
+    - Decision-dependent: unknown item 9.
+    - Pass only after Kramer decision: solo and mute interaction matches Kramer decision exactly.
+61. Volume reload.
+    - Pass: volume slider value after reload matches sequence track volume route result.
+    - Pass: no per-step volume appears after reload.
+62. Left click Arrange cell.
+    - Decision-dependent: unknown item 2 left click.
+    - Pass only after Kramer decision: left click meaning matches Kramer decision exactly.
+63. Undo scope.
+    - Decision-dependent: unknown item 8.
+    - Pass only after Kramer decision: undo and redo cover exactly Kramer decided scope, including M, S, volume, cell mute only if Kramer included them.
+64. Component Kit exact files and narrow phone result.
+    - Decision-dependent: unknown items 16, 17, 18.
+    - Pass only after Kramer decisions: file place, content source, narrow behaviour match Kramer decisions exactly.
+65. Git identity and contributors after Antigravity commit or push.
+    - Pass: author and committer exact CosmoK identity.
+    - Pass: GitHub contributors shows only Cosmo-K-444 after push.
+    - Fail: stranger contributor, personal Gmail, invented no-reply email.
 
 ## Kramer hardware test steps, after install only if Kramer authorises install
 
