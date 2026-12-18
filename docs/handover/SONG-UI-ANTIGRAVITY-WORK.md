@@ -132,13 +132,11 @@ Row 6 is not approved, but Kramer comment still applies:
 
 - Mockup page: `song-ui-mockup/Song Panel Mockup.html`
 - Mockup screenshot: `song-ui-mockup/Song Panel Mockup.png`
-- HTML SHA-256: `ce256b808869322e4c3c5f791b3371c4beaafb5d609eb038a156cb2c7cefb4c3`
-- PNG SHA-256: `a39856244aa353def92a788819a065a49aec2cdc387b9c534f5a00e73aa17ead`
+- HTML SHA-256: `ffadfe9ef0ecb6b30527f957a9f69176ee7ffacf204a46ec16cc00505e5fce52`
+- PNG SHA-256: `58aae6f836000a33eb36dcfd8107e6c4ab820d0bb68e7836afc2f9a079263bbf`
 - Mockup is design reference only.
 - Repo mockup HTML hash above is source of truth for mockup copy.
-- Hosted Song Panel Mockup may contain extra Selected step tooltip drag-handle wording.
-- Hosted extra tooltip wording is not approved by Kramer. Do not copy it.
-- Removal of hosted extra wording is still open and needs Kramer go ahead.
+- Hosted Song Panel Mockup, exported mockup files, and repo mockup files were refreshed 18 Dec 2026 on Kramer go ahead: header Play and Stop removed, Inspector Load Step Sequence button removed, hosted extra Selected step tooltip wording removed.
 - Mockup example data must not be hard-coded.
 - Mockup maths example:
   - Intro: 2 bars × 2 repeats = 4 bars.
@@ -661,4 +659,3 @@ Report in plain words:
 - Exact Seq section place, item 15: Kramer decides later for Seq page. Antigravity must not decide.
 - Narrow Stitch version later, item 18. Keep current narrow behaviour.
 - Migration after launch only, item 13. Do not ask before launch.
-- Hosted Song Panel Mockup extra Selected step tooltip wording removal is not authorised. Repo mockup copy is source of truth. Do not copy hosted extra wording.
