@@ -5,9 +5,9 @@ Date: 18 Dec 2026
 ## Rule
 
 - Antigravity must not decide these items.
-- Items 1 to 19 are decided below, except left click cell in item 2 and exact Seq place in item 15.
+- Items 1 to 24 are decided below, except exact Seq place in item 15, which Kramer decides later for Seq page.
 - Item 20 is decided by GitHub-default desync fix.
-- Items 21 to 24 need Kramer decision.
+- Item 4 is closed: hide Load Step Sequence button, do not ask again.
 - Muse recommendation is given for Kramer.
 - Recommendation is not approval.
 - Do not label any item optional.
@@ -22,14 +22,13 @@ Date: 18 Dec 2026
    - Whole track row is dimmed.
    - Whole-track silence is separate from cell silence in item 2.
 
-2. Arrange cell mute. Decided 18 Dec 2026, left click still open.
+2. Arrange cell mute and left click. Decided 18 Dec 2026.
    - Kramer exact words: "Right click on the cell and mute silences that cell. That cell is dimmed."
    - Right-click cell, choose mute, silences that cell only.
    - That cell is dimmed.
    - Long-press cell opens same menu, item 6.
-   - Left click cell meaning is still unresolved.
-   - Decision needed from Kramer for left click cell only.
-   - Antigravity must not invent left click cell meaning.
+   - Left click cell Choice A: selects that song step, selected step editor and Inspector show that step, playhead moves to clicked bar, playback jumps there immediately if playing.
+   - Playhead snaps to bar start.
 
 3. Volume slider route and meaning. Decided Choice A, 18 Dec 2026.
    - Volume slider changes sequence track volume.
@@ -37,33 +36,13 @@ Date: 18 Dec 2026
    - Existing track volume route is used.
    - No per-step volume.
 
-4. Load Step Sequence route. Decided Choice B and insert Choice A, 18 Dec 2026.
-   - Load Step Sequence also changes MPC Sample screen.
-   - Correction: clicking it loads sequence into companion grid by adding sequence at playhead in Song Arrange.
-   - Clicking it changes MPC Sample screen through fake SHIFT+SEQ route.
-   - Route: existing `select_sequence` command, companion Sequence grid page, helper fake SHIFT+SEQ press.
-   - Plain failure words if fake press route fails.
-   - No invented direct hook.
-   - Added sequence length is max number of bars in sequence.
-   - If playhead is inside a cell, whole cell shifts right by added sequence bars.
-   - Later cells shift right by same bars.
-   - Song grows.
-   - No split. No replace.
-   - Decision-needed sub-list, Kramer not decided yet:
-     - Playhead snap: bar, beat, or step start.
-     - Added sequence repeats.
-     - Added step tempo.
-     - Added step Playback Loop or Once.
-     - Selected step after add.
-     - Cell silences copied, empty, or other rule.
-     - Empty song behaviour.
-     - Playhead at end behaviour.
-     - Playing versus stopped behaviour.
-     - Popup open behaviour.
-     - Exact order: add sequence, select sequence, open grid, fake SHIFT+SEQ press.
-     - Rollback if fake press fails after sequence already added.
-     - Exact failure words, Kramer approval needed under no added text rule.
-     - Page end state: stay on Song, open Sequence grid, or return to Song.
+4. Load Step Sequence button. Closed 18 Dec 2026, hide button.
+   - Kramer exact words: "i don't understand your question. hide the load step sequence button and don't ask again".
+   - Hide Load Step Sequence button in Inspector Selected step card.
+   - Do not ask item 4 pieces 1 to 9 again.
+   - Earlier row 20 Load Step Sequence wording is superseded.
+   - Antigravity must not show that button or invent a replacement.
+   - No Load Step missing pieces remain as decision needed.
 
 5. Drag handle exact behaviour. Decided Choice A, 18 Dec 2026.
    - Drag handle inserts at target step.
@@ -72,6 +51,8 @@ Date: 18 Dec 2026
    - Clicking drag handle does nothing.
    - Drag handle alone, drag dots only, no label, not a button.
    - No Hold or Hold off in Song UI.
+   - Drag existing step carries sequence, repeats, tempo choice, cell silences, and step identity. Position only changes.
+   - Whole-track M, S, and volume stay with sequence. Loop brace stays song range; dragging a step does not move brace.
 
 6. Right-click menu on touch devices. Decided Choice A, 18 Dec 2026.
    - Long-press opens same menu as right-click.
@@ -124,7 +105,7 @@ Date: 18 Dec 2026
     - Click ruler or cell places playhead there.
     - Click during playback jumps sound and playhead there immediately.
     - Play starts from placed playhead.
-    - Load Step Sequence adds at placed playhead.
+    - Playhead snaps to bar start for ruler and cell click, Song play start, and Add at playhead.
 
 12. Per-step tempo and whole song loop. Decided Choice A, 18 Dec 2026.
     - Per-step tempo or sequence tempo.
@@ -182,34 +163,33 @@ Date: 18 Dec 2026
     - Root cause and full instruction are in work pack.
     - No local refresh instruction.
 
-21. Song play icon exact action.
-    - Approved row 36: small play icon top right, no words.
-    - Known current code: `playSong` plays song chain model route.
-    - Unknown: icon plays whole song, selected step, or preview.
-    - Muse recommendation: whole song, same as current Play song route.
-    - Decision needed from Kramer.
+21. Song play icon exact action. Decided Choice A, 18 Dec 2026.
+    - Song play icon plays whole song from placed playhead.
+    - Whole-song Loop or Play Once and loop brace repeat apply.
+    - Kramer exact words: "Choice a, and remive the play stop controls in the header" [sic].
+    - Remove Play and Stop controls in header. Approved row 2 superseded.
+    - Stop place Choice A: Song play icon becomes Stop while playing. Click stop square stops playback, icon returns to play triangle.
 
-22. Add step insertion point.
-    - Known current code: `addSongStep` adds sequence step.
-    - Unknown: Add inserts after selected step, at end, or before selected step.
-    - Muse recommendation: after selected step; first step if song empty.
-    - Decision needed from Kramer.
+22. Add step insertion point. Decided Choice B, 18 Dec 2026.
+    - Add step at playhead.
+    - Inside a cell, whole cell and later cells shift right, song grows, no split, no replace.
+    - Empty song Add makes first step.
+    - Selected step does not decide Add position.
 
-23. Duplicate step copy rule.
-    - Known current visible Duplicate: adds same sequence step.
-    - Cell silences copy decided item 9. Unknown: copy repeats, tempo, other step fields, insert place.
-    - Muse recommendation: copy all step fields and silent track list; new step id.
-    - Decision needed from Kramer.
+23. Duplicate step copy rule. Decided Choice A, 18 Dec 2026.
+    - Duplicate copies all step fields with new step identity: sequence, repeats, per-step tempo or sequence-tempo choice, cell silences.
+    - Whole-track M, S, and volume stay with sequence.
+    - Duplicate position Choice A: copy goes after original step, later steps shift right.
 
-24. Clear All confirm wording.
-    - Known current code: confirm `Clear the whole song chain?`.
-    - Unknown: keep exact wording or change to Song words.
-    - Muse recommendation: keep exact current wording.
-    - Decision needed from Kramer.
+24. Clear All confirm wording. Decided Choice A, 18 Dec 2026.
+    - Keep exact wording `Clear the whole song chain?`.
+    - Confirm clears whole song arrangement only. Sequences, tracks, notes, and samples stay.
+    - Cancel keeps song. Undo brings song back.
+    - Delete removes one selected step only, later steps shift left, sequence stays, undo brings step back.
 
 ## Known routes, no Antigravity decision
 
-- Header Play and Stop: existing transport actions.
+- Header Play and Stop controls removed, item 21. Song play icon plays whole song from playhead and becomes Stop while playing.
 - Header Sequence picker: existing `selectSequence`.
 - Song step select: existing `songSelected` state.
 - Song step update: existing `updateSongStep`.
@@ -220,7 +200,7 @@ Date: 18 Dec 2026
 - Track volume: existing `setTrack` volume route.
 - Mute: existing `setMutes` and `setTrack` mute route.
 - Solo: existing `setSolo` and `setTrack` solo route.
-- Load Step Sequence: decided item 4 route, `select_sequence`, companion Sequence grid, helper fake SHIFT+SEQ press, add sequence at playhead.
+- Load Step Sequence button hidden, item 4 closed. Do not show button, do not invent replacement, do not ask again.
 - New sequence: existing `createSequence`.
 - Rename sequence: existing `renameSequence`.
 - Sidecar: existing `.wmqol` sidecar read and write.

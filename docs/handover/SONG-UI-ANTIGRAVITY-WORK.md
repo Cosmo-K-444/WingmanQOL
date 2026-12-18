@@ -13,9 +13,9 @@ Date: 18 Dec 2026
 - Everything in the approved list is included.
 - Approve means the change exactly as shown, including removals.
 - No gates, proving steps, optional labels, deferred labels, or phases added by Antigravity.
-- Walk decisions items 1 to 19 are recorded in `SONG-UI-UNKNOWN-BLOCKS.md`. Item 20 is decided by GitHub-default desync fix.
-- Items 21 to 24 are still open in `SONG-UI-UNKNOWN-BLOCKS.md`.
-- Left click Arrange cell meaning in item 2 is still open.
+- Walk decisions items 1 to 24 are recorded in `SONG-UI-UNKNOWN-BLOCKS.md`. Item 20 is decided by GitHub-default desync fix.
+- Item 4 is closed: hide Load Step Sequence button, do not ask again.
+- Left click Arrange cell, Duplicate position, Stop place, and playhead bar snap are decided.
 - For a listed decision-needed item, stop and ask Kramer.
 - Do not guess a decision-needed item.
 - Verification steps are in `SONG-UI-VERIFICATION.md`.
@@ -29,7 +29,7 @@ Date: 18 Dec 2026
 ## Repo state warning
 
 - Review branch: `antigravity-20261218`.
-- GitHub review branch head before items 8 to 19 document update: `faf85b493aec45945a0cea822df7eeea28e04013`.
+- GitHub review branch head before Song decisions document update: `3ff01fbc70f1ac2544b67820a14b709d9eb46c91`.
 - Main: `c4965925a66fd71f8864ad114bb5480c550fa7a8`.
 - GitHub is single truth. Do not touch local repo unless Kramer says so. Default is GitHub.
 - Antigravity must fetch latest GitHub review branch before starting, verify head and Song UI documents, set exact identity before first commit, and not push old PC history.
@@ -44,7 +44,7 @@ Date: 18 Dec 2026
 
 Approved Stitch Director rows:
 
-- 2 Header Play and Stop
+- 2 Header Play and Stop, superseded by item 21: remove Play and Stop controls in header
 - 4 Header Sequence picker
 - 5 Header and sidebar logo
 - 7 Song panel title and summary
@@ -70,12 +70,12 @@ Approved Stitch Director rows:
 
 | Row | Exact change | Consequence | Unknown link | Verification |
 |---:|---|---|---|---:|
-| 2 | Header Play and Stop icon plus words | Same actions, clearer words | None | 6 |
+| 2 | Header Play and Stop, superseded by item 21 removal | Header Play and Stop controls removed | Item 21 | 6, 52 |
 | 4 | Sequence picker number first | Real id, name, bars shown | None | 6 |
 | 5 | Header small logo plus WingmanQOL, sidebar small pill | Brand in header and sidebar | None | 6, 7 |
 | 7 | Song title and steps/bars summary | DFOS Arrange title and SHIFT+PAD12 note removed | None | 10 |
 | 8 | Remove honesty sentence and model badge | Wording only, status still reported in build report | None | 10 |
-| 10 | Step buttons removed, right-click/long-press menu, drag, undo keys | Visible step buttons gone exactly as approved | Items 8, 22, 23, 24 | 11, 13, 52-54 |
+| 10 | Step buttons removed, right-click/long-press menu, drag, undo keys | Visible step buttons gone exactly as approved | Items 8, 22, 23, 24 decided | 11, 13, 52-54 |
 | 11 | Editor labels Sequence, Repeats, Tempo (BPM), Playback | Clearer labels | None | 24 |
 | 12 | Section and Open step sequence removed from Song panel, drag handle alone, no Hold | Section control gone from Song panel exactly as approved | Item 13 old section data | 11, 20, 21 |
 | 13 | Convert song to sequence and Export to Sequence removed from Song panel | Song panel cannot export to sequence | Item 14 command survival | 11 |
@@ -83,13 +83,13 @@ Approved Stitch Director rows:
 | 17 | New and Rename removed from Song page, Seq section on Sequence page | Controls move page | Item 15 exact place | 11, 38 |
 | 18 | Second Song chain list removed | Its per-step editing, Play song, Clear song gone exactly as approved | None | 11 |
 | 19 | M, S, volume slider each track, R removed, Clear all mutes and recall note removed | Track controls on Arrange rows | Items 1, 3, 9 | 29, 32-35 |
-| 20 | Inspector Selected step card, Load Step Sequence | Card must match selected step | Item 4 missing pieces | 36, 37, 55-58 |
+| 20 | Inspector Selected step card, Load Step Sequence button hidden item 4 | Card must match selected step, button absent | Item 4 closed | 36, 37, 55-58 |
 | 23 | Page footer removed | Version and connection note at page bottom gone exactly as approved | None | 8 |
 | 25 | Extra colours added, danger red stays #C62F36 | Named colours in design record/styles | Item 19 application place | 39 |
 | 26 | Display 26px, micro 12px, 120ms, 60ms | Type and movement values defined | Item 19 application place | 40 |
 | 27 | Component Kit section and five files in design record | Files exist in Stitch, not repo yet | Items 16, 17 | 41 |
 | 29 | Desktop fixed sidebar and Inspector, narrow version later by Stitch | Narrow behaviour not invented | Item 18 | 42 |
-| 36 | Small Song play icon, no words | Icon action not decided yet | Item 21 | 10, 52 |
+| 36 | Small Song play icon, no words | Plays whole song from playhead, becomes Stop while playing | Item 21 decided | 10, 52 |
 
 - Row 26 note: Kramer pasted tick list labelled row 26 as extra colours again. Stitch Director row 26 is type sizes and movement. Row number controls over pasted label.
 
@@ -124,7 +124,7 @@ Row 6 is not approved, but Kramer comment still applies:
 - Row 14: retain loop brace and playhead. silencing a track shows that track dimmed
 - Row 17: sequence rename and new are in Seq section
 - Row 19: remove R button. add slider for volume for each track. M for mute, S for solo.
-- Row 20: instead of "Open step Sequence" Change to "Load Step Sequence". Clicking it will load the sequence into the grid
+- Row 20: instead of "Open step Sequence" Change to "Load Step Sequence". Clicking it will load the sequence into the grid. Superseded 18 Dec 2026: hide Load Step Sequence button, do not ask again.
 - Row 25: retain the old danger red
 - Row 29: stitch will make a narrow view version later.
 
@@ -181,10 +181,9 @@ Read these files before changing anything:
 
 ### Header and sidebar
 
-- Row 2: header Play button shows play icon plus word `Play`.
-- Row 2: header Stop button shows stop icon plus word `Stop`.
-- Keep existing Play and Stop actions.
-- Keep Stop double-press stop-all behaviour unless Kramer changes it.
+- Item 21: remove Play and Stop controls in header. Approved row 2 superseded.
+- Kramer exact words: "Choice a, and remive the play stop controls in the header" [sic].
+- Song play icon is Song transport: play triangle stopped, stop square while playing.
 - Row 4: header Sequence picker shows number first.
 - Exact format: `2. Main Beat (4 bars)`.
 - Use real sequence id, real name, real bars.
@@ -214,10 +213,10 @@ Read these files before changing anything:
 - Row 8 comment: remove `model` badge as well.
 - Row 36: small play icon at top right of Song panel.
 - Row 36: no words on that Song panel play icon.
-- Song panel play icon exact action is decision needed item 21. Do not decide whole song, selected step, or preview.
-- Muse recommendation only: whole song through existing `playSong` action. Recommendation is not approval.
-- Header Play and Stop words remain.
-- Empty song behaviour for Song play icon is part of item 21 decision needed.
+- Item 21 Choice A: Song play icon plays whole song from placed playhead.
+- Whole-song Loop or Play Once and loop brace repeat apply.
+- Stop place Choice A: Song play icon becomes Stop while playing. Click stop square stops playback, icon returns to play triangle.
+- Header Play and Stop controls removed.
 - Do not show fake example names, tempos, or bars as real data.
 - No visible hint text under the song steps.
 - Mouseover tooltip on `Song` title, exact existing words: `Drag a step to arrange the song. Right-click a step for Add, Delete, Duplicate, and Clear All. Keyboard: Ctrl + Z undo, Ctrl + Shift + Z or Ctrl + Y redo.`
@@ -234,18 +233,17 @@ Read these files before changing anything:
 - Right-click menu opens from Song panel and from a song step.
 - Right-click on a step selects that step first.
 - Menu items exact: `Add`, `Delete`, `Duplicate`, `Clear All`.
-- Add insertion point is decision needed item 22. Do not decide after selected, at end, or before selected.
-- Muse recommendation only: after selected step, first step if song empty. Recommendation is not approval.
-- Delete deletes selected step.
-- Duplicate copy rule is decision needed item 23. Do not decide copy fields, silent tracks, section data, or insert place.
-- Muse recommendation only: copy all step fields and silent track list, new step id, after selected. Recommendation is not approval.
-- Clear All confirm wording is decision needed item 24. Exact words need Kramer approval.
-- Muse recommendation only: keep current wording `Clear the whole song chain?`. Recommendation is not approval.
+- Item 22 Choice B: Add step at playhead. Inside a cell, whole cell and later cells shift right, song grows, no split, no replace. Empty song Add makes first step. Selected step does not decide Add position.
+- Delete removes one selected step only. Later steps shift left. Sequence stays. Undo brings step back.
+- Item 23 Choice A: Duplicate copies all step fields with new step identity: sequence, repeats, per-step tempo or sequence-tempo choice, cell silences. Whole-track M, S, and volume stay with sequence.
+- Duplicate position Choice A: copy goes after original step, later steps shift right.
+- Item 24 Choice A: Clear All confirm exact wording `Clear the whole song chain?`. Confirm clears whole song arrangement only; sequences, tracks, notes, and samples stay. Cancel keeps song. Undo brings song back.
 - Row 10 comment: drag and drop arranges sequences.
 - Drag a step onto another step inserts it at that target step position.
 - Steps after target shift right.
 - Drag starts after 6px movement.
 - Dragging must update step order, ruler, Arrange blocks, editor selection, and Inspector.
+- Drag existing step carries sequence, repeats, tempo choice, cell silences, and step identity. Position only changes. Whole-track M, S, and volume stay with sequence. Loop brace stays song range; dragging a step does not move brace.
 - Row 10 comment: keyboard shortcuts undo and redo.
 - `Ctrl+Z` undo.
 - `Ctrl+Shift+Z` redo.
@@ -322,13 +320,13 @@ Read these files before changing anything:
 - Row 14 comment: retain playhead.
 - Playhead follows real playback, item 11 Choice C1.
 - Click ruler or cell places playhead there. Click during playback jumps sound and playhead there immediately.
-- Play starts from placed playhead. Load Step Sequence adds at placed playhead.
+- Play starts from placed playhead. Playhead snaps to bar start for ruler and cell click, Song play start, and Add at playhead.
 - M silences whole track, whole track row dimmed, item 1 decided.
 - Dimmed row must still show M, S, volume slider, track number, and track name.
 - Right-click Arrange cell, choose mute, silences that cell only, cell dimmed, item 2 decided.
 - Touch long-press Arrange cell opens same mute menu, item 6 decided Choice A.
 - Whole-track silence and cell silence are separate.
-- Left click Arrange cell meaning is still open. Do not invent it.
+- Left click Arrange cell Choice A: selects that song step, selected step editor and Inspector show that step, playhead moves to clicked bar, playback jumps there immediately if playing.
 - Row 19 comment: M for mute.
 - Row 19 comment: S for solo.
 - Row 19 comment: volume slider for each track.
@@ -344,17 +342,11 @@ Read these files before changing anything:
 - Row 20: Inspector on Song page adds `Selected step` card.
 - Card shows step number, sequence number and name, repeats, bars, Tempo (BPM). Per-step Playback Loop/Once meaning removed by item 10.
 - Card always matches selected step in Song panel.
-- Row 20 comment: button words exact `Load Step Sequence`.
-- Do not use `Open step Sequence`.
-- Clicking `Load Step Sequence` loads sequence into companion grid by adding sequence at playhead in Song Arrange.
-- Clicking it also changes MPC Sample screen through fake SHIFT+SEQ route, item 4 decided Choice B.
-- Route: existing `select_sequence` command, companion Sequence grid page, helper fake SHIFT+SEQ press.
-- Failure words exact text needs Kramer approval. Decision needed, do not invent failure words.
-- Missing Load Step pieces are decision needed in unknown item 4: playhead snap, repeats, tempo, Playback, selected step after add, cell silences, empty song, playhead at end, playing, popup, action order, rollback after failed fake press, page end state.
-- No invented direct hook.
-- Added sequence length is max number of bars in sequence.
-- If playhead is inside a cell, whole cell shifts right by added sequence bars.
-- Later cells shift right by same bars. Song grows. No split. No replace.
+- Item 4 final, Kramer exact words: "i don't understand your question. hide the load step sequence button and don't ask again".
+- Hide Load Step Sequence button in Inspector Selected step card.
+- Earlier row 20 Load Step Sequence wording is superseded.
+- Do not ask item 4 pieces 1 to 9 again.
+- Antigravity must not show that button or invent a replacement.
 - Keep Mirror section in Inspector.
 - Keep real Mirror controls.
 - Do not replace Mirror with empty Stitch box.
@@ -462,7 +454,7 @@ Read these files before changing anything:
 
 Antigravity report must state status per control plainly:
 
-- Real route reused: header Play, header Stop, sequence select, track volume, mute, solo.
+- Real route reused: sequence select, track volume, mute, solo. Header Play and Stop controls removed item 21; Song play icon plays whole song from playhead and becomes Stop while playing.
 - Model or sidecar: Song steps, repeats, tempo, playback, drag arrange.
 - Model or sidecar: right-click Add, Delete, Duplicate, Clear All, undo, redo.
 - Model or sidecar: Arrange silencing and per-sequence mute recall.
@@ -478,14 +470,13 @@ Failure words column: exact words need Kramer approval where decision needed is 
 
 | Control | Route | Saves where | Stock Save Project result | Failure words | Verification |
 |---|---|---|---|---|---:|
-| Header Play | Existing transport | No Song data | Stock playback only | Existing words | 6 |
-| Header Stop | Existing transport, double-press stop-all kept | No Song data | Stock playback only | Existing words | 6 |
+| Header Play and Stop | Removed, item 21 | No Song data | No header transport controls | No words | 6 |
 | Header Sequence picker | Existing selectSequence | Current sequence state | Stock sequence selection | Existing words | 6 |
-| Song play icon | Decision needed item 21 | Decision needed | Decision needed | Decision needed from Kramer | 52 |
-| Add | Right-click/long-press menu, insertion point decision needed item 22 | Song sidecar model | WingmanQOL-only step not kept by stock | Decision needed from Kramer | 53 |
-| Delete | Existing removeSongStep route | Song sidecar model | WingmanQOL-only step not kept by stock | Decision needed from Kramer | 22 |
-| Duplicate | Menu, copy rule decision needed item 23 | Song sidecar model | WingmanQOL-only step not kept by stock | Decision needed from Kramer | 14, 54 |
-| Clear All | Existing clearSong route, wording decision needed item 24 | Song sidecar model | WingmanQOL-only steps not kept by stock | Decision needed from Kramer | 23 |
+| Song play icon | Plays whole song from placed playhead, becomes Stop while playing, item 21 | Song model route, report plainly | Whole-song Loop or Play Once and brace apply | Existing words | 52 |
+| Add | Right-click/long-press menu, Add at playhead item 22 Choice B | Song sidecar model | WingmanQOL-only step not kept by stock | Existing words | 53 |
+| Delete | Existing removeSongStep route, one selected step only | Song sidecar model | WingmanQOL-only step not kept by stock | Existing words | 22 |
+| Duplicate | Menu, copies all step fields, after original, item 23 Choice A | Song sidecar model | WingmanQOL-only step not kept by stock | Existing words | 14, 54 |
+| Clear All | Existing clearSong route, exact wording item 24 Choice A | Song sidecar model | WingmanQOL-only steps not kept by stock | `Clear the whole song chain?` | 23 |
 | Drag step | Existing moveSongStep route, insert at target | Song sidecar model | WingmanQOL-only order not kept by stock | Decision needed from Kramer | 19 |
 | Drag handle | Drag source, insert at target, not button | Song sidecar model | WingmanQOL-only order not kept by stock | Decision needed from Kramer | 20, 21 |
 | Editor Sequence | Existing updateSongStep | Song sidecar model | WingmanQOL-only step not kept by stock | Decision needed from Kramer | 24, 25 |
@@ -496,8 +487,8 @@ Failure words column: exact words need Kramer approval where decision needed is 
 | S solo | Existing solo route | Sequence track route, item 9 Choice C | Report real route result plainly | Decision needed from Kramer | 34, 60 |
 | Volume slider | Existing track volume route, sequence track volume | Sequence track volume route | Every step using sequence hears same volume | Decision needed from Kramer | 35, 61 |
 | Cell mute | Right-click/long-press cell menu, item 2 decided | Song sidecar on step, item 9 Choice C | Cell silence WingmanQOL-only unless route proves stock | Decision needed from Kramer | 48, 59 |
-| Left click cell | Decision needed item 2 | Decision needed | Decision needed | Decision needed from Kramer | 62 |
-| Load Step Sequence | select_sequence, companion grid, helper fake SHIFT+SEQ, add at playhead | Song sidecar model plus screen change | Added step WingmanQOL-only | Decision needed from Kramer | 37, 55-58 |
+| Left click cell | Selects step and places playhead at clicked bar, item 2 Choice A | Song selection and playhead state | Playback jumps there if playing | Existing words | 62 |
+| Load Step Sequence button | Hidden, item 4 closed | No button shown | No replacement invented | No words | 37, 55-58 |
 | New sequence | Existing createSequence, exact place item 15 | Stock sequence route | Stock sequence saved by stock route | Existing words | 38 |
 | Rename sequence | Existing renameSequence, exact place item 15 | Stock sequence route | Stock name saved by stock route | Existing words | 38 |
 | Undo and redo | Every companion change item 8 Choice C, history sidecar item 7 | Sidecar undo history | Undo history WingmanQOL-only | Decision needed from Kramer | 15-18, 63 |
@@ -541,7 +532,7 @@ Report in plain words:
 
 - Cell mute saves in song sidecar on that song step.
 - Whole track M and S save with sequence track route.
-- Duplicate step copies cell silences. Other Duplicate fields remain item 23.
+- Duplicate step copies all step fields item 23 Choice A, including cell silences, copy after original step.
 - Delete step removes its cell silences.
 - Whole track choices stay with sequence.
 - Undo covers cell mute, M, S, and volume.
@@ -560,7 +551,7 @@ Report in plain words:
 - Click ruler or cell places playhead there.
 - Click during playback jumps sound and playhead there immediately.
 - Press Play starts from placed playhead.
-- Load Step Sequence adds sequence at placed playhead.
+- Playhead snaps to bar start.
 
 ### Item 12 per-step tempo, Choice A
 
@@ -607,7 +598,7 @@ Report in plain words:
 - Basic controls: button, toggle button, badge, banner, card or panel, typography, text input, number input, dropdown select, colour picker, link, details fold.
 - Music controls: knob, horizontal slider, vertical slider or fader, encoder, pad, pad bank button, front-panel button, front-panel knob, front-panel fader, step grid cell, song step card, Arrange lane, Arrange cell or block, loop brace, playhead, timeline ruler, automation lane, automation point, slice strip and slice segment, trim bar and trim region, meter, tuner needle and cents scale, waveform or timeline canvas, Mirror screen, dialog or overlay, menu, tooltip, drag handle, list row, folder tree row, tab or page button, Inspector control cell, mute grid cell, track switch button, callout, config snippet box, sequence flash, disconnected screen.
 - Layout artwork excluded: Mirror front-panel body, speaker block, wrist rest, logo area.
-- Button types are separate kit controls: normal action, primary, danger, toggle, small, nudge, sidebar page, Follow unit, header Play and Stop, Song play icon, menu item, banner dismiss, Connect, Mirror expand, Mirror B1/B2/B3, front-panel button, SHIFT lock, SHIFT main, pad bank, pad, step grid, song step, Arrange block, track switch, strip name, mute grid, file row, slice segment, link-style, disabled, submit.
+- Button types are separate kit controls: normal action, primary, danger, toggle, small, nudge, sidebar page, Follow unit, Song play and stop icon, menu item, banner dismiss, Connect, Mirror expand, Mirror B1/B2/B3, front-panel button, SHIFT lock, SHIFT main, pad bank, pad, step grid, song step, Arrange block, track switch, strip name, mute grid, file row, slice segment, link-style, disabled, submit.
 - Temporary test-source coloured buttons are test-only, not final kit colours.
 - Button and control states: normal, hover, pressed, on, selected, disabled, danger, primary, light on, SHIFT light.
 - No Stitch call for kit content. No Stitch tokens spent.
@@ -650,12 +641,24 @@ Report in plain words:
 - Root cause plain: recreating document commits through GitHub API left local and GitHub histories with same file contents but different commit numbers.
 - No local refresh instruction. Local copies stay untouched unless Kramer says use local repo.
 
-### Still open after items 8 to 19
+### Walk decisions items 21 to 24 and extras, 18 Dec 2026
 
-- Item 21 Song play icon exact action.
-- Item 22 Add step insertion point.
-- Item 23 Duplicate step other fields. Cell silences copy is decided item 9.
-- Item 24 Clear All confirm wording.
-- Left click Arrange cell meaning, item 2.
-- Load Step Sequence missing exact pieces, item 4 sub-list.
+- Item 21 Choice A: Song play icon plays whole song from placed playhead. Whole-song Loop or Play Once and loop brace repeat apply.
+- Remove Play and Stop controls in header. Approved row 2 superseded.
+- Stop place Choice A: Song play icon becomes Stop while playing. Click stop square stops playback, icon returns to play triangle.
+- Item 22 Choice B: Add step at playhead. Inside a cell, whole cell and later cells shift right, song grows, no split, no replace. Empty song Add makes first step. Selected step does not decide Add position.
+- Item 23 Choice A: Duplicate copies all step fields with new step identity: sequence, repeats, per-step tempo or sequence-tempo choice, cell silences. Whole-track M, S, and volume stay with sequence.
+- Duplicate position Choice A: copy goes after original step, later steps shift right.
+- Item 24 Choice A: Clear All confirm exact wording `Clear the whole song chain?`. Confirm clears whole song arrangement only; sequences, tracks, notes, and samples stay. Cancel keeps song. Undo brings song back.
+- Delete removes one selected step only, later steps shift left, sequence stays, undo brings step back.
+- Left click Arrange cell Choice A: selects step, editor and Inspector show step, playhead to clicked bar, playback jumps there if playing.
+- Playhead snap Choice A: snaps to bar start.
+- Drag existing step carries sequence, repeats, tempo choice, cell silences, and identity. Position only changes. Whole-track M, S, and volume stay with sequence. Loop brace stays song range; dragging a step does not move brace.
+- Item 4 final, Kramer exact words: "i don't understand your question. hide the load step sequence button and don't ask again". Hide button in Inspector Selected step card. Do not ask again. Must not show button or invent replacement.
+
+### Still open
+
+- Exact Seq section place, item 15: Kramer decides later for Seq page. Antigravity must not decide.
+- Narrow Stitch version later, item 18. Keep current narrow behaviour.
+- Migration after launch only, item 13. Do not ask before launch.
 - Hosted Song Panel Mockup extra Selected step tooltip wording removal is not authorised. Repo mockup copy is source of truth. Do not copy hosted extra wording.

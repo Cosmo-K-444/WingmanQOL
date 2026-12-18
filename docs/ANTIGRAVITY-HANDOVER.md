@@ -3,11 +3,11 @@
 Date: 18 Dec 2026
 Repo: https://github.com/Cosmo-K-444/WingmanQOL
 Review branch: antigravity-20261218
-Review branch head before items 8 to 19 document update: faf85b493aec45945a0cea822df7eeea28e04013
+Review branch head before Song decisions document update: 3ff01fbc70f1ac2544b67820a14b709d9eb46c91
 Main: c4965925a66fd71f8864ad114bb5480c550fa7a8
 Installed and verified on MPC Sample: 0.3.36, firmware 1.4.0.8
-Song UI documents pushed to review branch at faf85b4 before this update.
-Walk items 1 to 19 decided, item 20 decided by GitHub-default desync fix. Items 21 to 24 open. Left click Arrange cell open.
+Song UI documents pushed to review branch at 3ff01fb before this update.
+Walk items 1 to 24 decided. Item 20 decided by GitHub-default desync fix. Item 4 closed: hide Load Step Sequence button, do not ask again. Left click Arrange cell, Duplicate position, Stop place, playhead bar snap decided.
 History only, not current starting point:
 - Old review branch: opencode-phase3-review-20261217, rewritten head 4ed9f1adcbe18d7aabf36c843cdb415d4427d9f4.
 - Old main before identity rewrite: 24c213052f7191302fea4e531f15a54757d90533.
@@ -24,8 +24,8 @@ History only, not current starting point:
 ## Kramer standing rules
 
 - No merge into main until Kramer says exact words: merge into main.
-- Song UI walk decisions items 1 to 19 recorded in unknown list, 18 Dec 2026. Item 20 decided by GitHub-default desync fix.
-- Items 21 to 24 still open. Left click Arrange cell in item 2 still open.
+- Song UI walk decisions items 1 to 24 recorded in unknown list, 18 Dec 2026. Item 20 decided by GitHub-default desync fix.
+- Item 4 closed: hide Load Step Sequence button, do not ask again. Left click Arrange cell decided.
 - Mirror replica unchanged: Antigravity must not touch MPC Sample replica in Mirror.
 - No install without separate exact go-ahead.
 - Building is not installing.
@@ -71,8 +71,8 @@ History only, not current starting point:
 ## Current status plain
 
 - 0.3.36 Antigravity build installed and verified running 18 Dec 2026, firmware 1.4.0.8.
-- Song UI work pack pushed to review branch antigravity-20261218 at faf85b4 before items 8 to 19 document update.
-- Walk items 1 to 19 decided. Item 20 decided by GitHub-default desync fix. Items 21 to 24 open. Left click Arrange cell open.
+- Song UI work pack pushed to review branch antigravity-20261218 at 3ff01fb before Song decisions document update.
+- Walk items 1 to 24 decided. Item 20 decided by GitHub-default desync fix. Item 4 closed: hide Load Step Sequence button, do not ask again.
 - No Antigravity Song UI build authorised by this handover. Antigravity builds only when Kramer separately instructs Antigravity.
 - History only below: 0.3.35 built, not installed, not merged at that time.
 - Feedback detector built; layers 2/3 runtime unavailable until helper audio tap/meter feed live; route stop model-only until unit routing hook real.
@@ -142,7 +142,14 @@ Key decisions: Rubber Band warp main plus Signalsmith fallback; on-unit stems Sp
 - Standing instruction: do not add text or comments on your own.
 - Song mockup hint texts are mouseover tooltips on Song, Selected step, and Arrange titles.
 - No Hold or Hold off in Song UI. Drag handle alone, not a button.
-- GitHub review branch head before items 8 to 19 document update: faf85b493aec45945a0cea822df7eeea28e04013.
+- GitHub review branch head before Song decisions document update: 3ff01fbc70f1ac2544b67820a14b709d9eb46c91.
+- Item 21: Song play icon plays whole song from placed playhead; whole-song Loop or Play Once and loop brace repeat apply. Remove Play and Stop controls in header. Approved row 2 superseded.
+- Song play icon becomes Stop while playing. Click stop square stops playback, icon returns to play triangle.
+- Item 22 Choice B: Add step at playhead; inside a cell, whole cell and later cells shift right, song grows, no split, no replace; empty song Add makes first step.
+- Item 23 Choice A: Duplicate copies all step fields with new identity, copy after original step.
+- Item 24 Choice A: Clear All confirm exact wording `Clear the whole song chain?`; confirm clears whole song arrangement only.
+- Left click Arrange cell selects step and places playhead at clicked bar. Playhead snaps to bar start.
+- Item 4 final, Kramer exact words: "i don't understand your question. hide the load step sequence button and don't ask again". Hide Load Step Sequence button in Inspector Selected step card. Do not ask item 4 pieces again. Antigravity must not show that button or invent a replacement.
 - GitHub is single truth. Do not touch local repo unless Kramer says so. Default is GitHub.
 - Antigravity must fetch latest GitHub review branch antigravity-20261218 before starting, verify head and documents, set exact identity before first commit, and not push old PC history.
 - Mirror replica unchanged in Component Kit, Song, and DESIGN work.

@@ -37,10 +37,10 @@ Date: 18 Dec 2026
 
 6. Open companion.
    - Pass: header shows small logo plus WingmanQOL.
-   - Pass: Play button shows icon plus `Play`.
-   - Pass: Stop button shows icon plus `Stop`.
+   - Pass: no Play control in header, item 21.
+   - Pass: no Stop control in header, item 21.
    - Pass: Sequence picker shows number first.
-   - Fail: symbol-only Play or Stop.
+   - Fail: header Play or Stop control visible.
    - Fail: sequence picker has no number first.
 7. Check sidebar.
    - Pass: sidebar brand is small WingmanQOL pill.
@@ -103,8 +103,9 @@ Date: 18 Dec 2026
     - Pass: touch long-press step opens same menu.
     - Fail: browser menu only, or menu missing item.
 14. Use Duplicate from menu.
-    - Decision-dependent: copy rule is unknown item 23.
-    - Pass only after Kramer decision: copy place and copied fields match Kramer decision exactly.
+    - Pass: copy goes after original step, later steps shift right.
+    - Pass: copy keeps sequence, repeats, per-step tempo or sequence-tempo choice, cell silences, with new step identity.
+    - Pass: whole-track M, S, and volume stay with sequence.
 15. Press Ctrl+Z.
     - Pass: duplicate removed.
     - Pass: selected step still valid.
@@ -122,6 +123,7 @@ Date: 18 Dec 2026
     - Pass: ruler order changes.
     - Pass: Arrange blocks order changes.
     - Pass: editor and Inspector still show selected step.
+    - Pass: dragged step carries sequence, repeats, tempo choice, cell silences, and identity. Position only changes. Loop brace does not move.
 20. Drag drag handle in selected step editor onto a top step.
     - Pass: drag handle is drag dots alone, no label, not a button element.
     - Pass: selected step inserts at target step position.
@@ -131,11 +133,13 @@ Date: 18 Dec 2026
     - Pass: nothing changes.
     - Pass: step order does not change.
 22. Use Delete from right-click menu.
-    - Pass: selected step removed.
+    - Pass: one selected step only removed, later steps shift left.
+    - Pass: sequence, tracks, notes, and samples stay. Undo brings step back.
     - Pass: nearest remaining step selected.
 23. Use Clear All from right-click menu.
-    - Decision-dependent: confirm wording is unknown item 24.
-    - Pass only after Kramer decision: exact confirm words match Kramer approved words, cancel keeps song, confirm clears song and shows empty state.
+    - Pass: confirm exact wording `Clear the whole song chain?`.
+    - Pass: cancel keeps song. Confirm clears whole song arrangement only and shows empty state.
+    - Pass: sequences, tracks, notes, and samples stay. Undo brings song back.
 
 ## Selected step editor checks
 
@@ -177,9 +181,10 @@ Date: 18 Dec 2026
     - Pass: brace range repeats. Export loop uses brace range.
 31. Check playhead.
     - Pass: playhead follows real playback.
-    - Pass: click ruler or cell places playhead there.
+    - Pass: click ruler or cell places playhead at nearest bar start.
+    - Pass: left click cell selects step, editor and Inspector show step, playhead at clicked bar.
     - Pass: click during playback jumps sound and playhead there immediately.
-    - Pass: Play starts from placed playhead.
+    - Pass: Song play starts from placed playhead.
     - Fail: fake playhead moves with no song state.
 32. Click M on one track.
     - Pass: whole track is silenced.
@@ -206,16 +211,10 @@ Date: 18 Dec 2026
     - Pass: Mirror section still visible.
     - Pass: real Mirror controls remain.
     - Fail: Mirror replaced by empty Stitch box.
-37. Click Load Step Sequence.
-    - Pass: button words exact `Load Step Sequence`.
-    - Pass: sequence is added at playhead in Song Arrange.
-    - Pass: added length is max number of bars in sequence.
-    - Pass: playhead inside cell shifts whole cell right by added bars.
-    - Pass: later cells shift right, song grows, no split, no replace.
-    - Decision-dependent: page end state and missing Load Step pieces are unknown item 4 sub-list.
-    - Pass: MPC Sample screen changes through fake SHIFT+SEQ route.
-    - Pass only after Kramer decision: page end state, snap, repeats, tempo, Playback, selected step, failure words, rollback match Kramer decision exactly.
-    - Pass: header Sequence picker shows same sequence number first.
+37. Check Load Step Sequence button hidden, item 4 closed.
+    - Pass: no Load Step Sequence button in Inspector Selected step card.
+    - Pass: no replacement button invented.
+    - Fail: Load Step Sequence button visible.
 
 ## Seq section checks
 
@@ -292,27 +291,24 @@ Date: 18 Dec 2026
     - Pass: missing sequence step is marked missing, not deleted silently.
     - Pass: damaged sidecar or missing fingerprint turns undo off.
     - Pass: plain warning shown.
-52. Song play icon action.
-    - Decision-dependent: unknown item 21.
-    - Pass only after Kramer decision: icon action and empty-song behaviour match Kramer decision exactly.
-53. Add step insertion point.
-    - Decision-dependent: unknown item 22.
-    - Pass only after Kramer decision: Add place and empty-song Add match Kramer decision exactly.
-54. Duplicate silent tracks and section data.
-    - Decision-dependent: unknown items 13 and 23.
-    - Pass only after Kramer decision: duplicate copy rule matches Kramer decision exactly.
-55. Load Step Sequence empty song and playhead at end.
-    - Decision-dependent: unknown item 4 sub-list.
-    - Pass only after Kramer decision: empty and end behaviour match Kramer decision exactly.
-56. Load Step Sequence while playing and popup open.
-    - Decision-dependent: unknown item 4 sub-list.
-    - Pass only after Kramer decision: playing and popup behaviour match Kramer decision exactly.
-57. Load Step Sequence fake press failure rollback.
-    - Decision-dependent: unknown item 4 sub-list.
-    - Pass only after Kramer decision: added step rollback or keep rule and exact failure words match Kramer decision exactly.
-58. Load Step Sequence added step values.
-    - Decision-dependent: unknown item 4 sub-list.
-    - Pass only after Kramer decision: snap, repeats, tempo, Playback, selected step, cell silences match Kramer decision exactly.
+52. Song play icon action, item 21.
+    - Pass: play triangle plays whole song from placed playhead.
+    - Pass: whole-song Loop or Play Once and loop brace repeat apply.
+    - Pass: icon becomes stop square while playing. Click stop square stops playback, icon returns to play triangle.
+    - Pass: no Play or Stop controls in header.
+53. Add step insertion point, item 22 Choice B.
+    - Pass: Add inserts new step at playhead. Inside a cell, whole cell and later cells shift right, song grows, no split, no replace.
+    - Pass: empty song Add makes first step. Selected step does not decide Add position.
+54. Duplicate copy rule, item 23 Choice A.
+    - Pass: copy after original step, all step fields copied with new identity, whole-track M, S, and volume stay with sequence.
+55. Load Step Sequence button absent in empty song.
+    - Pass: button hidden, no replacement invented.
+56. Load Step Sequence button absent while playing.
+    - Pass: button hidden, no replacement invented.
+57. Load Step Sequence button absent after reload.
+    - Pass: button hidden, no replacement invented.
+58. Playhead bar snap.
+    - Pass: ruler and cell click snap playhead to bar start. Song play start and Add at playhead use bar position.
 59. Cell mute save, duplicate, delete, reload.
     - Pass: cell mute saves in song sidecar on step, duplicate copies cell silences, delete removes cell silences, reload restores cell dimming.
     - Pass: whole track M and S stay with sequence.
@@ -321,9 +317,9 @@ Date: 18 Dec 2026
 61. Volume reload.
     - Pass: volume slider value after reload matches sequence track volume route result.
     - Pass: no per-step volume appears after reload.
-62. Left click Arrange cell.
-    - Decision-dependent: unknown item 2 left click.
-    - Pass only after Kramer decision: left click meaning matches Kramer decision exactly.
+62. Left click Arrange cell, item 2 Choice A.
+    - Pass: left click selects step, editor and Inspector show step, playhead to clicked bar, playback jumps there if playing.
+    - Pass: right-click or long-press cell still opens mute menu. M still silences whole track.
 63. Undo scope.
     - Pass: undo and redo cover every companion change, item 8 Choice C, including Song, editor, M, S, volume, cell mute, Tracks, Mixer, Pad FX, Sample, Sequence, other pages.
     - Pass: old and new values restored honestly. Sidecar fingerprint check still applies.
@@ -345,7 +341,7 @@ Date: 18 Dec 2026
 
 ## Kramer hardware test steps, after install only if Kramer authorises install
 
-1. Open companion and check header Play and Stop words.
+1. Open companion and check header has no Play or Stop controls.
 2. Open Song and check title, summary, play icon, no model badge.
 3. Right-click a step and check menu items.
 4. Duplicate, Ctrl+Z, Ctrl+Shift+Z.
@@ -353,5 +349,5 @@ Date: 18 Dec 2026
 6. Drag drag handle and check selected step moves.
 7. Mouseover Song, Selected step, and Arrange titles and check tooltips.
 8. Check Arrange 16 rows, M, S, volume slider, dimmed silenced row.
-9. Click Load Step Sequence and check sequence added at playhead, grid sequence, MPC Sample screen change.
+9. Check Inspector Selected step card has no Load Step Sequence button.
 10. Open Sequence page and check New and Rename in Seq section.
