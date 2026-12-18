@@ -3,11 +3,11 @@
 Date: 18 Dec 2026
 Repo: https://github.com/Cosmo-K-444/WingmanQOL
 Review branch: antigravity-20261218
-Review branch head before reconciliation fix: 29f08f6636d97a9ea662f82bb46781764e6ff082
+Review branch head before items 8 to 19 document update: faf85b493aec45945a0cea822df7eeea28e04013
 Main: c4965925a66fd71f8864ad114bb5480c550fa7a8
 Installed and verified on MPC Sample: 0.3.36, firmware 1.4.0.8
-Song UI documents pushed to review branch at 29f08f66.
-Walk items 1 to 7 decided. Item 8 onward open. Left click Arrange cell open.
+Song UI documents pushed to review branch at faf85b4 before this update.
+Walk items 1 to 19 decided, item 20 decided by GitHub-default desync fix. Items 21 to 24 open. Left click Arrange cell open.
 History only, not current starting point:
 - Old review branch: opencode-phase3-review-20261217, rewritten head 4ed9f1adcbe18d7aabf36c843cdb415d4427d9f4.
 - Old main before identity rewrite: 24c213052f7191302fea4e531f15a54757d90533.
@@ -18,14 +18,15 @@ History only, not current starting point:
 - Antigravity must use separate clone/folder/branch.
 - Do not work in E:\OpenCode\wingmanqol-review.
 - Do not overlap or copy OpenCode side into Gemini/Antigravity side without Kramer decision.
-- Antigravity folder: E:\Antigravity\WingmanQOL. Its clone holds old diverged history; fetch or re-clone review branch before use. Exact refresh method is unknown item 20, decision needed from Kramer.
-- Antigravity works in local Git checkout folder, not GitHub URL only.
+- GitHub is single truth. Do not touch local repo unless Kramer says so. Default is GitHub.
+- Antigravity must fetch latest GitHub review branch before starting, verify head and Song UI documents, set exact commit identity before first commit, and not push old PC history.
 
 ## Kramer standing rules
 
 - No merge into main until Kramer says exact words: merge into main.
-- Song UI walk decisions items 1 to 7 recorded in unknown list, 18 Dec 2026.
-- Item 8 onward still open. Left click Arrange cell in item 2 still open.
+- Song UI walk decisions items 1 to 19 recorded in unknown list, 18 Dec 2026. Item 20 decided by GitHub-default desync fix.
+- Items 21 to 24 still open. Left click Arrange cell in item 2 still open.
+- Mirror replica unchanged: Antigravity must not touch MPC Sample replica in Mirror.
 - No install without separate exact go-ahead.
 - Building is not installing.
 - Only literal go ahead authorises build/change/install of named scope.
@@ -70,8 +71,8 @@ History only, not current starting point:
 ## Current status plain
 
 - 0.3.36 Antigravity build installed and verified running 18 Dec 2026, firmware 1.4.0.8.
-- Song UI work pack pushed to review branch antigravity-20261218 at 29f08f66 before reconciliation fix.
-- Walk items 1 to 7 decided. Item 8 undo scope open. Items 9 to 24 open. Left click Arrange cell open.
+- Song UI work pack pushed to review branch antigravity-20261218 at faf85b4 before items 8 to 19 document update.
+- Walk items 1 to 19 decided. Item 20 decided by GitHub-default desync fix. Items 21 to 24 open. Left click Arrange cell open.
 - No Antigravity Song UI build authorised by this handover. Antigravity builds only when Kramer separately instructs Antigravity.
 - History only below: 0.3.35 built, not installed, not merged at that time.
 - Feedback detector built; layers 2/3 runtime unavailable until helper audio tap/meter feed live; route stop model-only until unit routing hook real.
@@ -141,10 +142,9 @@ Key decisions: Rubber Band warp main plus Signalsmith fallback; on-unit stems Sp
 - Standing instruction: do not add text or comments on your own.
 - Song mockup hint texts are mouseover tooltips on Song, Selected step, and Arrange titles.
 - No Hold or Hold off in Song UI. Drag handle alone, not a button.
-- GitHub review branch head before reconciliation fix: 29f08f6636d97a9ea662f82bb46781764e6ff082.
-- Local Muse clone and PC Antigravity clone hold old diverged history after GitHub identity rewrite.
-- Do not push old clones as-is.
-- Antigravity must fetch or re-clone review branch antigravity-20261218 at current GitHub head before starting.
-- Exact PC clone refresh method is unknown item 20, decision needed from Kramer.
+- GitHub review branch head before items 8 to 19 document update: faf85b493aec45945a0cea822df7eeea28e04013.
+- GitHub is single truth. Do not touch local repo unless Kramer says so. Default is GitHub.
+- Antigravity must fetch latest GitHub review branch antigravity-20261218 before starting, verify head and documents, set exact identity before first commit, and not push old PC history.
+- Mirror replica unchanged in Component Kit, Song, and DESIGN work.
 - No commit without Kramer go ahead for that commit.
 - No merge into main until Kramer says exact words: merge into main.

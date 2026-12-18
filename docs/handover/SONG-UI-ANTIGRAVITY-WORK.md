@@ -13,8 +13,8 @@ Date: 18 Dec 2026
 - Everything in the approved list is included.
 - Approve means the change exactly as shown, including removals.
 - No gates, proving steps, optional labels, deferred labels, or phases added by Antigravity.
-- Walk decisions items 1 to 7 are recorded in `SONG-UI-UNKNOWN-BLOCKS.md`.
-- Item 8 onward is still open in `SONG-UI-UNKNOWN-BLOCKS.md`.
+- Walk decisions items 1 to 19 are recorded in `SONG-UI-UNKNOWN-BLOCKS.md`. Item 20 is decided by GitHub-default desync fix.
+- Items 21 to 24 are still open in `SONG-UI-UNKNOWN-BLOCKS.md`.
 - Left click Arrange cell meaning in item 2 is still open.
 - For a listed decision-needed item, stop and ask Kramer.
 - Do not guess a decision-needed item.
@@ -29,14 +29,11 @@ Date: 18 Dec 2026
 ## Repo state warning
 
 - Review branch: `antigravity-20261218`.
-- GitHub review branch head before reconciliation fix: `29f08f6636d97a9ea662f82bb46781764e6ff082`.
-- Parent of pushed Song UI docs commit: rewritten head `173d390a0a0c8ef319450123834ac451353d9ca3`.
+- GitHub review branch head before items 8 to 19 document update: `faf85b493aec45945a0cea822df7eeea28e04013`.
 - Main: `c4965925a66fd71f8864ad114bb5480c550fa7a8`.
-- Local Muse clone and PC Antigravity clone hold old diverged history.
-- Do not push old clones as-is.
-- Antigravity must fetch or re-clone review branch at current GitHub head before starting.
-- Exact PC clone refresh method is unknown item 20, decision needed from Kramer.
-- Confirm branch, head, and clean tree in the first Antigravity report.
+- GitHub is single truth. Do not touch local repo unless Kramer says so. Default is GitHub.
+- Antigravity must fetch latest GitHub review branch before starting, verify head and Song UI documents, set exact identity before first commit, and not push old PC history.
+- Confirm branch and head in the first Antigravity report.
 - No commit without Kramer go ahead for that commit.
 - No merge into main until Kramer says exact words: `merge into main`.
 - Git identity must be exact: `CosmoK <15144977+Cosmo-K-444@users.noreply.github.com>`.
@@ -253,10 +250,10 @@ Read these files before changing anything:
 - `Ctrl+Z` undo.
 - `Ctrl+Shift+Z` redo.
 - `Ctrl+Y` redo.
-- Undo and redo scope is item 8, still open. Do not decide it.
+- Undo and redo scope is item 8 Choice C: every companion change.
 - Undo and redo must not run while typing in input, select, or textarea.
-- Undo scope is item 8, still open. Pending Kramer decision, do not treat song-steps-only list as decided.
-- Decision needed: whether Add, Delete, Duplicate, Clear All, drag reorder, selected-step edit, M, S, volume, and cell mute are each one undo step.
+- Undo covers Song steps, editor, M, S, volume, cell mute, Tracks, Mixer, Pad FX, Sample, Sequence, and other companion pages.
+- Every route saves old value and new value honestly.
 - History restore must keep selected step valid.
 - If selected step was deleted, select nearest remaining step.
 - If song becomes empty, editor and Inspector show plain empty state.
@@ -268,7 +265,7 @@ Read these files before changing anything:
   - `Repeats`
   - `Tempo (BPM)`
   - `Playback`
-- Playback choices exact: `Loop`, `Once`.
+- Whole song Loop or Play Once with brace start/length, item 10. Remove per-step Playback Loop/Once meaning from selected step editor.
 - Sequence picker shows number first, for example `2. Main Beat`.
 - Repeats range stays current code range 1 to 64 unless Kramer changes it.
 - Tempo value 0 means follow transport BPM.
@@ -321,11 +318,11 @@ Read these files before changing anything:
 - Blocks cover every song step and repeat.
 - Blocks must match total bars maths.
 - Row 14 comment: retain loop brace.
-- Loop brace shows steps with Playback Loop.
+- Loop brace is DFOS-style brace start bar and length bars, item 10 Choice A.
 - Row 14 comment: retain playhead.
-- Playhead shows current song position from existing song state.
-- If exact bar position is unknown, show current step position plainly.
-- Do not fake a moving playhead from no data.
+- Playhead follows real playback, item 11 Choice C1.
+- Click ruler or cell places playhead there. Click during playback jumps sound and playhead there immediately.
+- Play starts from placed playhead. Load Step Sequence adds at placed playhead.
 - M silences whole track, whole track row dimmed, item 1 decided.
 - Dimmed row must still show M, S, volume slider, track number, and track name.
 - Right-click Arrange cell, choose mute, silences that cell only, cell dimmed, item 2 decided.
@@ -345,7 +342,7 @@ Read these files before changing anything:
 ### Inspector
 
 - Row 20: Inspector on Song page adds `Selected step` card.
-- Card shows step number, sequence number and name, repeats, bars, Tempo (BPM), Playback.
+- Card shows step number, sequence number and name, repeats, bars, Tempo (BPM). Per-step Playback Loop/Once meaning removed by item 10.
 - Card always matches selected step in Song panel.
 - Row 20 comment: button words exact `Load Step Sequence`.
 - Do not use `Open step Sequence`.
@@ -396,8 +393,7 @@ Read these files before changing anything:
 - Files are badge, banner, button, card, typography.
 - They are not present as `components/` folder in WingmanQOL repo.
 - Add Component Kit section and files in design record exactly as approved.
-- See unknown list for file location and content source decision.
-- Do not invent component kit content without Kramer decision.
+- Component Kit location and content are items 16 and 17 decided below.
 - Do not call Stitch without Kramer literal Go ahead for that exact Stitch task.
 
 ### Narrow screens
@@ -406,10 +402,7 @@ Read these files before changing anything:
 - Desktop layout keeps fixed 168px sidebar.
 - Desktop layout keeps fixed 356px Inspector.
 - Row 29 comment: stitch will make a narrow view version later.
-- See unknown list for narrow behaviour decision.
-- Do not invent a narrow layout.
-- Do not label narrow work optional or deferred.
-- Kramer decides narrow behaviour until Stitch narrow version exists.
+- Narrow behaviour is item 18 Choice A: keep current narrow behaviour. Stitch narrow version later.
 
 ## Stock and DFOS facts, reference only
 
@@ -463,7 +456,7 @@ Read these files before changing anything:
 - Damaged sidecar or missing fingerprint: undo turned off, plain warning shown.
 - Report exact project facts fingerprint uses.
 - No silent claim every note was checked unless WingmanQOL read every note.
-- Undo and redo scope is item 8, still open.
+- Undo and redo scope is item 8 Choice C: every companion change, history sidecar with fingerprint sync check.
 
 ## Real, model, sidecar status to report
 
@@ -499,15 +492,15 @@ Failure words column: exact words need Kramer approval where decision needed is 
 | Editor Repeats | Existing updateSongStep | Song sidecar model | WingmanQOL-only repeats not kept by stock | Decision needed from Kramer | 26 |
 | Editor Tempo | Existing updateSongStep | Song sidecar model | Per-step tempo not kept by stock | Decision needed from Kramer | 27 |
 | Editor Playback | Existing updateSongStep | Song sidecar model | Playback mode not kept by stock | Decision needed from Kramer | 28 |
-| M whole track | Existing mute route, item 1 decided | Item 9 data table decision needed | Report real route result plainly | Decision needed from Kramer | 32, 33, 59 |
-| S solo | Existing solo route | Item 9 data table decision needed | Report real route result plainly | Decision needed from Kramer | 34, 60 |
+| M whole track | Existing mute route, item 1 decided | Sequence track route, item 9 Choice C | Report real route result plainly | Decision needed from Kramer | 32, 33, 59 |
+| S solo | Existing solo route | Sequence track route, item 9 Choice C | Report real route result plainly | Decision needed from Kramer | 34, 60 |
 | Volume slider | Existing track volume route, sequence track volume | Sequence track volume route | Every step using sequence hears same volume | Decision needed from Kramer | 35, 61 |
-| Cell mute | Right-click/long-press cell menu, item 2 decided | Item 9 data table decision needed | Cell silence WingmanQOL-only unless route proves stock | Decision needed from Kramer | 48, 59 |
+| Cell mute | Right-click/long-press cell menu, item 2 decided | Song sidecar on step, item 9 Choice C | Cell silence WingmanQOL-only unless route proves stock | Decision needed from Kramer | 48, 59 |
 | Left click cell | Decision needed item 2 | Decision needed | Decision needed | Decision needed from Kramer | 62 |
 | Load Step Sequence | select_sequence, companion grid, helper fake SHIFT+SEQ, add at playhead | Song sidecar model plus screen change | Added step WingmanQOL-only | Decision needed from Kramer | 37, 55-58 |
 | New sequence | Existing createSequence, exact place item 15 | Stock sequence route | Stock sequence saved by stock route | Existing words | 38 |
 | Rename sequence | Existing renameSequence, exact place item 15 | Stock sequence route | Stock name saved by stock route | Existing words | 38 |
-| Undo and redo | Scope decision needed item 8, history sidecar item 7 | Sidecar undo history | Undo history WingmanQOL-only | Decision needed from Kramer | 15-18, 63 |
+| Undo and redo | Every companion change item 8 Choice C, history sidecar item 7 | Sidecar undo history | Undo history WingmanQOL-only | Decision needed from Kramer | 15-18, 63 |
 
 ## Packaging rules if Antigravity later builds
 
@@ -534,3 +527,135 @@ Report in plain words:
 8. Exact test steps for Kramer.
 9. Commit, merge, push, install status.
 10. Next action and Kramer exact cue.
+
+## Walk decisions items 8 to 19, Mirror replica, repo desync fix
+
+### Item 8 undo and redo scope, Choice C
+
+- Undo and redo cover every companion change, not only Song.
+- Included: Song steps, selected-step editor, M, S, volume, cell mute, Tracks, Mixer, Pad FX, Sample, Sequence, and other companion pages.
+- Every control route saves old value and new value honestly.
+- Undo history saves in sidecar with project fingerprint sync check from item 7.
+
+### Item 9 silencing data, Choice C
+
+- Cell mute saves in song sidecar on that song step.
+- Whole track M and S save with sequence track route.
+- Duplicate step copies cell silences. Other Duplicate fields remain item 23.
+- Delete step removes its cell silences.
+- Whole track choices stay with sequence.
+- Undo covers cell mute, M, S, and volume.
+
+### Item 10 loop brace, Choice A match DFOS
+
+- Whole song Loop or Play Once.
+- Brace start bar and length bars are dragged in companion.
+- Remove per-step Loop or Once meaning from selected step editor.
+- Brace range repeats. Export loop uses brace range.
+- Undo covers brace changes.
+
+### Item 11 playhead, Choice C1
+
+- Playhead follows real playback while playing.
+- Click ruler or cell places playhead there.
+- Click during playback jumps sound and playhead there immediately.
+- Press Play starts from placed playhead.
+- Load Step Sequence adds sequence at placed playhead.
+
+### Item 12 per-step tempo, Choice A
+
+- Each step can have own tempo or use sequence tempo.
+- Per-step tempo saves in sidecar.
+- Whole song Loop or Play Once with brace start and length.
+- Stock Save Project does not keep per-step tempo or brace.
+- Undo covers tempo and brace changes.
+
+### Item 13 old section data
+
+- Kramer exact words: "not launch yet, nothing to migrate. Don't ask until after launch about migrating old projects".
+- Migration is after launch only.
+- Do not ask migration questions before launch. Do not block Song UI work with migration.
+
+### Item 14 Export removal, Choice A
+
+- Remove Song panel Export control only.
+- Export command route stays in code.
+- No new Export place decided now.
+
+### Item 15 New and Rename Seq section place
+
+- Kramer decision: decide later for Seq page.
+- Earlier comment stays: sequence rename and new are in Seq section.
+- Exact Seq section place is not decided. Antigravity must not decide it.
+- Song panel New and Rename removal stays.
+
+### Item 16 Component Kit location, Choice B
+
+- Component Kit goes into companion code.
+- Kit controls are real reusable controls Antigravity must use.
+
+### Item 17 Component Kit content and scope
+
+- Kramer exact words: "I want you to recreate kit from current controls but also add other controls.such as sliders and knobs".
+- Kramer exact words: "Break slider into vert and horz".
+- Recreate kit from current WingmanQOL companion controls, in companion code, and add other reusable controls such as sliders and knobs.
+- Horizontal slider and vertical slider are separate kit controls.
+- Horizontal slider: drag left and right. Vertical slider: drag up and down.
+- Both sliders use current colours and look, mouse drag, touch drag, keyboard arrows when focused, value readout where current control shows value, and undo.
+- List horizontal and vertical sliders separately in build report and verification.
+- Kit scope Choice A: all listed controls.
+- Basic controls: button, toggle button, badge, banner, card or panel, typography, text input, number input, dropdown select, colour picker, link, details fold.
+- Music controls: knob, horizontal slider, vertical slider or fader, encoder, pad, pad bank button, front-panel button, front-panel knob, front-panel fader, step grid cell, song step card, Arrange lane, Arrange cell or block, loop brace, playhead, timeline ruler, automation lane, automation point, slice strip and slice segment, trim bar and trim region, meter, tuner needle and cents scale, waveform or timeline canvas, Mirror screen, dialog or overlay, menu, tooltip, drag handle, list row, folder tree row, tab or page button, Inspector control cell, mute grid cell, track switch button, callout, config snippet box, sequence flash, disconnected screen.
+- Layout artwork excluded: Mirror front-panel body, speaker block, wrist rest, logo area.
+- Button types are separate kit controls: normal action, primary, danger, toggle, small, nudge, sidebar page, Follow unit, header Play and Stop, Song play icon, menu item, banner dismiss, Connect, Mirror expand, Mirror B1/B2/B3, front-panel button, SHIFT lock, SHIFT main, pad bank, pad, step grid, song step, Arrange block, track switch, strip name, mute grid, file row, slice segment, link-style, disabled, submit.
+- Temporary test-source coloured buttons are test-only, not final kit colours.
+- Button and control states: normal, hover, pressed, on, selected, disabled, danger, primary, light on, SHIFT light.
+- No Stitch call for kit content. No Stitch tokens spent.
+- Danger red stays `#C62F36`. Offline system fonts stay.
+
+### Mirror replica unchanged
+
+- Kramer exact words: "Include instruction for antigrav.not to touch the mpc sample replica in Mirror. It remains unchanged".
+- Antigravity must not restyle, move, resize, rename, replace, or rebuild Mirror replica body, screen, pads, front-panel buttons, knobs, fader, speaker block, wrist rest, logo area, labels, light behaviour, or click behaviour.
+- This applies in Component Kit, Song UI, and DESIGN work.
+- If kit work would touch Mirror replica code or styles, stop that part and report to Kramer instead of changing it.
+
+### Item 18 narrow screen, Choice A
+
+- Keep current narrow behaviour.
+- Kramer comment: "stitch will make a narrow view version later."
+- Do not remove current narrow rules in this work.
+
+### Item 19 DESIGN application, Choice A
+
+- Apply approved DESIGN colours, type sizes, spacing, and movement timing in companion styles.
+- Write exact DESIGN values into repo handover documents.
+- Danger red stays `#C62F36`, retain old danger red.
+- Offline system fonts stay. No internet font loading.
+- Mirror replica remains unchanged.
+
+### Repo desync fix, item 20 decided
+
+- GitHub is single truth.
+- Muse and Antigravity do not touch local repo unless Kramer says so. Default is GitHub.
+- Antigravity fetches latest GitHub review branch before starting.
+- Antigravity verifies branch head and Song UI documents before starting.
+- Antigravity sets exact commit identity before first commit: `CosmoK <15144977+Cosmo-K-444@users.noreply.github.com>`.
+- Antigravity does not push old PC history.
+- Muse writes repo documents and code through GitHub only after Kramer go-ahead.
+- After GitHub write, Muse verifies head, parent, changed files, author, contributors, and main unchanged.
+- Root cause plain: Muse guessed commit email from artist name.
+- Root cause plain: builder identities were not locked in every clone and prompt.
+- Root cause plain: Muse kept local clone as working truth after GitHub identity rewrite changed commit numbers.
+- Root cause plain: recreating document commits through GitHub API left local and GitHub histories with same file contents but different commit numbers.
+- No local refresh instruction. Local copies stay untouched unless Kramer says use local repo.
+
+### Still open after items 8 to 19
+
+- Item 21 Song play icon exact action.
+- Item 22 Add step insertion point.
+- Item 23 Duplicate step other fields. Cell silences copy is decided item 9.
+- Item 24 Clear All confirm wording.
+- Left click Arrange cell meaning, item 2.
+- Load Step Sequence missing exact pieces, item 4 sub-list.
+- Hosted Song Panel Mockup extra Selected step tooltip wording removal is not authorised. Repo mockup copy is source of truth. Do not copy hosted extra wording.

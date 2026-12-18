@@ -18,9 +18,10 @@ Date: 18 Dec 2026
 1. Check branch name.
    - Pass: branch is the branch Kramer named for Antigravity work.
    - Fail: wrong branch. Stop and report.
-2. Check head.
-   - Pass: head matches refreshed rewritten GitHub history.
-   - Fail: old diverged local history. Stop and report.
+2. Check GitHub head.
+   - Pass: Antigravity fetched latest GitHub review branch and head matches GitHub.
+   - Pass: Song UI documents present at that head.
+   - Fail: old PC history or stale documents. Stop and report. Do not push old history.
 3. Check working tree.
    - Pass: clean tree before build, or only Kramer-approved doc changes listed.
    - Fail: unexplained changed files. Stop and report.
@@ -157,9 +158,10 @@ Date: 18 Dec 2026
 27. Change Tempo (BPM).
     - Pass: value saves in Song model or sidecar route named in report.
     - Pass: report states stock Save Project limit plainly.
-28. Change Playback Loop and Once.
-    - Pass: loop brace updates.
-    - Pass: selected step mode updates everywhere.
+28. Change whole song Loop and Play Once, drag brace start and length.
+    - Pass: brace range updates in bars.
+    - Pass: per-step Playback Loop/Once meaning absent from selected step editor.
+    - Pass: undo and redo restore brace and whole song Loop/Play Once.
 
 ## Arrange checks
 
@@ -171,11 +173,13 @@ Date: 18 Dec 2026
     - Pass: every row has M, S, volume slider.
     - Fail: rows 8 to 16 empty with no controls.
 30. Check loop brace.
-    - Pass: brace covers Loop steps.
-    - Pass: Once steps are outside brace or marked plainly.
+    - Pass: brace start bar and length bars match dragged range.
+    - Pass: brace range repeats. Export loop uses brace range.
 31. Check playhead.
-    - Pass: playhead shows current step or bar from real song state.
-    - Pass: Stop returns playhead to start or plain stopped state.
+    - Pass: playhead follows real playback.
+    - Pass: click ruler or cell places playhead there.
+    - Pass: click during playback jumps sound and playhead there immediately.
+    - Pass: Play starts from placed playhead.
     - Fail: fake playhead moves with no song state.
 32. Click M on one track.
     - Pass: whole track is silenced.
@@ -236,11 +240,13 @@ Date: 18 Dec 2026
     - Pass: system fonts only.
     - Fail: internet font, Tailwind, or icon load added.
 41. Check Component Kit.
-    - Pass: section and files match Kramer decision in unknown list.
-    - Pass: badge, banner, button, card, typography all named.
-    - Fail: invented content with no Kramer decision.
+    - Pass: kit in companion code, recreated from current controls plus sliders and knobs.
+    - Pass: horizontal slider and vertical slider listed and checked separately.
+    - Pass: all listed basic and music controls present. Button types separate with states.
+    - Pass: Mirror replica unchanged.
+    - Fail: Stitch content copied, Mirror replica restyled, or slider types merged.
 42. Check narrow width.
-    - Pass: behaviour matches Kramer decision in unknown list.
+    - Pass: current narrow behaviour kept, item 18 Choice A.
     - Pass: report states phone result plainly.
     - Fail: Antigravity invented narrow layout.
 
@@ -307,12 +313,11 @@ Date: 18 Dec 2026
 58. Load Step Sequence added step values.
     - Decision-dependent: unknown item 4 sub-list.
     - Pass only after Kramer decision: snap, repeats, tempo, Playback, selected step, cell silences match Kramer decision exactly.
-59. Cell unmute and whole-track plus cell mute together.
-    - Decision-dependent: unknown item 9.
-    - Pass only after Kramer decision: unmute, dimming precedence, reload behaviour match Kramer decision exactly.
-60. Solo with mute.
-    - Decision-dependent: unknown item 9.
-    - Pass only after Kramer decision: solo and mute interaction matches Kramer decision exactly.
+59. Cell mute save, duplicate, delete, reload.
+    - Pass: cell mute saves in song sidecar on step, duplicate copies cell silences, delete removes cell silences, reload restores cell dimming.
+    - Pass: whole track M and S stay with sequence.
+60. Solo and whole-track mute save.
+    - Pass: M and S save with sequence track route and reload from sequence route result.
 61. Volume reload.
     - Pass: volume slider value after reload matches sequence track volume route result.
     - Pass: no per-step volume appears after reload.
@@ -320,15 +325,23 @@ Date: 18 Dec 2026
     - Decision-dependent: unknown item 2 left click.
     - Pass only after Kramer decision: left click meaning matches Kramer decision exactly.
 63. Undo scope.
-    - Decision-dependent: unknown item 8.
-    - Pass only after Kramer decision: undo and redo cover exactly Kramer decided scope, including M, S, volume, cell mute only if Kramer included them.
-64. Component Kit exact files and narrow phone result.
-    - Decision-dependent: unknown items 16, 17, 18.
-    - Pass only after Kramer decisions: file place, content source, narrow behaviour match Kramer decisions exactly.
+    - Pass: undo and redo cover every companion change, item 8 Choice C, including Song, editor, M, S, volume, cell mute, Tracks, Mixer, Pad FX, Sample, Sequence, other pages.
+    - Pass: old and new values restored honestly. Sidecar fingerprint check still applies.
+64. Component Kit and narrow phone result.
+    - Pass: kit in companion code, all listed controls, horizontal and vertical sliders separate, narrow current behaviour kept.
 65. Git identity and contributors after Antigravity commit or push.
     - Pass: author and committer exact CosmoK identity.
     - Pass: GitHub contributors shows only Cosmo-K-444 after push.
     - Fail: stranger contributor, personal Gmail, invented no-reply email.
+66. DESIGN application.
+    - Pass: approved colours, type sizes, spacing, movement in companion styles and exact values in repo handover.
+    - Pass: danger red `#C62F36`, offline system fonts, Mirror replica unchanged.
+67. Mirror replica unchanged.
+    - Pass: body, screen, pads, buttons, knobs, fader, speaker, wrist rest, logo, labels, light and click behaviour unchanged after kit, Song, DESIGN work.
+68. Repo desync fix.
+    - Pass: GitHub head and documents verified before start, exact identity set before first commit, old PC history not pushed, main unchanged unless Kramer said merge into main.
+69. Export and migration decisions.
+    - Pass: Song Export control removed, Export command route stays, no migration question or block before launch.
 
 ## Kramer hardware test steps, after install only if Kramer authorises install
 

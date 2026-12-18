@@ -5,8 +5,9 @@ Date: 18 Dec 2026
 ## Rule
 
 - Antigravity must not decide these items.
-- Items 1 to 7 are decided below, except left click cell in item 2.
-- Item 8 onward needs Kramer decision, unless item says known route.
+- Items 1 to 19 are decided below, except left click cell in item 2 and exact Seq place in item 15.
+- Item 20 is decided by GitHub-default desync fix.
+- Items 21 to 24 need Kramer decision.
 - Muse recommendation is given for Kramer.
 - Recommendation is not approval.
 - Do not label any item optional.
@@ -90,110 +91,96 @@ Date: 18 Dec 2026
    - Antigravity report must state exact project facts fingerprint uses.
    - No silent claim that every note was checked unless WingmanQOL read every note.
 
-8. Undo and redo scope. Open, Kramer not decided.
-   - Known current code: Song history snapshots Song steps only.
-   - Choice A: song steps and selected-step editor only.
-   - Choice B: song steps, editor, M whole-track mute, S solo, volume, cell mute.
-   - Choice C: every companion change.
-   - Unknown: section removal data in undo, one undo step per action list.
-   - Work pack undo list is pending this decision, not decided behaviour.
-   - Decision needed from Kramer.
+8. Undo and redo scope. Decided Choice C, 18 Dec 2026.
+   - Undo and redo cover every companion change, not only Song.
+   - Included: Song steps, editor, M, S, volume, cell mute, Tracks, Mixer, Pad FX, Sample, Sequence, other companion pages.
+   - Every route saves old value and new value honestly.
+   - Undo history sidecar with fingerprint sync check, item 7.
 
-9. Arrange silencing data model.
-   - Known DFOS fact: silence one track at one song step without changing sequence.
-   - Known current code: no per-step silent track field in `SongStep`.
-   - Decided meaning: M whole track, cell mute one cell, volume sequence track volume.
-   - Data table, decision needed where unknown is written:
+9. Arrange silencing data model. Decided Choice C, 18 Dec 2026.
+   - Cell mute saves in song sidecar on that song step.
+   - Whole track M and S save with sequence track route.
+   - Duplicate copies cell silences. Delete removes cell silences.
+   - Whole track choices stay with sequence.
+   - Undo covers cell mute, M, S, volume.
+   - Data table:
 
-     | Data | Meaning | Saves where | Duplicate | Delete | Clear All | Reload | Undo |
-     |---|---|---|---|---|---|---|---|
-     | Whole-track mute | M silences whole track row, row dimmed | Decision needed: sequence mute route, sidecar, or both | Decision needed | Decision needed | Decision needed | Decision needed | Item 8 |
-     | Cell mute | One track at one step or repeat cell silenced, cell dimmed | Decision needed: silentTracks list per step is Muse recommendation only | Decision needed item 23 | Decision needed | Decision needed | Decision needed | Item 8 |
-     | Solo | S solo through existing route | Decision needed: sequence solo route, sidecar, or both | Decision needed | Decision needed | Decision needed | Decision needed | Item 8 |
-     | Volume | Sequence track volume, same every step using sequence | Existing track volume route | No per-step copy | No per-step copy | No per-step copy | Existing route result | Item 8 |
+     | Data | Meaning | Saves where | Duplicate | Delete | Reload | Undo |
+     |---|---|---|---|---|---|---|
+     | Whole-track mute | M silences whole track row, row dimmed | Sequence track route | Stays with sequence | Stays with sequence | Sequence route result | Item 8 |
+     | Cell mute | One track at one step or repeat cell silenced, cell dimmed | Song sidecar on step | Copies cell silences | Removes cell silences | Sidecar | Item 8 |
+     | Solo | S solo | Sequence track route | Stays with sequence | Stays with sequence | Sequence route result | Item 8 |
+     | Volume | Sequence track volume | Existing track volume route | No per-step copy | No per-step copy | Existing route result | Item 8 |
 
-   - Unknown: sidecar field names, step id key, track id list, unmute cell rule, whole-track plus cell interaction, dimming precedence, solo with mute interaction.
-   - Muse recommendation only: `silentTracks` list on each Song step for cell mute. Recommendation is not approval.
-   - Decision needed from Kramer.
+10. Loop brace data. Decided Choice A match DFOS, 18 Dec 2026.
+    - Whole song Loop or Play Once.
+    - Brace start bar and length bars dragged in companion.
+    - Remove per-step Loop or Once meaning from selected step editor.
+    - Brace range repeats. Export loop uses brace range.
+    - Undo covers brace changes.
 
-10. Loop brace data.
-    - Known current code: each step mode is Loop or Once.
-    - Unknown: brace covers all Loop steps, first to last Loop step, or separate loop start and length.
-    - Muse recommendation: brace spans first Loop step to last Loop step; Once steps outside brace show plain marker.
-    - Decision needed from Kramer.
+11. Playhead data. Decided Choice C1, 18 Dec 2026.
+    - Playhead follows real playback.
+    - Click ruler or cell places playhead there.
+    - Click during playback jumps sound and playhead there immediately.
+    - Play starts from placed playhead.
+    - Load Step Sequence adds at placed playhead.
 
-11. Playhead data.
-    - Known current code: `songCurrent`, `songNext`, `songPlaying`, transport playhead beat.
-    - Unknown: exact bar position inside repeats, Once end state.
-    - Muse recommendation: playhead at current step start plus transport beat inside current sequence.
-    - Decision needed from Kramer.
+12. Per-step tempo and whole song loop. Decided Choice A, 18 Dec 2026.
+    - Per-step tempo or sequence tempo.
+    - Per-step tempo saves in sidecar.
+    - Whole song Loop or Play Once with brace start and length.
+    - Stock Save Project does not keep per-step tempo or brace.
+    - Undo covers tempo and brace.
 
-12. Per-step tempo and Playback stock save.
-    - Known fact: stock Save Project will not keep WingmanQOL-only per-step tempo and Playback.
-    - Known current code: values in Song model and sidecar route.
-    - Unknown: Kramer wants sidecar only, duplicate sequence route, or export route for stock survival.
-    - Muse recommendation: sidecar only for this UI work; report limit plainly; no stock sequence rewrite.
-    - Decision needed from Kramer.
+13. Section removal and old data. After launch only, 18 Dec 2026.
+    - Kramer exact words: "not launch yet, nothing to migrate. Don't ask until after launch about migrating old projects".
+    - Do not ask migration questions before launch.
+    - Do not block Song UI work with migration.
 
-13. Section removal impact.
-    - Approved row 12 removes Section picker and Set section from Song panel.
-    - Known current code: section saved through `set_song_arrange` sidecar blocks.
-    - Unknown: old section data kept hidden, shown in Inspector, or removed from sidecar on save.
-    - Muse recommendation: keep old section data in sidecar, do not show Section controls on Song panel, do not delete data silently.
-    - Decision needed from Kramer.
+14. Export removal. Decided Choice A, 18 Dec 2026.
+    - Remove Song panel Export control only.
+    - Export command route stays in code.
+    - No new Export place decided now.
 
-14. Export to Sequence removal impact.
-    - Approved row 13 removes Convert song to sequence and Export to Sequence.
-    - Known current code: `flatten_song_to_sequence` command exists.
-    - Unknown: command stays for MCP or other page, or removed everywhere.
-    - Muse recommendation: remove Song panel control only; keep command route unless Kramer says remove everywhere.
-    - Decision needed from Kramer.
-
-15. New and Rename Seq section exact place.
+15. New and Rename Seq section exact place. Decide later for Seq page, 18 Dec 2026.
     - Kramer comment: sequence rename and new are in Seq section.
-    - Known current code: New sequence and Rename current live in `SequencesSongPanel`.
-    - Unknown: exact Sequence page panel and heading named Seq section.
-    - Muse recommendation: Sequence page top Seq section with sequence picker, New sequence, Rename current.
-    - Decision needed from Kramer.
+    - Exact Seq section place is not decided.
+    - Antigravity must not decide exact place.
+    - Song panel New and Rename removal stays.
 
-16. Component Kit file location.
-    - Approved row 27 adds Component Kit section and files in design record.
-    - Known fact: five files exist inside Stitch as embedded variants.
-    - Known fact: no `components/` folder in WingmanQOL repo.
-    - Unknown: files go in repo root `components/`, `docs/handover/components/`, or design record only.
-    - Muse recommendation: `docs/handover/components/` so companion runtime does not ship design sticker sheets.
-    - Decision needed from Kramer.
+16. Component Kit location. Decided Choice B, 18 Dec 2026.
+    - Component Kit in companion code.
+    - Real reusable controls Antigravity must use.
+    - Mirror replica remains unchanged, see work pack.
 
-17. Component Kit content source.
-    - Known Stitch variants: badge, banner, button, card, typography.
-    - Unknown: copy embedded Stitch HTML, recreate from current Wingman styles, or write index only.
-    - Block: copying Stitch HTML needs Stitch download task and Kramer Go ahead for Stitch call.
-    - Muse recommendation: recreate five sticker sheets from current Wingman colours and controls, offline, system fonts.
-    - Decision needed from Kramer.
+17. Component Kit content and scope. Decided 18 Dec 2026.
+    - Kramer exact words: "I want you to recreate kit from current controls but also add other controls.such as sliders and knobs".
+    - Kramer exact words: "Break slider into vert and horz".
+    - Recreate from current controls plus other controls such as sliders and knobs.
+    - Horizontal slider and vertical slider separate.
+    - Kit includes all listed controls, Choice A. Full control and button type list is in work pack.
+    - Layout artwork excluded: Mirror front-panel body, speaker block, wrist rest, logo area.
+    - Mirror replica unchanged instruction is in work pack.
+    - No Stitch call. Danger red `#C62F36`. Offline system fonts.
 
-18. Narrow screen behaviour.
-    - Approved row 29 keeps fixed 168px sidebar and 356px Inspector desktop layout.
-    - Kramer comment: stitch will make a narrow view version later.
-    - Known current code: narrow rules stack Inspector and turn sidebar into sideways strip.
-    - Unknown: remove narrow rules now, keep current narrow rules until Stitch narrow version, or sideways scroll desktop frame.
-    - Muse recommendation: keep current narrow rules until Stitch narrow version arrives; desktop fixed widths stay exact.
-    - Decision needed from Kramer.
+18. Narrow screen behaviour. Decided Choice A, 18 Dec 2026.
+    - Keep current narrow behaviour.
+    - Kramer comment: "stitch will make a narrow view version later."
 
-19. DESIGN colours, type, movement application.
-    - Approved rows 25 and 26 add colour names, display 26px, micro 12px, 120ms and 60ms movement.
-    - Known current DESIGN.md outside repo was rolled back to pre-build state.
-    - Unknown: update repo DESIGN record, companion styles only, or both.
-    - Muse recommendation: companion styles plus repo design record in handover docs; danger red stays `#C62F36`.
-    - Decision needed from Kramer.
+19. DESIGN colours, type, movement application. Decided Choice A, 18 Dec 2026.
+    - Apply DESIGN in companion styles and repo record.
+    - Exact values in repo handover documents.
+    - Danger red stays `#C62F36`.
+    - Offline system fonts. Mirror replica unchanged.
 
-20. PC Antigravity clone refresh method.
-    - Known GitHub review branch: `antigravity-20261218`, head before reconciliation fix `29f08f6636d97a9ea662f82bb46781764e6ff082`.
-    - Known docs push used rewritten history on top of `173d390`.
-    - Known PC Antigravity clone and local Muse clone hold old diverged history.
-    - Block: Antigravity must not start from old diverged clone and push as-is.
-    - Unknown narrowed to PC clone refresh method only: fetch and reset branch, fresh clone in same folder, or fresh clone in new folder named by Kramer.
-    - Muse recommendation: fresh clone from GitHub review branch, then confirm branch, head, clean tree.
-    - Decision needed from Kramer.
+20. Repo desync fix. Decided GitHub default, 18 Dec 2026.
+    - Kramer exact words: "From now on, don't touch local repo unless i say so. Default.is github."
+    - GitHub is single truth.
+    - Antigravity fetches latest GitHub review branch before starting, verifies head and documents, sets exact identity before first commit, does not push old PC history.
+    - Muse writes GitHub only after go-ahead and verifies head, parent, files, author, contributors, main unchanged.
+    - Root cause and full instruction are in work pack.
+    - No local refresh instruction.
 
 21. Song play icon exact action.
     - Approved row 36: small play icon top right, no words.
@@ -210,7 +197,7 @@ Date: 18 Dec 2026
 
 23. Duplicate step copy rule.
     - Known current visible Duplicate: adds same sequence step.
-    - Unknown: copy repeats, tempo, Playback, silent tracks, section data.
+    - Cell silences copy decided item 9. Unknown: copy repeats, tempo, other step fields, insert place.
     - Muse recommendation: copy all step fields and silent track list; new step id.
     - Decision needed from Kramer.
 
