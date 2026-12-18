@@ -98,7 +98,7 @@ export interface SongStep {
   id: number; sequence: number; repeats: number;
   /** F17 per-step tempo; 0 = follow the transport BPM. */
   tempoBpm: number;
-  /** Arrange per-step silenced 1-based track IDs (cell mute). */
+  /** Arrange per-step silenced 1-based track IDs (mutes all repeats in step). */
   cellMutes: number[];
   /** True when the step's sequence id no longer exists in the project. */
   missingSequence?: boolean;
@@ -312,6 +312,8 @@ export interface UnitState {
   songLoopEnabled: boolean;
   songBraceStartBar: number;
   songBraceLengthBars: number;
+  songOverlayOpen?: boolean;
+  songOverlayError?: string;
   sidecarSyncStatus: 'ok' | 'mismatch' | 'missing_fingerprint' | 'damaged' | 'none';
   sidecarSyncWarning: string;
   projectFingerprint: string;
@@ -782,7 +784,9 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
       return arr(steps).map((rawStep, i) => {
         const st = rec(rawStep);
         const cm = Array.isArray(st.cellMutes)
-          ? st.cellMutes.map((v) => Math.round(num(v, 0))).filter((v) => v >= 1 && v <= 64)
+          ? st.cellMutes
+              .map((v) => (typeof v === 'object' && v ? Math.round(num(rec(v).track, 0)) : Math.round(num(v, 0))))
+              .filter((v) => v >= 1 && v <= 64)
           : [];
         return {
           id: Math.max(1, Math.round(num(st.id, i + 1))),
@@ -803,6 +807,10 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
     songLoopEnabled: bool(rec(s.song).loopEnabled, fallback?.songLoopEnabled ?? true),
     songBraceStartBar: Math.max(0, Math.round(num(rec(s.song).braceStartBar, fallback?.songBraceStartBar ?? 0))),
     songBraceLengthBars: Math.max(0, Math.round(num(rec(s.song).braceLengthBars, fallback?.songBraceLengthBars ?? 0))),
+    songOverlayOpen: bool(rec(s.song).overlayOpen, fallback?.songOverlayOpen ?? false),
+    songOverlayError: typeof rec(s.song).overlayError === 'string'
+      ? String(rec(s.song).overlayError)
+      : (fallback?.songOverlayError ?? ''),
     sidecarSyncStatus: (() => {
       const v = s.sidecarSyncStatus ?? rec(s.song).sidecarSyncStatus;
       return v === 'ok' || v === 'mismatch' || v === 'missing_fingerprint' || v === 'damaged'

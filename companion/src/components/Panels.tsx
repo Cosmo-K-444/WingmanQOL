@@ -85,7 +85,7 @@ export function InspectorPanel({ onHide }: { onHide?: () => void }) {
                 </div>
                 <div className="inspector-kv">
                   <span>Tempo (BPM)</span>
-                  <strong>{sel.tempoBpm > 0 ? `${sel.tempoBpm} BPM` : 'Transport BPM'}</strong>
+                  <strong>{sel.tempoBpm > 0 ? `${sel.tempoBpm} BPM` : `Transport (${Math.round(state.transport.bpm)} BPM)`}</strong>
                 </div>
               </>
             ) : (

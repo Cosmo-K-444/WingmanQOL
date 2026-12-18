@@ -50,7 +50,18 @@ void renderSongOverlayRgba(const SongOverlayState& st, uint8_t* rgbaOut);
 std::string serializeOverlayState(const SongOverlayState& st);
 bool parseOverlayState(const std::string& text, SongOverlayState& out);
 
-// Safely blit 320x240 RGBA8888 to /dev/fb0 (or WINGMAN_FB_PATH). Fails closed on error.
+struct DisplayBlitResult {
+  bool ok = false;
+  int errNo = 0;
+  std::string tried;
+  std::string error;
+  bool stockLcdVisible = true;
+  bool buttonsWorking = true;
+};
+
+// Safely blit 320x240 RGBA8888 to /dev/dri/card0 (libdrm.so.2) or /dev/fb0
+// (or WINGMAN_DRM_PATH / WINGMAN_FB_PATH). Fails closed without freezing buttons.
 bool blitRgbaToFb0(const uint8_t* rgba);
+bool blitRgbaToDisplay(const uint8_t* rgba, DisplayBlitResult* outResult = nullptr);
 
 }  // namespace wingman::overlay

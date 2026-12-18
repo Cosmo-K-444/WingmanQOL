@@ -1,10 +1,14 @@
 #include "wingman/song_overlay.hpp"
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
+#include <dlfcn.h>
 #include <fcntl.h>
+#include <fstream>
 #include <linux/fb.h>
 #include <sstream>
 #include <sys/ioctl.h>
@@ -249,6 +253,12 @@ void renderSongOverlayRgba(const SongOverlayState& st, uint8_t* rgbaOut) {
     winStartBar = spans[selIdx].startBar + spans[selIdx].bars - barsAcross;
   }
 
+  // Bar subdivision vertical lines (1 vertical line per bar on device)
+  for (int b = winStartBar; b <= winStartBar + barsAcross; ++b) {
+    int bx = gx + ((b - winStartBar) * gw) / barsAcross;
+    fillRect(rgbaOut, bx, 56, 1, 127, Rgba{32, 35, 42, 255});
+  }
+
   // Step headers & vertical dividers
   for (int i = 0; i < stepCount; ++i) {
     int sb = spans[i].startBar;
@@ -474,22 +484,278 @@ bool parseOverlayState(const std::string& text, SongOverlayState& out) {
   return true;
 }
 
-bool blitRgbaToFb0(const uint8_t* rgba) {
-  if (!rgba) return false;
-  const char* env = std::getenv("WINGMAN_FB_PATH");
-  const char* fbPath = (env && *env) ? env : "/dev/fb0";
+namespace {
+
+std::string utcTimestamp() {
+  std::time_t now = std::time(nullptr);
+  struct tm utc {};
+  gmtime_r(&now, &utc);
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "%04d-%02d-%02dT%02d:%02d:%02dZ",
+                utc.tm_year + 1900, utc.tm_mon + 1, utc.tm_mday,
+                utc.tm_hour, utc.tm_min, utc.tm_sec);
+  return buf;
+}
+
+void writeDisplayStatus(const DisplayBlitResult& res) {
+  std::ostringstream os;
+  os << "time=" << utcTimestamp() << "\n"
+     << "ok=" << (res.ok ? "yes" : "no") << "\n"
+     << "tried=" << res.tried << "\n"
+     << "errno=" << res.errNo << "\n"
+     << "error=" << res.error << "\n"
+     << "stockLcdVisible=" << (res.stockLcdVisible ? "yes" : "no") << "\n"
+     << "buttonsWorking=" << (res.buttonsWorking ? "yes" : "no") << "\n";
+  const std::string body = os.str();
+
+  const char* statusEnv = std::getenv("WINGMAN_DISPLAY_STATUS_PATH");
+  std::string statusPath = (statusEnv && *statusEnv) ? statusEnv : "/tmp/wingman-display-status";
+  if (std::ofstream ofs(statusPath, std::ios::trunc); ofs.is_open()) {
+    ofs << body;
+  }
+
+  const char* probeEnv = std::getenv("WINGMAN_DISPLAY_PROBE_PATH");
+  if (probeEnv && *probeEnv) {
+    if (std::ofstream pfs(probeEnv, std::ios::app); pfs.is_open()) {
+      pfs << "--- overlay-attempt ---\n" << body;
+    }
+  } else if (const char* modDir = std::getenv("WINGMAN_MOD_DIR"); modDir && *modDir) {
+    std::string p = std::string(modDir) + "/display-probe.txt";
+    if (std::ofstream pfs(p, std::ios::app); pfs.is_open()) {
+      pfs << "--- overlay-attempt ---\n" << body;
+    }
+  }
+}
+
+// Minimal Linux DRM structs/ioctls so we do not require libdrm headers at build time.
+struct WqDrmModeCreateDumb {
+  uint32_t height, width, bpp, flags;
+  uint32_t handle, pitch;
+  uint64_t size;
+};
+struct WqDrmModeMapDumb {
+  uint32_t handle, pad;
+  uint64_t offset;
+};
+struct WqDrmModeDestroyDumb {
+  uint32_t handle;
+};
+static constexpr unsigned long kDrmIoctlCreateDumb = 0xC02064B2UL;
+static constexpr unsigned long kDrmIoctlMapDumb = 0xC01064B3UL;
+static constexpr unsigned long kDrmIoctlDestroyDumb = 0xC00464B4UL;
+
+struct WqDrmModeInfo {
+  uint32_t clock;
+  uint16_t hdisplay, hsync_start, hsync_end, htotal, hskew;
+  uint16_t vdisplay, vsync_start, vsync_end, vtotal, vscan;
+  uint32_t vrefresh, flags, type;
+  char name[32];
+};
+struct WqDrmRes {
+  int count_fbs; uint32_t* fbs;
+  int count_crtcs; uint32_t* crtcs;
+  int count_connectors; uint32_t* connectors;
+  int count_encoders; uint32_t* encoders;
+  uint32_t min_width, max_width, min_height, max_height;
+};
+struct WqDrmConnector {
+  uint32_t connector_id, encoder_id, connector_type, connector_type_id;
+  int connection; // 1 = DRM_MODE_CONNECTED
+  uint32_t mmWidth, mmHeight;
+  int subpixel;
+  int count_modes; WqDrmModeInfo* modes;
+  int count_props; uint32_t* props; uint64_t* prop_values;
+  int count_encoders; uint32_t* encoders;
+};
+struct WqDrmEncoder {
+  uint32_t encoder_id, encoder_type, crtc_id, possible_crtcs, possible_clones;
+};
+
+using DrmGetResFn = WqDrmRes* (*)(int);
+using DrmFreeResFn = void (*)(WqDrmRes*);
+using DrmGetConnFn = WqDrmConnector* (*)(int, uint32_t);
+using DrmFreeConnFn = void (*)(WqDrmConnector*);
+using DrmGetEncFn = WqDrmEncoder* (*)(int, uint32_t);
+using DrmFreeEncFn = void (*)(WqDrmEncoder*);
+using DrmAddFbFn = int (*)(int, uint32_t, uint32_t, uint8_t, uint8_t, uint32_t, uint32_t, uint32_t*);
+using DrmRmFbFn = int (*)(int, uint32_t);
+using DrmSetCrtcFn = int (*)(int, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t*, int, WqDrmModeInfo*);
+
+bool tryBlitDrm(const uint8_t* rgba, const char* drmPath, DisplayBlitResult& res) {
+  res.tried = drmPath;
+  int fd = ::open(drmPath, O_RDWR | O_CLOEXEC);
+  if (fd < 0) {
+    res.errNo = errno;
+    res.error = std::string("open failed: ") + std::strerror(errno);
+    return false;
+  }
+  void* lib = ::dlopen("libdrm.so.2", RTLD_LAZY);
+  if (!lib) {
+    const char* dlerr = ::dlerror();
+    res.errNo = 0;
+    res.error = std::string("dlopen libdrm.so.2 failed: ") + (dlerr ? dlerr : "unknown");
+    ::close(fd);
+    return false;
+  }
+  auto getRes = reinterpret_cast<DrmGetResFn>(::dlsym(lib, "drmModeGetResources"));
+  auto freeRes = reinterpret_cast<DrmFreeResFn>(::dlsym(lib, "drmModeFreeResources"));
+  auto getConn = reinterpret_cast<DrmGetConnFn>(::dlsym(lib, "drmModeGetConnector"));
+  auto freeConn = reinterpret_cast<DrmFreeConnFn>(::dlsym(lib, "drmModeFreeConnector"));
+  auto getEnc = reinterpret_cast<DrmGetEncFn>(::dlsym(lib, "drmModeGetEncoder"));
+  auto freeEnc = reinterpret_cast<DrmFreeEncFn>(::dlsym(lib, "drmModeFreeEncoder"));
+  auto addFb = reinterpret_cast<DrmAddFbFn>(::dlsym(lib, "drmModeAddFB"));
+  auto rmFb = reinterpret_cast<DrmRmFbFn>(::dlsym(lib, "drmModeRmFB"));
+  auto setCrtc = reinterpret_cast<DrmSetCrtcFn>(::dlsym(lib, "drmModeSetCrtc"));
+  if (!getRes || !freeRes || !getConn || !freeConn || !getEnc || !freeEnc || !addFb || !rmFb || !setCrtc) {
+    res.error = "libdrm.so.2 missing required drmMode symbols";
+    ::dlclose(lib);
+    ::close(fd);
+    return false;
+  }
+  WqDrmRes* dr = getRes(fd);
+  if (!dr) {
+    res.errNo = errno;
+    res.error = std::string("drmModeGetResources failed: ") + std::strerror(errno);
+    ::dlclose(lib);
+    ::close(fd);
+    return false;
+  }
+  WqDrmConnector* chosen = nullptr;
+  for (int i = 0; i < dr->count_connectors; ++i) {
+    WqDrmConnector* c = getConn(fd, dr->connectors[i]);
+    if (c && c->connection == 1 && c->count_modes > 0) {
+      chosen = c;
+      break;
+    }
+    if (c) freeConn(c);
+  }
+  if (!chosen) {
+    res.error = "no connected DRM connector with modes";
+    freeRes(dr);
+    ::dlclose(lib);
+    ::close(fd);
+    return false;
+  }
+  uint32_t crtcId = 0;
+  if (chosen->encoder_id != 0) {
+    if (WqDrmEncoder* enc = getEnc(fd, chosen->encoder_id)) {
+      crtcId = enc->crtc_id;
+      freeEnc(enc);
+    }
+  }
+  if (crtcId == 0 && dr->count_crtcs > 0) crtcId = dr->crtcs[0];
+  WqDrmModeInfo mode = chosen->modes[0];
+  uint32_t connId = chosen->connector_id;
+  freeConn(chosen);
+  freeRes(dr);
+
+  if (crtcId == 0 || mode.hdisplay == 0 || mode.vdisplay == 0) {
+    res.error = "invalid DRM CRTC or display mode";
+    ::dlclose(lib);
+    ::close(fd);
+    return false;
+  }
+  WqDrmModeCreateDumb creq{};
+  creq.width = mode.hdisplay;
+  creq.height = mode.vdisplay;
+  creq.bpp = 32;
+  if (::ioctl(fd, kDrmIoctlCreateDumb, &creq) < 0) {
+    res.errNo = errno;
+    res.error = std::string("DRM_IOCTL_MODE_CREATE_DUMB failed: ") + std::strerror(errno);
+    ::dlclose(lib);
+    ::close(fd);
+    return false;
+  }
+  uint32_t fbId = 0;
+  if (addFb(fd, creq.width, creq.height, 24, 32, creq.pitch, creq.handle, &fbId) != 0) {
+    res.errNo = errno;
+    res.error = std::string("drmModeAddFB failed: ") + std::strerror(errno);
+    WqDrmModeDestroyDumb dreq{creq.handle};
+    ::ioctl(fd, kDrmIoctlDestroyDumb, &dreq);
+    ::dlclose(lib);
+    ::close(fd);
+    return false;
+  }
+  WqDrmModeMapDumb mreq{};
+  mreq.handle = creq.handle;
+  if (::ioctl(fd, kDrmIoctlMapDumb, &mreq) < 0) {
+    res.errNo = errno;
+    res.error = std::string("DRM_IOCTL_MODE_MAP_DUMB failed: ") + std::strerror(errno);
+    rmFb(fd, fbId);
+    WqDrmModeDestroyDumb dreq{creq.handle};
+    ::ioctl(fd, kDrmIoctlDestroyDumb, &dreq);
+    ::dlclose(lib);
+    ::close(fd);
+    return false;
+  }
+  void* mem = ::mmap(nullptr, creq.size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, static_cast<off_t>(mreq.offset));
+  if (mem == MAP_FAILED) {
+    res.errNo = errno;
+    res.error = std::string("DRM dumb mmap failed: ") + std::strerror(errno);
+    rmFb(fd, fbId);
+    WqDrmModeDestroyDumb dreq{creq.handle};
+    ::ioctl(fd, kDrmIoctlDestroyDumb, &dreq);
+    ::dlclose(lib);
+    ::close(fd);
+    return false;
+  }
+  uint8_t* dst = static_cast<uint8_t*>(mem);
+  const int dstW = static_cast<int>(creq.width);
+  const int dstH = static_cast<int>(creq.height);
+  for (int y = 0; y < dstH; ++y) {
+    int sy = (y * kHeight) / dstH;
+    uint8_t* row = dst + static_cast<size_t>(y) * creq.pitch;
+    for (int x = 0; x < dstW; ++x) {
+      int sx = (x * kWidth) / dstW;
+      const uint8_t* sp = rgba + (sy * kWidth + sx) * 4;
+      row[x * 4 + 0] = sp[2]; // B
+      row[x * 4 + 1] = sp[1]; // G
+      row[x * 4 + 2] = sp[0]; // R
+      row[x * 4 + 3] = 255;
+    }
+  }
+  int sc = setCrtc(fd, crtcId, fbId, 0, 0, &connId, 1, &mode);
+  int scErr = errno;
+  ::munmap(mem, creq.size);
+  rmFb(fd, fbId);
+  WqDrmModeDestroyDumb dreq{creq.handle};
+  ::ioctl(fd, kDrmIoctlDestroyDumb, &dreq);
+  ::dlclose(lib);
+  ::close(fd);
+  if (sc != 0) {
+    res.errNo = scErr;
+    res.error = std::string("drmModeSetCrtc failed: ") + std::strerror(scErr);
+    return false;
+  }
+  res.ok = true;
+  res.errNo = 0;
+  res.error.clear();
+  res.stockLcdVisible = false;
+  return true;
+}
+
+bool tryBlitFb0(const uint8_t* rgba, const char* fbPath, DisplayBlitResult& res) {
+  res.tried = fbPath;
   int fd = ::open(fbPath, O_RDWR);
-  if (fd < 0) return false;
+  if (fd < 0) {
+    res.errNo = errno;
+    res.error = std::string("open failed: ") + std::strerror(errno);
+    return false;
+  }
   struct fb_var_screeninfo vinfo {};
   struct fb_fix_screeninfo finfo {};
   if (::ioctl(fd, FBIOGET_VSCREENINFO, &vinfo) < 0 ||
       ::ioctl(fd, FBIOGET_FSCREENINFO, &finfo) < 0 ||
       vinfo.xres == 0 || vinfo.yres == 0 || finfo.smem_len == 0) {
+    res.errNo = errno;
+    res.error = std::string("fb ioctl failed: ") + std::strerror(errno);
     ::close(fd);
     return false;
   }
   void* mem = ::mmap(nullptr, finfo.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
   if (mem == MAP_FAILED) {
+    res.errNo = errno;
+    res.error = std::string("fb mmap failed: ") + std::strerror(errno);
     ::close(fd);
     return false;
   }
@@ -505,9 +771,9 @@ bool blitRgbaToFb0(const uint8_t* rgba) {
       int sx = (x * kWidth) / dstW;
       const uint8_t* sp = rgba + (sy * kWidth + sx) * 4;
       if (bpp == 32) {
-        row[x * 4 + 0] = sp[2];  // B
-        row[x * 4 + 1] = sp[1];  // G
-        row[x * 4 + 2] = sp[0];  // R
+        row[x * 4 + 0] = sp[2];
+        row[x * 4 + 1] = sp[1];
+        row[x * 4 + 2] = sp[0];
         row[x * 4 + 3] = 255;
       } else if (bpp == 16) {
         uint16_t rgb565 = static_cast<uint16_t>(
@@ -518,7 +784,57 @@ bool blitRgbaToFb0(const uint8_t* rgba) {
   }
   ::munmap(mem, finfo.smem_len);
   ::close(fd);
+  res.ok = true;
+  res.errNo = 0;
+  res.error.clear();
+  res.stockLcdVisible = false;
   return true;
+}
+
+}  // namespace
+
+bool blitRgbaToDisplay(const uint8_t* rgba, DisplayBlitResult* outResult) {
+  DisplayBlitResult res;
+  if (!rgba) {
+    res.error = "null RGBA buffer";
+    writeDisplayStatus(res);
+    if (outResult) *outResult = res;
+    return false;
+  }
+  const char* fbEnv = std::getenv("WINGMAN_FB_PATH");
+  if (fbEnv && *fbEnv) {
+    bool ok = tryBlitFb0(rgba, fbEnv, res);
+    writeDisplayStatus(res);
+    if (outResult) *outResult = res;
+    return ok;
+  }
+  const char* drmEnv = std::getenv("WINGMAN_DRM_PATH");
+  const char* drmPath = (drmEnv && *drmEnv) ? drmEnv : "/dev/dri/card0";
+  if (tryBlitDrm(rgba, drmPath, res)) {
+    writeDisplayStatus(res);
+    if (outResult) *outResult = res;
+    return true;
+  }
+  // Only fall back to /dev/fb0 if it actually exists on disk.
+  if (::access("/dev/fb0", F_OK) == 0) {
+    DisplayBlitResult fbRes;
+    if (tryBlitFb0(rgba, "/dev/fb0", fbRes)) {
+      writeDisplayStatus(fbRes);
+      if (outResult) *outResult = fbRes;
+      return true;
+    }
+    res.tried += " + /dev/fb0";
+    res.error += "; /dev/fb0: " + fbRes.error;
+  }
+  res.stockLcdVisible = true;
+  res.buttonsWorking = true;
+  writeDisplayStatus(res);
+  if (outResult) *outResult = res;
+  return false;
+}
+
+bool blitRgbaToFb0(const uint8_t* rgba) {
+  return blitRgbaToDisplay(rgba, nullptr);
 }
 
 }  // namespace wingman::overlay

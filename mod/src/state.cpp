@@ -20,6 +20,7 @@
 #include <cmath>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <thread>
 #include <cstdio>
 #include <cstdlib>
@@ -1346,7 +1347,14 @@ bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
 
   if (cmd == "overlay_open") {
     songOverlayOpen_ = true;
+    songOverlayError_.clear();
     mpcPage_ = "song";
+    return true;
+  }
+  if (cmd.rfind("overlay_error ", 0) == 0) {
+    songOverlayOpen_ = false;
+    songOverlayError_ = cmd.substr(14);
+    if (songOverlayError_.empty()) songOverlayError_ = "display overlay failed";
     return true;
   }
   if (cmd == "b3_back") {
@@ -1551,9 +1559,11 @@ bool StateModel::loadProjectFromFileUnlocked(const std::string& path) {
   if (!readFile(path, raw) || raw.empty()) return false;
 
   std::string jsonText = raw;
+  bool wasGzip = false;
   // Gzipped .xpj (0x1f 0x8b): decompress dynamically via libz.so.1
   if (raw.size() >= 2 && static_cast<unsigned char>(raw[0]) == 0x1f &&
       static_cast<unsigned char>(raw[1]) == 0x8b) {
+    wasGzip = true;
     void* zlib = dlopen("libz.so.1", RTLD_LAZY);
     if (!zlib) zlib = dlopen("libz.so", RTLD_LAZY);
     if (!zlib) {
@@ -1586,6 +1596,24 @@ bool StateModel::loadProjectFromFileUnlocked(const std::string& path) {
     dlclose(zlib);
   }
 
+  {
+    std::string hdr;
+    hdr.reserve(96);
+    for (size_t i = 0; i < jsonText.size() && i < 96; ++i) {
+      unsigned char ch = static_cast<unsigned char>(jsonText[i]);
+      hdr.push_back((ch >= 32 && ch < 127) ? static_cast<char>(ch) : '.');
+    }
+    const char* modDir = std::getenv("WINGMAN_MOD_DIR");
+    std::string logPath = (modDir && *modDir) ? (std::string(modDir) + "/service.log")
+                                              : "/tmp/wingman-service.log";
+    if (std::ofstream lfs(logPath, std::ios::app); lfs.is_open()) {
+      lfs << "project-load path=" << path
+          << " bytes=" << raw.size()
+          << " gzip=" << (wasGzip ? "yes" : "no")
+          << " hdr=\"" << hdr << "\"\n";
+    }
+  }
+
   loadedProjectPath_ = path;
   playing_ = false;
   songPlaying_ = false;
@@ -1594,51 +1622,96 @@ bool StateModel::loadProjectFromFileUnlocked(const std::string& path) {
   songPlayheadBar_ = 0;
   songPlayheadPos_ = 0.0;
 
+  bool loadedInlineSeqs = false;
   Json root;
   if (!jsonParse(jsonText, root) || !root.isObject()) {
-    return true;
+    // Still scan [Project]_[ProjectData] for .sxq files below.
   }
-  const Json* data = root.find("data");
+  const Json* data = root.isObject() ? root.find("data") : nullptr;
   const Json& proj = (data && data->isObject()) ? *data : root;
 
   double d = 0;
-  if (finiteNumber(proj, "masterTempo", d) || finiteNumber(proj, "bpm", d)) {
+  if (root.isObject() && (finiteNumber(proj, "masterTempo", d) || finiteNumber(proj, "bpm", d))) {
     if (d >= 20 && d <= 300) bpm_ = d;
   }
 
-  if (const Json* seqArr = proj.find("sequences")) {
-    if (seqArr->isArray() && !seqArr->arr.empty()) {
-      std::vector<SequenceState> parsedSeqs;
-      int maxId = 0;
-      for (size_t i = 0; i < seqArr->arr.size() && i < 128; ++i) {
-        const Json& sj = seqArr->arr[i];
-        if (!sj.isObject()) continue;
-        const Json* sv = sj.find("value");
-        const Json& sObj = (sv && sv->isObject()) ? *sv : sj;
-        SequenceState seq;
-        int64_t v = 0;
-        if (intField(sj, "index", v) || intField(sObj, "id", v))
-          seq.id = static_cast<int>(v) + (sj.has("index") ? 1 : 0);
-        else
-          seq.id = static_cast<int>(i) + 1;
-        seq.id = std::max(1, std::min(128, seq.id));
-        maxId = std::max(maxId, seq.id);
-        seq.name = sObj.getString("name", "Sequence " + std::to_string(seq.id));
-        if (seq.name.empty()) seq.name = "Sequence " + std::to_string(seq.id);
-        if (intField(sObj, "barCount", v) || intField(sObj, "bars", v))
-          seq.bars = std::max(1, std::min(64, static_cast<int>(v)));
-        else
-          seq.bars = 4;
-        parsedSeqs.push_back(std::move(seq));
-      }
-      if (!parsedSeqs.empty()) {
-        sequences_ = std::move(parsedSeqs);
-        nextSequenceId_ = maxId + 1;
-        sequence_ = sequences_.front().id;
-        sequenceBars_ = sequences_.front().bars;
+  if (root.isObject()) {
+    if (const Json* seqArr = proj.find("sequences")) {
+      if (seqArr->isArray() && !seqArr->arr.empty()) {
+        std::vector<SequenceState> parsedSeqs;
+        int maxId = 0;
+        for (size_t i = 0; i < seqArr->arr.size() && i < 128; ++i) {
+          const Json& sj = seqArr->arr[i];
+          if (!sj.isObject()) continue;
+          const Json* sv = sj.find("value");
+          const Json& sObj = (sv && sv->isObject()) ? *sv : sj;
+          SequenceState seq;
+          int64_t v = 0;
+          if (intField(sj, "index", v) || intField(sObj, "id", v))
+            seq.id = static_cast<int>(v) + (sj.has("index") ? 1 : 0);
+          else
+            seq.id = static_cast<int>(i) + 1;
+          seq.id = std::max(1, std::min(128, seq.id));
+          maxId = std::max(maxId, seq.id);
+          seq.name = sObj.getString("name", "Sequence " + std::to_string(seq.id));
+          if (seq.name.empty()) seq.name = "Sequence " + std::to_string(seq.id);
+          if (intField(sObj, "barCount", v) || intField(sObj, "bars", v))
+            seq.bars = std::max(1, std::min(64, static_cast<int>(v)));
+          else
+            seq.bars = 4;
+          parsedSeqs.push_back(std::move(seq));
+        }
+        if (!parsedSeqs.empty()) {
+          sequences_ = std::move(parsedSeqs);
+          nextSequenceId_ = maxId + 1;
+          sequence_ = sequences_.front().id;
+          sequenceBars_ = sequences_.front().bars;
+          loadedInlineSeqs = true;
+        }
       }
     }
   }
+  if (!loadedInlineSeqs) {
+    // Fallback: scan <Project>_[ProjectData] for .sxq sequence files.
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::path xp(path);
+    fs::path dataDir = xp.parent_path() / (xp.stem().string() + "_[ProjectData]");
+    if (fs::is_directory(dataDir, ec)) {
+      std::vector<fs::path> sxqFiles;
+      for (const auto& entry : fs::directory_iterator(dataDir, ec)) {
+        if (entry.is_regular_file(ec) && entry.path().extension() == ".sxq") {
+          sxqFiles.push_back(entry.path());
+        }
+      }
+      std::sort(sxqFiles.begin(), sxqFiles.end());
+      if (!sxqFiles.empty()) {
+        std::vector<SequenceState> parsedSeqs;
+        int sid = 1;
+        for (const auto& sf : sxqFiles) {
+          if (sid > 128) break;
+          SequenceState seq;
+          seq.id = sid++;
+          seq.name = sf.stem().string();
+          if (seq.name.empty()) seq.name = "Sequence " + std::to_string(seq.id);
+          seq.bars = 4;
+          parsedSeqs.push_back(std::move(seq));
+        }
+        sequences_ = std::move(parsedSeqs);
+        nextSequenceId_ = sid;
+        sequence_ = sequences_.front().id;
+        sequenceBars_ = sequences_.front().bars;
+        const char* modDir = std::getenv("WINGMAN_MOD_DIR");
+        std::string logPath = (modDir && *modDir) ? (std::string(modDir) + "/service.log")
+                                                  : "/tmp/wingman-service.log";
+        if (std::ofstream lfs(logPath, std::ios::app); lfs.is_open()) {
+          lfs << "project-load sxq-scan dir=" << dataDir.string()
+              << " count=" << sequences_.size() << "\n";
+        }
+      }
+    }
+  }
+  if (!root.isObject()) return true;
 
   // Parse stock song steps if present in .xpj (data.songs[0].steps or data.song)
   std::vector<SongStep> parsedSong;
@@ -1757,6 +1830,15 @@ void StateModel::startClockUnlocked(bool songMode) {
 
       if (songClockActive_) {
         ++pulseInBar;
+        if (pulseInBar < 96 && (pulseInBar % 6) == 0) {
+          // 16th-note interim playhead update for smooth Companion & device overlay tracking.
+          std::unique_lock<std::mutex> lk(mutex_, std::defer_lock);
+          if (lk.try_lock()) {
+            songPlayheadPos_ = static_cast<double>(currentBar) + static_cast<double>(pulseInBar) / 96.0;
+            writeSongOverlayStateUnlocked();
+            dirtyForBroadcast_.store(true);
+          }
+        }
         if (pulseInBar >= 96) {
           pulseInBar = 0;
           ++currentBar;
@@ -1776,7 +1858,14 @@ void StateModel::startClockUnlocked(bool songMode) {
                                 ? std::min(totalBars, loopStart + songBraceLengthBars_)
                                 : totalBars;
               if (loopEnd <= loopStart) loopEnd = totalBars;
-              if (currentBar >= loopEnd) {
+              bool startedInsideBrace = (currentBar - 1) >= loopStart && (currentBar - 1) < loopEnd;
+              if (startedInsideBrace && currentBar >= loopEnd) {
+                if (songLoopEnabled_) {
+                  currentBar = loopStart;
+                } else {
+                  stopAtEnd = true;
+                }
+              } else if (currentBar >= totalBars) {
                 if (songLoopEnabled_) {
                   currentBar = loopStart;
                 } else {

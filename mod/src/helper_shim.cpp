@@ -1124,7 +1124,7 @@ void noteProjectOpen(int fd, const char* path) {
   } catch (...) {}
 }
 
-void refreshOverlayDisplay() {
+bool refreshOverlayDisplay(std::string* errOut = nullptr) {
   try {
     const char* env = getenv("WINGMAN_SONG_OVERLAY_STATE_PATH");
     std::string statePath = (env && *env) ? env : "/tmp/wingman-song-overlay-state";
@@ -1132,7 +1132,10 @@ void refreshOverlayDisplay() {
     auto realRead = realFn<ReadFn>("read");
     auto realClose = realFn<CloseFn>("close");
     int sfd = realOpen(statePath.c_str(), O_RDONLY);
-    if (sfd < 0) return;
+    if (sfd < 0) {
+      if (errOut) *errOut = "overlay state file unreadable";
+      return false;
+    }
     std::string text;
     char buf[1024];
     ssize_t n;
@@ -1140,14 +1143,24 @@ void refreshOverlayDisplay() {
       text.append(buf, static_cast<size_t>(n));
     realClose(sfd);
     wingman::overlay::SongOverlayState ost;
-    if (!wingman::overlay::parseOverlayState(text, ost)) return;
-    if (!ost.open) return;
+    if (!wingman::overlay::parseOverlayState(text, ost)) {
+      if (errOut) *errOut = "overlay state parse failed";
+      return false;
+    }
     std::vector<uint8_t> rgba(
         static_cast<size_t>(wingman::overlay::kWidth) *
         static_cast<size_t>(wingman::overlay::kHeight) * 4u, 0);
     wingman::overlay::renderSongOverlayRgba(ost, rgba.data());
-    wingman::overlay::blitRgbaToFb0(rgba.data());
-  } catch (...) {}
+    wingman::overlay::DisplayBlitResult dres;
+    if (!wingman::overlay::blitRgbaToDisplay(rgba.data(), &dres)) {
+      if (errOut) *errOut = dres.error.empty() ? "display blit failed" : dres.error;
+      return false;
+    }
+    return true;
+  } catch (...) {
+    if (errOut) *errOut = "overlay display exception";
+    return false;
+  }
 }
 
 bool handleOverlayRx(const uint8_t* data, size_t len) {
@@ -1156,10 +1169,31 @@ bool handleOverlayRx(const uint8_t* data, size_t len) {
     std::vector<std::string> cmds;
     bool swallow = false;
     bool overlayNowOpen = false;
+    bool justOpened = false;
     {
       std::lock_guard<std::mutex> lock(g_powerMu);
+      bool wasOpen = helper().songOverlayOpen();
       swallow = helper().feedOverlayControl(data, len, cmds);
       overlayNowOpen = helper().songOverlayOpen();
+      justOpened = (!wasOpen && overlayNowOpen);
+    }
+    if (overlayNowOpen) {
+      std::string dispErr;
+      if (!refreshOverlayDisplay(&dispErr)) {
+        // Fail safe: never swallow buttons or retry endlessly if display failed.
+        {
+          std::lock_guard<std::mutex> lock(g_powerMu);
+          helper().setSongOverlayOpen(false);
+        }
+        swallow = false;
+        overlayNowOpen = false;
+        if (justOpened) {
+          cmds.push_back("overlay_error " + dispErr);
+        } else {
+          cmds.push_back("overlay_error " + dispErr);
+          cmds.push_back("b3_back");
+        }
+      }
     }
     if (!cmds.empty()) {
       const char* env = getenv("WINGMAN_OVERLAY_CMD_PATH");
@@ -1178,7 +1212,6 @@ bool handleOverlayRx(const uint8_t* data, size_t len) {
         realClose(cfd);
       }
     }
-    if (overlayNowOpen) refreshOverlayDisplay();
     return swallow;
   } catch (...) {
     return false;
@@ -1264,24 +1297,28 @@ int __open_2(const char* path, int flags) {
   if (askOnceHide(path, AT_FDCWD)) { errno = ENOENT; return -1; }
   int fd = realFn<OpenFn>("__open_2")(path, flags);
   trackSurface(fd, path);
+  noteProjectOpen(fd, path);
   return fd;
 }
 int __open64_2(const char* path, int flags) {
   if (askOnceHide(path, AT_FDCWD)) { errno = ENOENT; return -1; }
   int fd = realFn<OpenFn>("__open64_2")(path, flags);
   trackSurface(fd, path);
+  noteProjectOpen(fd, path);
   return fd;
 }
 int __openat_2(int dirfd, const char* path, int flags) {
   if (askOnceHide(path, dirfd)) { errno = ENOENT; return -1; }
   int fd = realFn<OpenatFn>("__openat_2")(dirfd, path, flags);
   trackSurface(fd, path);
+  noteProjectOpen(fd, path);
   return fd;
 }
 int __openat64_2(int dirfd, const char* path, int flags) {
   if (askOnceHide(path, dirfd)) { errno = ENOENT; return -1; }
   int fd = realFn<OpenatFn>("__openat64_2")(dirfd, path, flags);
   trackSurface(fd, path);
+  noteProjectOpen(fd, path);
   return fd;
 }
 
@@ -1368,12 +1405,15 @@ int faccessat(int dirfd, const char* path, int mode, int flags) {
 }
 FILE* fopen(const char* path, const char* mode) {
   if (askOnceHide(path, AT_FDCWD)) { errno = ENOENT; return nullptr; }
-  return realFn<FILE* (*)(const char*, const char*)>("fopen")(path, mode);
+  FILE* f = realFn<FILE* (*)(const char*, const char*)>("fopen")(path, mode);
+  if (f) noteProjectOpen(fileno(f), path);
+  return f;
 }
 FILE* fopen64(const char* path, const char* mode) {
   if (askOnceHide(path, AT_FDCWD)) { errno = ENOENT; return nullptr; }
-  return realFn<FILE* (*)(const char*, const char*)>("fopen64")(path,
-                                                                 mode);
+  FILE* f = realFn<FILE* (*)(const char*, const char*)>("fopen64")(path, mode);
+  if (f) noteProjectOpen(fileno(f), path);
+  return f;
 }
 
 int close(int fd) {

@@ -17,7 +17,7 @@
 
 namespace wingman {
 
-inline const char* kModVersion = "0.3.36";
+inline const char* kModVersion = "0.3.37";
 inline const char* kTargetFirmware = "1.4.0.8";
 inline const char* kModFolderName = "WingmanQOL";
 inline const char* kSidecarExtension = ".wmqol";
@@ -512,7 +512,7 @@ struct SongStep {
   bool hold = false;          // legacy F17 field kept for backwards-compatible deserialization
   int tempoBpm = 0;           // F17 per-step tempo; 0 = follow transport
   std::string mode = "loop";  // legacy F17 field kept for backwards-compatible deserialization
-  std::vector<int> cellMutes; // per-step silenced 1-based track IDs (Arrange cell mute)
+  std::vector<int> cellMutes; // per-step silenced 1-based track IDs (mutes all repeats in step)
 };
 struct TrackSelectionState {
   int track = 1;
@@ -689,6 +689,7 @@ class StateModel {
   int songPlayheadBar_ = 0;     // Current placed/playing bar (0-based, bar-snapped)
   double songPlayheadPos_ = 0.0; // Continuous bar+beat position during playback
   bool songOverlayOpen_ = false;
+  std::string songOverlayError_;
   std::string songOverlayView_ = "arrange";  // arrange | list | edit
   int songOverlayBarsAcross_ = 16;
   int songOverlaySelectedTrack_ = 1;

@@ -1068,8 +1068,12 @@ class Helper {
             outCmds.push_back("transport_stop");
         } else if (ch == kPadChannel) {
           int pad = padForMeasuredNote(note);
-          if (pad >= 1 && pad <= 16)
+          if (pad == 12 && shift) {
+            songOverlayOpen_ = false;
+            outCmds.push_back("b3_back");
+          } else if (pad >= 1 && pad <= 16) {
             outCmds.push_back("select_track " + std::to_string(pad));
+          }
         }
       } else if (kind == 0xB0 && songOverlayOpen_ && ch == 0) {
         swallow = true;

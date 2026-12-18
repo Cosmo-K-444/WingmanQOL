@@ -222,11 +222,20 @@ bool songStepExtras(const Json& cmd, SongStep& step, std::string& error) {
     }
     std::vector<int> mutes;
     for (const Json& elem : cm->arr) {
-      if (!elem.isNumber()) {
+      int tid = 0;
+      if (elem.isNumber()) {
+        tid = static_cast<int>(elem.number);
+      } else if (elem.isObject()) {
+        int64_t tv = 0;
+        if (!intField(elem, "track", tv)) {
+          error = "cellMutes object entries require track";
+          return false;
+        }
+        tid = static_cast<int>(tv);
+      } else {
         error = "cellMutes entries must be track ids";
         return false;
       }
-      int tid = static_cast<int>(elem.number);
       if (tid < 1 || tid > kMaxTracks) {
         error = "cellMutes track id out of range";
         return false;
@@ -385,6 +394,8 @@ Json StateModel::songToJsonUnlocked() const {
   song.set("loopEnabled", Json::makeBool(songLoopEnabled_));
   song.set("braceStartBar", Json::makeNumber(songBraceStartBar_));
   song.set("braceLengthBars", Json::makeNumber(songBraceLengthBars_));
+  song.set("overlayOpen", Json::makeBool(songOverlayOpen_));
+  song.set("overlayError", Json::makeString(songOverlayError_));
   song.set("sidecarSyncStatus", Json::makeString(sidecarSyncStatus_));
   song.set("sidecarSyncWarning", Json::makeString(sidecarSyncWarning_));
   song.set("projectFingerprint", Json::makeString(computeProjectFingerprintUnlocked()));
@@ -994,6 +1005,19 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
     } else if (origin == "companion") {
       companionPage_ = page;
       reason = kPageReason;
+      if (cmd.getBool("followUnit", false)) {
+        if (page == "song") {
+          songOverlayOpen_ = true;
+          songOverlayError_.clear();
+          mpcPage_ = "song";
+          writeSongOverlayStateUnlocked();
+          applied = true;
+          reason = "song overlay opened for Follow unit";
+        } else if (songOverlayOpen_) {
+          songOverlayOpen_ = false;
+          writeSongOverlayStateUnlocked();
+        }
+      }
       // 0.3.24 partial page following: only measured SAMPLE (6) /
       // SEQ (7) buttons are sent to the helper surface route.
       std::string key = page == "sample" ? "sample"

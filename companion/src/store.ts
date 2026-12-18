@@ -14,7 +14,7 @@ export type Mode = 'disconnected' | 'connected';
 /** This companion build. Shown right of "Companion" in the
  * header and compared with the unit mod version: a mismatch
  * means this tab is stale and must be hard-reloaded. */
-export const COMPANION_VERSION = '0.3.36';
+export const COMPANION_VERSION = '0.3.37';
 
 /** Last command verdict, shown in the result banner. */
 export interface LastResult extends CommandResult { at: number; }
@@ -1095,10 +1095,9 @@ export const useStore = create<Store>((set, get) => ({
 
   // ------------------------------------------------ Phase 3 + pages
   setPage: (page) => {
-    // Sidebar selection updates the shared model; MPC screen sync
-    // stays applied:false until the dispatch hook is pinned.
+    // When Follow unit is ON, Song also toggles the device Song overlay.
     void get().command(
-      { type: 'set_companion_page', page, origin: 'companion' },
+      { type: 'set_companion_page', page, origin: 'companion', followUnit: get().autoFollowMpc },
       (s) => { s.companionPage = page; return s; },
     );
   },

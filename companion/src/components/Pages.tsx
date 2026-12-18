@@ -16,6 +16,7 @@ import {
   KitButton,
   KitCard,
   KitContextMenu,
+  KitDialog,
   KitDragHandle,
   KitLoopBrace,
   KitNumberInput,
@@ -28,6 +29,32 @@ import {
 
 const recObj = (v: unknown): Record<string, unknown> =>
   (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+
+// Distinct fallback visual for MIDI-only / uncached tracks: thin vertical note-velocity bars.
+// Never synthesizes fake waveforms from random shapes, ids, or names.
+function CellVelocityBars({ notes, bars }: { notes: { startTick: number; velocity: number }[]; bars: number }) {
+  const totalTicks = Math.max(1, bars * 16 * 24);
+  if (notes.length === 0) return null;
+  return (
+    <svg viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true">
+      {notes.slice(0, 64).map((n, i) => {
+        const x = Math.max(1, Math.min(98, (n.startTick / totalTicks) * 100));
+        const h = Math.max(4, Math.min(26, (Math.max(1, n.velocity) / 127) * 26));
+        return (
+          <rect
+            key={`${i}-${n.startTick}`}
+            x={x}
+            y={30 - h}
+            width={1.5}
+            height={h}
+            rx={0.5}
+            fill="rgba(126,200,250,.85)"
+          />
+        );
+      })}
+    </svg>
+  );
+}
 
 export function SongPanel() {
   const state = useStore((s) => s.state);
@@ -69,6 +96,7 @@ export function SongPanel() {
 
   // Context menu state (step menu OR arrange cell menu)
   const [menu, setMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
+  const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   useEffect(() => {
     if (!menu) return;
     const close = () => setMenu(null);
@@ -149,7 +177,7 @@ export function SongPanel() {
           danger: true,
           disabled: song.length === 0,
           onSelect: () => {
-            if (window.confirm('Clear the whole song chain?')) clearSong();
+            setClearConfirmOpen(true);
           },
         },
       ],
@@ -218,12 +246,55 @@ export function SongPanel() {
   // Track volume slider local drag draft (one command on commit)
   const [volDrafts, setVolDrafts] = useState<Record<number, number>>({});
 
+  // Selected step Tempo editor state: exact wording "Transport (<bpm> BPM)" when 0.
+  const [tempoEditing, setTempoEditing] = useState(false);
+  const [tempoDraft, setTempoDraft] = useState('');
+  const [tempoErr, setTempoErr] = useState<string | null>(null);
+  useEffect(() => {
+    setTempoEditing(false);
+    setTempoDraft('');
+    setTempoErr(null);
+  }, [selected?.id]);
+
+  const commitTempoDraft = (raw: string) => {
+    if (!selected) return;
+    const trimmed = raw.trim().replace(/\s*BPM\s*$/i, '');
+    if (trimmed === '' || trimmed === '0' || /^transport/i.test(trimmed)) {
+      setTempoErr(null);
+      updateSongStep(selected.id, { tempoBpm: 0 });
+      setTempoEditing(false);
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 20 || parsed > 300) {
+      setTempoErr('Tempo must be 20–300 BPM, or 0/blank for Transport BPM.');
+      setTempoEditing(false);
+      return;
+    }
+    setTempoErr(null);
+    updateSongStep(selected.id, { tempoBpm: parsed });
+    setTempoEditing(false);
+  };
+
   // Smooth live playhead position synced with service songPlayheadPos
   const [displayBar, setDisplayBar] = useState<number>(state.songPlayheadPos);
   const displayBarRef = useRef<number>(state.songPlayheadPos);
+  const prevPlayingRef = useRef<boolean>(state.songPlaying);
+  const prevProjectRef = useRef<string | undefined>(state.loadedProjectPath);
   useEffect(() => {
-    displayBarRef.current = state.songPlayheadPos;
-    setDisplayBar(state.songPlayheadPos);
+    const target = state.songPlayheadPos;
+    const justToggled = prevPlayingRef.current !== state.songPlaying;
+    const projectChanged = prevProjectRef.current !== state.loadedProjectPath;
+    prevPlayingRef.current = state.songPlaying;
+    prevProjectRef.current = state.loadedProjectPath;
+    const drift = Math.abs(target - displayBarRef.current);
+    if (!state.songPlaying || justToggled || projectChanged || drift > 0.35) {
+      displayBarRef.current = target;
+      setDisplayBar(target);
+    } else {
+      const blended = displayBarRef.current + (target - displayBarRef.current) * 0.2;
+      displayBarRef.current = blended;
+    }
   }, [state.songPlayheadPos, state.songPlayheadBar, state.songPlaying, state.loadedProjectPath]);
 
   useEffect(() => {
@@ -241,10 +312,11 @@ export function SongPanel() {
       let next = cur + (dt * Math.max(20, activeBpm)) / 240;
       const loopStart = effectiveBraceStart;
       const loopEnd = effectiveBraceStart + effectiveBraceLen;
-      if (loopEnd > loopStart && next >= loopEnd) {
+      const startedInsideBrace = cur >= loopStart && cur < loopEnd;
+      if (startedInsideBrace && loopEnd > loopStart && next >= loopEnd) {
         next = state.songLoopEnabled ? loopStart + ((next - loopEnd) % (loopEnd - loopStart)) : loopEnd;
       } else if (next >= totalBars) {
-        next = state.songLoopEnabled ? 0 : totalBars;
+        next = state.songLoopEnabled ? loopStart : totalBars;
       }
       displayBarRef.current = next;
       setDisplayBar(next);
@@ -260,6 +332,9 @@ export function SongPanel() {
 
   return (
     <div className="song-page">
+      {state.songOverlayError && (
+        <KitBanner tone="warn">Device Song screen unavailable. Stock screen kept.</KitBanner>
+      )}
       {state.sidecarSyncStatus !== 'ok' && state.sidecarSyncStatus !== 'none' && state.sidecarSyncWarning && (
         <KitBanner tone="warn">{state.sidecarSyncWarning}</KitBanner>
       )}
@@ -304,6 +379,7 @@ export function SongPanel() {
                   bars={seqBars}
                   repeats={step.repeats}
                   tempoBpm={step.tempoBpm}
+                  transportBpm={state.transport.bpm}
                   missing={Boolean(step.missingSequence || !seq)}
                   selected={selected?.id === step.id}
                   playing={state.songPlaying && state.songCurrent === step.id}
@@ -374,14 +450,40 @@ export function SongPanel() {
             </label>
             <label className="song-editor-field">
               Tempo (BPM)
-              <KitNumberInput
-                min={0}
-                max={300}
-                value={selected.tempoBpm}
-                onChange={(e) => updateSongStep(selected.id, {
-                  tempoBpm: Math.max(0, Math.min(300, Number(e.target.value) || 0)),
-                })}
+              <input
+                type="text"
+                inputMode="numeric"
+                aria-label="Selected step Tempo (BPM)"
+                value={tempoEditing
+                  ? tempoDraft
+                  : selected.tempoBpm > 0
+                    ? `${selected.tempoBpm} BPM`
+                    : `Transport (${Math.round(state.transport.bpm)} BPM)`}
+                onFocus={(e) => {
+                  setTempoErr(null);
+                  setTempoEditing(true);
+                  setTempoDraft(selected.tempoBpm > 0 ? String(selected.tempoBpm) : '');
+                  const target = e.currentTarget;
+                  window.requestAnimationFrame(() => target.select());
+                }}
+                onChange={(e) => {
+                  setTempoDraft(e.target.value);
+                  if (tempoErr) setTempoErr(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.currentTarget.blur();
+                  } else if (e.key === 'Escape') {
+                    setTempoErr(null);
+                    setTempoEditing(false);
+                    e.currentTarget.blur();
+                  }
+                }}
+                onBlur={(e) => {
+                  if (tempoEditing) commitTempoDraft(e.currentTarget.value);
+                }}
               />
+              {tempoErr && <small className="danger-text" style={{ color: 'var(--danger)', fontSize: 11 }}>{tempoErr}</small>}
             </label>
             <KitDragHandle
               ariaLabel="Drag selected step onto song steps"
@@ -430,7 +532,7 @@ export function SongPanel() {
         </div>
 
         <div className="song-arr-wrap">
-          <div className="song-arr-inner">
+          <div className="song-arr-inner" style={{ width: `${Math.max(580, totalBars * 36)}px` }}>
             <div className="song-arr-row song-brace-row">
               <div />
               <div ref={braceTrackRef} className="song-brace-track">
@@ -473,6 +575,20 @@ export function SongPanel() {
             </div>
 
             <div className="song-arr-lanes-box">
+              {totalBars > 0 && (
+                <div className="song-arr-row" style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 0 }}>
+                  <div />
+                  <div className="song-arr-grid-lines">
+                    {Array.from({ length: totalBars * 4 }, (_, bi) => (
+                      <div
+                        key={bi}
+                        className={`song-arr-grid-line${bi % 4 === 0 ? ' bar' : ''}`}
+                        style={{ left: `${(bi / (totalBars * 4)) * 100}%` }}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
               {totalBars > 0 && (
                 <div className="song-arr-row" style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 4 }}>
                   <div />
@@ -569,7 +685,11 @@ export function SongPanel() {
                                 }}
                                 onPointerUp={clearLongPress}
                                 onPointerLeave={clearLongPress}
-                              />
+                              >
+                                {seq && t.notes.length > 0 && (
+                                  <CellVelocityBars notes={t.notes} bars={seqBars} />
+                                )}
+                              </KitArrangeBlock>
                             );
                           });
                         })}
@@ -586,6 +706,27 @@ export function SongPanel() {
       {menu && (
         <KitContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />
       )}
+
+      <KitDialog
+        open={clearConfirmOpen}
+        title="Clear the whole song chain?"
+        onClose={() => setClearConfirmOpen(false)}
+      >
+        <div className="row" style={{ justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
+          <KitButton variant="normal" onClick={() => setClearConfirmOpen(false)}>
+            Cancel
+          </KitButton>
+          <KitButton
+            variant="danger"
+            onClick={() => {
+              setClearConfirmOpen(false);
+              clearSong();
+            }}
+          >
+            Clear All
+          </KitButton>
+        </div>
+      </KitDialog>
     </div>
   );
 }
@@ -1064,6 +1205,13 @@ export function SeqRecordPanel() {
   );
 }
 
+function isProtectedSystemFolder(name: string, parentPath: string): boolean {
+  const low = name.toLowerCase();
+  if (low === 'trash') return true;
+  if (!parentPath && (low === 'autorun' || low === 'wingmanqol' || low === 'settings')) return true;
+  return false;
+}
+
 export function FilePanel() {
   const unitUrl = useStore((s) => s.unitUrl);
   const state = useStore((s) => s.state);
@@ -1079,6 +1227,16 @@ export function FilePanel() {
   const [sort, setSort] = useState<'name' | 'size'>('name');
   const [hideAutorun, setHideAutorun] = useState(true);
   const [newFolderName, setNewFolderName] = useState('');
+  const [fileDialog, setFileDialog] = useState<
+    | { kind: 'trash'; full: string; name: string; isDir: boolean }
+    | { kind: 'rename'; full: string; name: string; isDir: boolean }
+    | { kind: 'copy'; full: string; name: string }
+    | { kind: 'move'; full: string; name: string }
+    | { kind: 'restore'; id: string; originalPath: string }
+    | { kind: 'restoreSnapshot'; name: string }
+    | null
+  >(null);
+  const [dialogInput, setDialogInput] = useState('');
 
   const refresh = async (p: string, which: 'card' | 'internal') => {
     setPath(p); setError('');
@@ -1133,17 +1291,29 @@ export function FilePanel() {
       <ul className="file-list">
         {shown.filter((e) => e.directory).map((e) => {
           const full = path ? `${path}/${e.name}` : e.name;
+          const protectedDir = isProtectedSystemFolder(e.name, path);
           return (
             <li key={e.name} className="row wrap">
               <button type="button" className="src-sampqol" onClick={() => void refresh(full, tab)}>{e.name}/</button>
-              <button type="button" className="src-dfos danger" onClick={() => {
-                if (!window.confirm(`Move folder "${full}" to Trash (non-permanent; can restore)? Loaded project & system paths refused.`)) return;
-                logControlClick('file-trash-dir', 'dfos');
-                void deleteToTrash(unitUrl, tab, full).then((r) => {
-                  note(`Moved to Trash: ${String(r.originalPath)} (${String(r.itemCount)} items, ${String(r.size)} bytes -> ${String(r.trashPath)}).`);
-                  void refresh(path, tab);
-                }).catch((err) => setError(err instanceof Error ? err.message : 'delete refused'));
-              }}>Trash</button>
+              {!protectedDir && (
+                <>
+                  <button type="button" className="src-dfos" onClick={() => {
+                    setDialogInput(e.name);
+                    setFileDialog({ kind: 'rename', full, name: e.name, isDir: true });
+                  }}>Rename</button>
+                  <button type="button" className="src-dfos" onClick={() => {
+                    setDialogInput(`${full}.copy`);
+                    setFileDialog({ kind: 'copy', full, name: e.name });
+                  }}>Copy</button>
+                  <button type="button" className="src-dfos" onClick={() => {
+                    setDialogInput(full);
+                    setFileDialog({ kind: 'move', full, name: e.name });
+                  }}>Move</button>
+                  <button type="button" className="src-dfos danger" onClick={() => {
+                    setFileDialog({ kind: 'trash', full, name: e.name, isDir: true });
+                  }}>Trash</button>
+                </>
+              )}
             </li>
           );
         })}
@@ -1154,34 +1324,19 @@ export function FilePanel() {
               <span>{e.name} <small className="muted">{e.size} bytes</small></span>
               <a href={`${downloadBase}?path=${encodeURIComponent(full)}`} download>Download</a>
               <button type="button" className="src-dfos" onClick={() => {
-                const next = window.prompt(`Rename ${e.name} to:`, e.name);
-                if (!next || next === e.name) return;
-                logControlClick('file-rename', 'dfos');
-                void renameUnitFile(unitUrl, tab, full, next).then(() => void refresh(path, tab))
-                  .catch((err) => setError(err instanceof Error ? err.message : 'rename failed'));
+                setDialogInput(e.name);
+                setFileDialog({ kind: 'rename', full, name: e.name, isDir: false });
               }}>Rename</button>
               <button type="button" className="src-dfos" onClick={() => {
-                const dst = window.prompt(`Copy "${full}" to relative path:`, `${full}.copy`);
-                if (!dst) return;
-                logControlClick('file-copy', 'dfos');
-                void copyUnitFile(unitUrl, tab, full, dst, false).then(() => void refresh(path, tab))
-                  .catch((err) => setError(err instanceof Error ? err.message : 'copy failed'));
+                setDialogInput(`${full}.copy`);
+                setFileDialog({ kind: 'copy', full, name: e.name });
               }}>Copy</button>
               <button type="button" className="src-dfos" onClick={() => {
-                const dst = window.prompt(`Move "${full}" to relative path (confirm overwrite):`, full);
-                if (!dst || dst === full) return;
-                if (!window.confirm(`Confirm move "${full}" -> "${dst}"?`)) return;
-                logControlClick('file-move', 'dfos');
-                void moveUnitFile(unitUrl, tab, full, dst, true).then(() => void refresh(path, tab))
-                  .catch((err) => setError(err instanceof Error ? err.message : 'move failed'));
+                setDialogInput(full);
+                setFileDialog({ kind: 'move', full, name: e.name });
               }}>Move</button>
               <button type="button" className="src-dfos danger" onClick={() => {
-                if (!window.confirm(`Move "${full}" (${e.size} bytes) to DFOS Trash (restorable)?`)) return;
-                logControlClick('file-trash', 'dfos');
-                void deleteToTrash(unitUrl, tab, full).then((r) => {
-                  note(`Moved to Trash: ${String(r.originalPath)} (${String(r.size)} bytes -> ${String(r.trashPath)}).`);
-                  void refresh(path, tab);
-                }).catch((err) => setError(err instanceof Error ? err.message : 'delete refused'));
+                setFileDialog({ kind: 'trash', full, name: e.name, isDir: false });
               }}>Trash</button>
             </li>
           );
@@ -1195,10 +1350,7 @@ export function FilePanel() {
               <li key={String(t.id)} className="row wrap">
                 <span><code>{String(t.originalPath)}</code> · {String(t.itemCount)} items · {String(t.size)} bytes</span>
                 <button type="button" className="src-dfos" onClick={() => {
-                  if (!window.confirm(`Restore "${String(t.originalPath)}" from Trash?`)) return;
-                  logControlClick('file-trash-restore', 'dfos');
-                  void restoreFromTrash(unitUrl, String(t.id), false).then(() => void refresh(path, tab))
-                    .catch((err) => setError(err instanceof Error ? err.message : 'restore failed'));
+                  setFileDialog({ kind: 'restore', id: String(t.id), originalPath: String(t.originalPath) });
                 }}>Restore</button>
               </li>
             ))}
@@ -1213,10 +1365,7 @@ export function FilePanel() {
               <li key={String(s.name)} className="row wrap">
                 <code>{String(s.name)}</code>
                 <button type="button" className="src-sampqol" onClick={() => {
-                  if (!window.confirm(`Restore snapshot "${String(s.name)}" into WingmanQOL/restored?`)) return;
-                  logControlClick('file-snapshot-restore', 'sampqol');
-                  void restoreSnapshot(unitUrl, String(s.name)).then((r) => note(`Restored snapshot to ${String(r.restoredPath)}`))
-                    .catch((err) => setError(err instanceof Error ? err.message : 'snapshot restore failed'));
+                  setFileDialog({ kind: 'restoreSnapshot', name: String(s.name) });
                 }}>Restore snapshot</button>
               </li>
             ))}
@@ -1224,6 +1373,141 @@ export function FilePanel() {
         </div>
       )}
       <p className="muted">Active jobs: {state.jobs.length}. Loaded project protected: <code>{state.loadedProjectPath || 'none'}</code>. Trash is DFOS-style (never permanent).</p>
+
+      <KitDialog
+        open={Boolean(fileDialog)}
+        title={
+          fileDialog?.kind === 'trash'
+            ? `Move "${fileDialog.name}" to Trash?`
+            : fileDialog?.kind === 'rename'
+              ? `Rename "${fileDialog.name}"`
+              : fileDialog?.kind === 'copy'
+                ? `Copy "${fileDialog.name}"`
+                : fileDialog?.kind === 'move'
+                  ? `Move "${fileDialog.name}"`
+                  : fileDialog?.kind === 'restore'
+                    ? `Restore "${fileDialog.originalPath}" from Trash?`
+                    : fileDialog?.kind === 'restoreSnapshot'
+                      ? `Restore snapshot "${fileDialog.name}"?`
+                      : ''
+        }
+        onClose={() => setFileDialog(null)}
+      >
+        {(fileDialog?.kind === 'rename' || fileDialog?.kind === 'copy' || fileDialog?.kind === 'move') && (
+          <input
+            type="text"
+            autoFocus
+            value={dialogInput}
+            onChange={(e) => setDialogInput(e.target.value)}
+            style={{ width: '100%', marginTop: 8 }}
+          />
+        )}
+        <div className="row" style={{ justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
+          <KitButton variant="normal" onClick={() => setFileDialog(null)}>
+            Cancel
+          </KitButton>
+          {fileDialog?.kind === 'trash' && (
+            <KitButton
+              variant="danger"
+              onClick={() => {
+                const target = fileDialog;
+                setFileDialog(null);
+                if (isProtectedSystemFolder(target.name, path)) {
+                  setError('Trash folder cannot be renamed, moved, copied, or trashed.');
+                  return;
+                }
+                logControlClick(target.isDir ? 'file-trash-dir' : 'file-trash', 'dfos');
+                void deleteToTrash(unitUrl, tab, target.full).then((r) => {
+                  note(`Moved to Trash: ${String(r.originalPath)} (${String(r.itemCount ?? 1)} items, ${String(r.size)} bytes -> ${String(r.trashPath)}).`);
+                  void refresh(path, tab);
+                }).catch((err) => setError(err instanceof Error ? err.message : 'delete refused'));
+              }}
+            >
+              Move to Trash
+            </KitButton>
+          )}
+          {fileDialog?.kind === 'rename' && (
+            <KitButton
+              variant="primary"
+              disabled={!dialogInput.trim() || dialogInput.trim() === fileDialog.name}
+              onClick={() => {
+                const target = fileDialog;
+                const next = dialogInput.trim();
+                setFileDialog(null);
+                if (isProtectedSystemFolder(target.name, path)) {
+                  setError('Trash folder cannot be renamed, moved, copied, or trashed.');
+                  return;
+                }
+                logControlClick('file-rename', 'dfos');
+                void renameUnitFile(unitUrl, tab, target.full, next).then(() => void refresh(path, tab))
+                  .catch((err) => setError(err instanceof Error ? err.message : 'rename failed'));
+              }}
+            >
+              Rename
+            </KitButton>
+          )}
+          {fileDialog?.kind === 'copy' && (
+            <KitButton
+              variant="primary"
+              disabled={!dialogInput.trim()}
+              onClick={() => {
+                const target = fileDialog;
+                const dst = dialogInput.trim();
+                setFileDialog(null);
+                logControlClick('file-copy', 'dfos');
+                void copyUnitFile(unitUrl, tab, target.full, dst, false).then(() => void refresh(path, tab))
+                  .catch((err) => setError(err instanceof Error ? err.message : 'copy failed'));
+              }}
+            >
+              Copy
+            </KitButton>
+          )}
+          {fileDialog?.kind === 'move' && (
+            <KitButton
+              variant="primary"
+              disabled={!dialogInput.trim() || dialogInput.trim() === fileDialog.full}
+              onClick={() => {
+                const target = fileDialog;
+                const dst = dialogInput.trim();
+                setFileDialog(null);
+                logControlClick('file-move', 'dfos');
+                void moveUnitFile(unitUrl, tab, target.full, dst, true).then(() => void refresh(path, tab))
+                  .catch((err) => setError(err instanceof Error ? err.message : 'move failed'));
+              }}
+            >
+              Move
+            </KitButton>
+          )}
+          {fileDialog?.kind === 'restore' && (
+            <KitButton
+              variant="primary"
+              onClick={() => {
+                const target = fileDialog;
+                setFileDialog(null);
+                logControlClick('file-trash-restore', 'dfos');
+                void restoreFromTrash(unitUrl, target.id, false).then(() => void refresh(path, tab))
+                  .catch((err) => setError(err instanceof Error ? err.message : 'restore failed'));
+              }}
+            >
+              Restore
+            </KitButton>
+          )}
+          {fileDialog?.kind === 'restoreSnapshot' && (
+            <KitButton
+              variant="primary"
+              onClick={() => {
+                const target = fileDialog;
+                setFileDialog(null);
+                logControlClick('file-snapshot-restore', 'sampqol');
+                void restoreSnapshot(unitUrl, target.name).then((r) => note(`Restored snapshot to ${String(r.restoredPath)}`))
+                  .catch((err) => setError(err instanceof Error ? err.message : 'snapshot restore failed'));
+              }}
+            >
+              Restore snapshot
+            </KitButton>
+          )}
+        </div>
+      </KitDialog>
     </section>
   );
 }

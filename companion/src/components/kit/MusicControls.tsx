@@ -94,6 +94,7 @@ export function KitSongStepCard({
   bars,
   repeats,
   tempoBpm,
+  transportBpm,
   missing,
   selected,
   playing,
@@ -108,6 +109,7 @@ export function KitSongStepCard({
   bars: number;
   repeats: number;
   tempoBpm: number;
+  transportBpm?: number;
   missing?: boolean;
   selected?: boolean;
   playing?: boolean;
@@ -135,7 +137,7 @@ export function KitSongStepCard({
         {missing ? 'Missing sequence' : `${bars} bars × ${repeats}`}
       </div>
       <div className="song-step-meta">
-        {tempoBpm > 0 ? `${tempoBpm} BPM` : 'Transport BPM'}
+        {tempoBpm > 0 ? `${tempoBpm} BPM` : `Transport (${Math.round(transportBpm ?? 120)} BPM)`}
       </div>
       {children}
     </div>
@@ -170,6 +172,7 @@ export function KitArrangeBlock({
   onPointerDown,
   onPointerUp,
   onPointerLeave,
+  children,
 }: {
   widthPct: number;
   selected?: boolean;
@@ -181,6 +184,7 @@ export function KitArrangeBlock({
   onPointerDown?: React.PointerEventHandler<HTMLDivElement>;
   onPointerUp?: React.PointerEventHandler<HTMLDivElement>;
   onPointerLeave?: React.PointerEventHandler<HTMLDivElement>;
+  children?: ReactNode;
 }) {
   return (
     <div
@@ -194,7 +198,9 @@ export function KitArrangeBlock({
       onPointerDown={onPointerDown}
       onPointerUp={onPointerUp}
       onPointerLeave={onPointerLeave}
-    />
+    >
+      {children}
+    </div>
   );
 }
 
