@@ -10,6 +10,7 @@
 // F19 metronome schedule, F23 automation erase, phase3 sidecar.
 #include "wingman/wingman.hpp"
 #include "wingman/helper.hpp"
+#include "wingman/song_overlay.hpp"
 #include "wingman/remote_screen.hpp"
 #include "wingman/feedback.hpp"
 #include <cstdlib>
@@ -3280,6 +3281,75 @@ int main() {
     h.feedSurfaceRx(shiftDown, 3, 200);
     h.feedSurfaceRx(pad12, 3, 210);
     CHECK(h.surface().songComboSeq == 1, "helper: SHIFT+PAD 12 increments songComboSeq");
+
+    // Item 2: On-device 320x240 Song Arrange renderer + Piece 3 controls
+    {
+      std::vector<std::string> cmds;
+      Helper oh(hcfg);
+      uint8_t sDown[3] = {0x90, 49, 127};
+      uint8_t p12[3] = {0x99, 43, 100};
+      uint8_t sUp[3] = {0x80, 49, 0};
+      CHECK(!oh.feedOverlayControl(sDown, 3, cmds) && cmds.empty(), "overlay: shift alone passes through");
+      CHECK(oh.feedOverlayControl(p12, 3, cmds) && oh.songOverlayOpen() &&
+                cmds.size() == 1 && cmds[0] == "overlay_open",
+            "overlay: SHIFT+PAD 12 opens overlay and swallows");
+      oh.feedOverlayControl(sUp, 3, cmds);
+
+      uint8_t b1[3] = {0x90, 12, 127};
+      uint8_t b2[3] = {0x90, 13, 127};
+      uint8_t encFwd[3] = {0xB0, 100, 1};
+      uint8_t encPush[3] = {0x90, 111, 127};
+      uint8_t minusBtn[3] = {0x90, 55, 127};
+      uint8_t pad6[3] = {0x99, 38, 100};
+      uint8_t muteBtn[3] = {0x90, 43, 127};
+      uint8_t b3[3] = {0x90, 14, 127};
+      CHECK(oh.feedOverlayControl(b1, 3, cmds) && cmds[0] == "b1_toggle_view", "overlay: B1 toggles view");
+      CHECK(oh.feedOverlayControl(b2, 3, cmds) && cmds[0] == "b2_toggle_loop", "overlay: B2 toggles loop");
+      CHECK(oh.feedOverlayControl(encFwd, 3, cmds) && cmds[0] == "encoder_step 1", "overlay: encoder steps");
+      CHECK(oh.feedOverlayControl(encPush, 3, cmds) && cmds[0] == "encoder_push", "overlay: encoder push edits");
+      CHECK(oh.feedOverlayControl(minusBtn, 3, cmds) && cmds[0] == "track_nav -1", "overlay: minus navigates tracks");
+      CHECK(oh.feedOverlayControl(pad6, 3, cmds) && cmds[0] == "select_track 6", "overlay: PAD 6 selects track 6");
+      CHECK(oh.feedOverlayControl(muteBtn, 3, cmds) && cmds[0] == "mute_cell", "overlay: MUTE toggles cell mute");
+      CHECK(oh.feedOverlayControl(b3, 3, cmds) && !oh.songOverlayOpen() && cmds[0] == "b3_back",
+            "overlay: B3 closes overlay and restores pass-through");
+
+      wingman::overlay::SongOverlayState ost;
+      ost.open = true;
+      ost.selectedTrack = 2;
+      ost.playheadPos = 4.5;
+      ost.totalBars = 16;
+      ost.steps.push_back({1, 1, "Intro", 4, 1, 0, {}});
+      ost.steps.push_back({2, 2, "Verse", 4, 2, 110, {6}});
+      std::vector<uint8_t> rgba(320 * 240 * 4, 0);
+      wingman::overlay::renderSongOverlayRgba(ost, rgba.data());
+      CHECK(rgba[0] != 0 || rgba[1] != 0 || rgba[2] != 0, "overlay: 320x240 RGBA renders non-empty pixels");
+    }
+
+    // Item 3: Project .xpj load auto-parses sequences & song and loads .wmqol sidecar
+    {
+      fs::path projPath = fs::temp_directory_path() / "wingman-item3-test.xpj";
+      fs::remove(projPath);
+      fs::remove(projPath.string() + ".wmqol");
+      writeFileAtomic(projPath.string(),
+                      "{\"data\":{\"masterTempo\":128.5,\"sequences\":["
+                      "{\"index\":0,\"value\":{\"name\":\"Intro\",\"barCount\":2}},"
+                      "{\"index\":1,\"value\":{\"name\":\"Main Beat\",\"barCount\":4}}"
+                      "],\"songs\":[{\"value\":{\"steps\":["
+                      "{\"sequence\":1,\"repeats\":2},{\"sequence\":2,\"repeats\":4}"
+                      "]}}]}}");
+      StateModel projSm;
+      Json lr = runCmd(projSm, "{\"command\":\"load_project\",\"confirm\":true,\"path\":\"" +
+                                   projPath.generic_string() + "\"}");
+      Json pj = projSm.toJson();
+      CHECK(lr.getBool("ok") &&
+                pj.find("transport")->getNumber("bpm") == 128.5 &&
+                pj.find("sequences")->arr.size() == 2 &&
+                pj.find("sequences")->arr[1].getString("name") == "Main Beat" &&
+                pj.find("song")->find("steps")->arr.size() == 2 &&
+                pj.find("song")->getNumber("totalBars") == 20,
+            "item3: load_project parses .xpj BPM, sequences, and song steps");
+      fs::remove(projPath);
+    }
   }
 
   std::printf("%d checks, %d failures\n", checks, failures);

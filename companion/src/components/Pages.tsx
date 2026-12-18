@@ -218,8 +218,44 @@ export function SongPanel() {
   // Track volume slider local drag draft (one command on commit)
   const [volDrafts, setVolDrafts] = useState<Record<number, number>>({});
 
+  // Smooth live playhead position synced with service songPlayheadPos
+  const [displayBar, setDisplayBar] = useState<number>(state.songPlayheadPos);
+  const displayBarRef = useRef<number>(state.songPlayheadPos);
+  useEffect(() => {
+    displayBarRef.current = state.songPlayheadPos;
+    setDisplayBar(state.songPlayheadPos);
+  }, [state.songPlayheadPos, state.songPlayheadBar, state.songPlaying, state.loadedProjectPath]);
+
+  useEffect(() => {
+    if (!state.songPlaying || totalBars <= 0) return;
+    let raf = 0;
+    let prev = performance.now();
+    const tick = (now: number) => {
+      const dt = Math.min(0.1, (now - prev) / 1000);
+      prev = now;
+      const cur = displayBarRef.current;
+      const activeSpan = stepSpans.find((sp) => cur >= sp.startBar && cur < sp.startBar + sp.stepBars) ?? stepSpans[0];
+      const activeBpm = (activeSpan && activeSpan.step.tempoBpm > 0)
+        ? activeSpan.step.tempoBpm
+        : state.transport.bpm;
+      let next = cur + (dt * Math.max(20, activeBpm)) / 240;
+      const loopStart = effectiveBraceStart;
+      const loopEnd = effectiveBraceStart + effectiveBraceLen;
+      if (loopEnd > loopStart && next >= loopEnd) {
+        next = state.songLoopEnabled ? loopStart + ((next - loopEnd) % (loopEnd - loopStart)) : loopEnd;
+      } else if (next >= totalBars) {
+        next = state.songLoopEnabled ? 0 : totalBars;
+      }
+      displayBarRef.current = next;
+      setDisplayBar(next);
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [state.songPlaying, state.transport.bpm, state.songLoopEnabled, totalBars, stepSpans, effectiveBraceStart, effectiveBraceLen]);
+
   const playheadLeftPct = totalBars > 0
-    ? Math.max(0, Math.min(100, (state.songPlayheadBar / totalBars) * 100))
+    ? Math.max(0, Math.min(100, (displayBar / totalBars) * 100))
     : 0;
 
   return (

@@ -13,6 +13,8 @@
 #include "wingman/wingman.hpp"
 #include "wingman/helper.hpp"
 #include "wingman/feedback.hpp"
+#include "wingman/song_overlay.hpp"
+#include <dlfcn.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -584,6 +586,8 @@ bool StateModel::syncFromHelperFiles() {
   bool changed = dirtyForBroadcast_.exchange(false);
   auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
       std::chrono::system_clock::now().time_since_epoch()).count();
+  std::string pendingSidecarPath;
+  {
   std::lock_guard<std::mutex> lock(mutex_);
 
   // 1. Live pad bank letter (/tmp/wingman-pad-bank).
@@ -739,6 +743,7 @@ bool StateModel::syncFromHelperFiles() {
             songPlaying_ = false;
             songClockActive_ = false;
             songCurrentStepId_ = 0;
+            songPlayheadPos_ = static_cast<double>(songPlayheadBar_);
             stopClockUnlocked();
             changed = true;
           }
@@ -801,6 +806,62 @@ bool StateModel::syncFromHelperFiles() {
     surfaceDisconnected_ = true;
     if (padBankHeld_) padBankHeld_ = false;
     changed = true;
+  }
+
+  // 6. On-device Song Arrange overlay commands (/tmp/wingman-overlay-cmd).
+  {
+    const char* env = std::getenv("WINGMAN_OVERLAY_CMD_PATH");
+    std::string path = (env && *env) ? env : "/tmp/wingman-overlay-cmd";
+    if (FILE* f = std::fopen(path.c_str(), "r")) {
+      char line[512];
+      while (std::fgets(line, sizeof(line), f)) {
+        std::string s(line);
+        while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+        size_t sp = s.find(' ');
+        if (sp == std::string::npos) continue;
+        int64_t cmdSeq = std::strtoll(s.substr(0, sp).c_str(), nullptr, 10);
+        if (cmdSeq > lastOverlayCmdSeq_) {
+          lastOverlayCmdSeq_ = cmdSeq;
+          if (applyOverlayCommandUnlocked(s.substr(sp + 1))) {
+            changed = true;
+          }
+        }
+      }
+      std::fclose(f);
+    }
+  }
+
+  // 7. Helper passive project-load watch (/tmp/wingman-loaded-project).
+  {
+    const char* env = std::getenv("WINGMAN_LOADED_PROJECT_PATH");
+    std::string path = (env && *env) ? env : "/tmp/wingman-loaded-project";
+    if (FILE* f = std::fopen(path.c_str(), "r")) {
+      char line[1024];
+      if (std::fgets(line, sizeof(line), f)) {
+        std::string proj(line);
+        while (!proj.empty() && (proj.back() == '\n' || proj.back() == '\r')) proj.pop_back();
+        if (!proj.empty() && proj != lastHelperLoadedProject_) {
+          lastHelperLoadedProject_ = proj;
+          if (loadProjectFromFileUnlocked(proj)) {
+            pendingSidecarPath = proj + kSidecarExtension;
+            changed = true;
+          }
+        }
+      }
+      std::fclose(f);
+    }
+  }
+
+  if (changed) writeSongOverlayStateUnlocked();
+  }  // end mutex_ scope
+
+  if (!pendingSidecarPath.empty()) {
+    std::error_code ec;
+    if (std::filesystem::exists(pendingSidecarPath, ec)) {
+      loadSidecarFile(pendingSidecarPath);
+      std::lock_guard<std::mutex> lock(mutex_);
+      writeSongOverlayStateUnlocked();
+    }
   }
 
   return changed;
@@ -1197,8 +1258,428 @@ bool StateModel::sendMidiUnlocked(const MidiEvent& ev, std::string& error) {
   return midi_->send(ev, &error);
 }
 
-void StateModel::startClockUnlocked() {
+void StateModel::writeSongOverlayStateUnlocked() const {
+  wingman::overlay::SongOverlayState ost;
+  ost.open = songOverlayOpen_;
+  ost.viewMode = songOverlayView_;
+  ost.selectedTrack = std::max(1, std::min(16, songOverlaySelectedTrack_));
+  ost.scrollTrack = std::max(0, std::min(8, ost.selectedTrack - 1));
+  ost.barsAcross = songOverlayBarsAcross_;
+  ost.loopEnabled = songLoopEnabled_;
+  ost.playheadPos = songPlayheadPos_;
+  ost.totalBars = computeSongTotalBarsUnlocked();
+  ost.editField = songOverlayEditField_;
+  ost.selectedStepIdx = 0;
+
+  int braceStartStep = 0;
+  int braceSteps = 1;
+  int offset = 0;
+  for (size_t i = 0; i < song_.size(); ++i) {
+    const SongStep& st = song_[i];
+    const SequenceState* q = findSequence(st.sequence);
+    wingman::overlay::OverlayStep os;
+    os.id = st.id;
+    os.sequence = st.sequence;
+    os.bars = q ? q->bars : 4;
+    os.repeats = st.repeats;
+    os.tempoBpm = st.tempoBpm;
+    os.name = q ? q->name : ("Seq " + std::to_string(st.sequence));
+    os.cellMutes = st.cellMutes;
+    if (st.id == songSelectedStepId_) ost.selectedStepIdx = static_cast<int>(i);
+    if (offset <= songBraceStartBar_) braceStartStep = static_cast<int>(i);
+    int stepBars = os.bars * os.repeats;
+    if (songBraceLengthBars_ > 0 &&
+        offset + stepBars > songBraceStartBar_ &&
+        offset < songBraceStartBar_ + songBraceLengthBars_) {
+      braceSteps = std::max(1, static_cast<int>(i) - braceStartStep + 1);
+    }
+    offset += stepBars;
+    ost.steps.push_back(std::move(os));
+  }
+  if (songBraceLengthBars_ <= 0 && !song_.empty()) {
+    braceSteps = static_cast<int>(song_.size()) - braceStartStep;
+  }
+  ost.braceStartStep = braceStartStep;
+  ost.braceSteps = std::max(1, braceSteps);
+
+  for (int tid = 1; tid <= 16; ++tid) {
+    wingman::overlay::OverlayTrack tr;
+    tr.id = tid;
+    const TrackState* t = findTrack(tid);
+    if (t) {
+      tr.name = t->name;
+      tr.mute = t->mute;
+      tr.solo = t->solo;
+      tr.hasNotes = !t->notes.empty() || tid <= 8;
+    } else {
+      tr.name = "Track " + std::to_string(tid);
+      tr.hasNotes = false;
+    }
+    ost.tracks.push_back(std::move(tr));
+  }
+
+  const char* env = std::getenv("WINGMAN_SONG_OVERLAY_STATE_PATH");
+  std::string outPath = (env && *env) ? env : "/tmp/wingman-song-overlay-state";
+  writeFileAtomic(outPath, wingman::overlay::serializeOverlayState(ost));
+}
+
+bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
+  std::istringstream is(cmdLine);
+  std::string cmd;
+  is >> cmd;
+  if (cmd.empty()) return false;
+
+  auto findStepIdx = [&](int stepId) -> int {
+    for (size_t i = 0; i < song_.size(); ++i) {
+      if (song_[i].id == stepId) return static_cast<int>(i);
+    }
+    return song_.empty() ? -1 : 0;
+  };
+  auto stepStartBar = [&](int idx) -> int {
+    int b = 0;
+    for (int i = 0; i < idx && i < static_cast<int>(song_.size()); ++i) {
+      const SequenceState* q = findSequence(song_[i].sequence);
+      b += (q ? q->bars : 4) * std::max(1, song_[i].repeats);
+    }
+    return b;
+  };
+
+  if (cmd == "overlay_open") {
+    songOverlayOpen_ = true;
+    mpcPage_ = "song";
+    return true;
+  }
+  if (cmd == "b3_back") {
+    songOverlayOpen_ = false;
+    return true;
+  }
+  if (cmd == "b1_toggle_view") {
+    songOverlayView_ = (songOverlayView_ == "arrange") ? "list" : "arrange";
+    return true;
+  }
+  if (cmd == "b2_toggle_loop") {
+    songLoopEnabled_ = !songLoopEnabled_;
+    return true;
+  }
+  if (cmd == "shift_b1_add") {
+    int seqId = sequence_;
+    if (!findSequence(seqId) && !sequences_.empty()) seqId = sequences_.front().id;
+    SongStep st;
+    st.id = nextSongStepId_++;
+    st.sequence = seqId;
+    st.repeats = 1;
+    int idx = findStepIdx(songSelectedStepId_);
+    if (idx < 0 || song_.empty()) song_.push_back(st);
+    else song_.insert(song_.begin() + idx, st);
+    songSelectedStepId_ = st.id;
+    return true;
+  }
+  if (cmd == "shift_b2_dup") {
+    int idx = findStepIdx(songSelectedStepId_);
+    if (idx < 0) return false;
+    SongStep copy = song_[idx];
+    copy.id = nextSongStepId_++;
+    song_.insert(song_.begin() + idx + 1, copy);
+    songSelectedStepId_ = copy.id;
+    return true;
+  }
+  if (cmd == "shift_b3_del") {
+    int idx = findStepIdx(songSelectedStepId_);
+    if (idx < 0) return false;
+    song_.erase(song_.begin() + idx);
+    if (song_.empty()) songSelectedStepId_ = 0;
+    else songSelectedStepId_ = song_[std::min(idx, static_cast<int>(song_.size()) - 1)].id;
+    return true;
+  }
+  if (cmd == "encoder_step") {
+    int delta = 0;
+    is >> delta;
+    if (song_.empty()) return false;
+    int idx = findStepIdx(songSelectedStepId_);
+    if (songOverlayView_ == "edit") {
+      SongStep& st = song_[idx];
+      if (songOverlayEditField_ == 0 && !sequences_.empty()) {
+        int curSeqIdx = 0;
+        for (size_t i = 0; i < sequences_.size(); ++i)
+          if (sequences_[i].id == st.sequence) curSeqIdx = static_cast<int>(i);
+        int nextSeqIdx = (curSeqIdx + (delta >= 0 ? 1 : static_cast<int>(sequences_.size()) - 1)) %
+                         static_cast<int>(sequences_.size());
+        st.sequence = sequences_[nextSeqIdx].id;
+      } else if (songOverlayEditField_ == 1) {
+        st.repeats = std::max(1, std::min(64, st.repeats + (delta >= 0 ? 1 : -1)));
+      } else {
+        int baseBpm = st.tempoBpm > 0 ? st.tempoBpm : static_cast<int>(std::llround(bpm_));
+        st.tempoBpm = std::max(0, std::min(300, baseBpm + (delta >= 0 ? 1 : -1)));
+      }
+      return true;
+    }
+    int nextIdx = std::max(0, std::min(static_cast<int>(song_.size()) - 1, idx + (delta >= 0 ? 1 : -1)));
+    songSelectedStepId_ = song_[nextIdx].id;
+    songPlayheadBar_ = stepStartBar(nextIdx);
+    songPlayheadPos_ = static_cast<double>(songPlayheadBar_);
+    return true;
+  }
+  if (cmd == "encoder_push") {
+    if (songOverlayView_ == "edit") {
+      songOverlayEditField_ = (songOverlayEditField_ + 1) % 3;
+    } else {
+      songOverlayView_ = "edit";
+      songOverlayEditField_ = 0;
+    }
+    return true;
+  }
+  if (cmd == "shift_encoder_zoom") {
+    int delta = 0;
+    is >> delta;
+    static const int kZooms[4] = {4, 8, 16, 32};
+    int zi = 2;
+    for (int i = 0; i < 4; ++i) if (kZooms[i] == songOverlayBarsAcross_) zi = i;
+    zi = std::max(0, std::min(3, zi + (delta >= 0 ? 1 : -1)));
+    songOverlayBarsAcross_ = kZooms[zi];
+    return true;
+  }
+  if (cmd == "track_nav") {
+    int delta = 0;
+    is >> delta;
+    songOverlaySelectedTrack_ = std::max(1, std::min(16, songOverlaySelectedTrack_ + (delta >= 0 ? 1 : -1)));
+    selectedTrack_ = songOverlaySelectedTrack_;
+    return true;
+  }
+  if (cmd == "select_track") {
+    int pad = 1;
+    is >> pad;
+    songOverlaySelectedTrack_ = std::max(1, std::min(16, pad));
+    selectedTrack_ = songOverlaySelectedTrack_;
+    return true;
+  }
+  if (cmd == "mute_cell") {
+    int idx = findStepIdx(songSelectedStepId_);
+    if (idx < 0) return false;
+    SongStep& st = song_[idx];
+    int tid = songOverlaySelectedTrack_;
+    auto it = std::find(st.cellMutes.begin(), st.cellMutes.end(), tid);
+    if (it != st.cellMutes.end()) st.cellMutes.erase(it);
+    else {
+      st.cellMutes.push_back(tid);
+      std::sort(st.cellMutes.begin(), st.cellMutes.end());
+    }
+    return true;
+  }
+  if (cmd == "mute_track") {
+    if (TrackState* t = findTrack(songOverlaySelectedTrack_)) {
+      t->mute = !t->mute;
+      if (SequenceState* q = findSequence(sequence_)) q->mutes[t->id] = t->mute;
+      return true;
+    }
+    return false;
+  }
+  if (cmd == "k1_loop_from") {
+    int val = 0;
+    is >> val;
+    if (song_.empty()) return false;
+    int sIdx = (val * static_cast<int>(song_.size())) / 128;
+    sIdx = std::max(0, std::min(static_cast<int>(song_.size()) - 1, sIdx));
+    songBraceStartBar_ = stepStartBar(sIdx);
+    return true;
+  }
+  if (cmd == "k2_loop_steps") {
+    int val = 0;
+    is >> val;
+    if (song_.empty()) return false;
+    int stepsCount = std::max(1, std::min(static_cast<int>(song_.size()), 1 + (val * static_cast<int>(song_.size())) / 128));
+    int startIdx = 0;
+    int acc = 0;
+    for (size_t i = 0; i < song_.size(); ++i) {
+      if (acc >= songBraceStartBar_) { startIdx = static_cast<int>(i); break; }
+      const SequenceState* q = findSequence(song_[i].sequence);
+      acc += (q ? q->bars : 4) * std::max(1, song_[i].repeats);
+    }
+    int lenBars = 0;
+    for (int i = startIdx; i < std::min(static_cast<int>(song_.size()), startIdx + stepsCount); ++i) {
+      const SequenceState* q = findSequence(song_[i].sequence);
+      lenBars += (q ? q->bars : 4) * std::max(1, song_[i].repeats);
+    }
+    songBraceLengthBars_ = std::max(1, lenBars);
+    return true;
+  }
+  if (cmd == "k3_bars_across") {
+    int val = 0;
+    is >> val;
+    static const int kZooms[4] = {4, 8, 16, 32};
+    songOverlayBarsAcross_ = kZooms[std::max(0, std::min(3, (val * 4) / 128))];
+    return true;
+  }
+  if (cmd == "transport_play") {
+    if (song_.empty()) return false;
+    int idx = 0, stepId = song_.front().id, seqId = song_.front().sequence;
+    double stepBpm = bpm_;
+    resolveSongBarUnlocked(songPlayheadBar_, idx, stepId, seqId, stepBpm);
+    playing_ = true;
+    songPlaying_ = true;
+    songCurrentStepId_ = stepId;
+    songSelectedStepId_ = stepId;
+    songPlayheadPos_ = static_cast<double>(songPlayheadBar_);
+    lastPlaybackTrigger_ = "song";
+    loadSequenceUnlocked(seqId);
+    std::string merr;
+    MidiEvent pc; pc.kind = MidiEvent::Kind::ProgramChange; pc.channel = 0; pc.data1 = seqId - 1;
+    bool sent = sendMidiUnlocked(pc, merr);
+    MidiEvent st; st.kind = MidiEvent::Kind::Start;
+    sent = sent && sendMidiUnlocked(st, merr);
+    if (sent) {
+      clockBpm_ = stepBpm > 0 ? stepBpm : bpm_;
+      startClockUnlocked(true);
+    }
+    return true;
+  }
+  if (cmd == "transport_stop") {
+    playing_ = false;
+    songPlaying_ = false;
+    songCurrentStepId_ = 0;
+    stopClockUnlocked();
+    std::string merr;
+    MidiEvent st; st.kind = MidiEvent::Kind::Stop;
+    sendMidiUnlocked(st, merr);
+    return true;
+  }
+  return false;
+}
+
+bool StateModel::loadProjectFromFileUnlocked(const std::string& path) {
+  if (path.empty()) return false;
+  std::string raw;
+  if (!readFile(path, raw) || raw.empty()) return false;
+
+  std::string jsonText = raw;
+  // Gzipped .xpj (0x1f 0x8b): decompress dynamically via libz.so.1
+  if (raw.size() >= 2 && static_cast<unsigned char>(raw[0]) == 0x1f &&
+      static_cast<unsigned char>(raw[1]) == 0x8b) {
+    void* zlib = dlopen("libz.so.1", RTLD_LAZY);
+    if (!zlib) zlib = dlopen("libz.so", RTLD_LAZY);
+    if (!zlib) {
+      loadedProjectPath_ = path;
+      return true;
+    }
+    using GzOpenFn = void* (*)(const char*, const char*);
+    using GzReadFn = int (*)(void*, void*, unsigned);
+    using GzCloseFn = int (*)(void*);
+    auto gzOpen = reinterpret_cast<GzOpenFn>(dlsym(zlib, "gzopen"));
+    auto gzRead = reinterpret_cast<GzReadFn>(dlsym(zlib, "gzread"));
+    auto gzClose = reinterpret_cast<GzCloseFn>(dlsym(zlib, "gzclose"));
+    if (!gzOpen || !gzRead || !gzClose) {
+      dlclose(zlib);
+      loadedProjectPath_ = path;
+      return true;
+    }
+    void* gz = gzOpen(path.c_str(), "rb");
+    if (!gz) {
+      dlclose(zlib);
+      return false;
+    }
+    jsonText.clear();
+    char buf[8192];
+    int n = 0;
+    while ((n = gzRead(gz, buf, sizeof(buf))) > 0 && jsonText.size() < 8 * 1024 * 1024) {
+      jsonText.append(buf, static_cast<size_t>(n));
+    }
+    gzClose(gz);
+    dlclose(zlib);
+  }
+
+  loadedProjectPath_ = path;
+  playing_ = false;
+  songPlaying_ = false;
+  songCurrentStepId_ = 0;
   stopClockUnlocked();
+  songPlayheadBar_ = 0;
+  songPlayheadPos_ = 0.0;
+
+  Json root;
+  if (!jsonParse(jsonText, root) || !root.isObject()) {
+    return true;
+  }
+  const Json* data = root.find("data");
+  const Json& proj = (data && data->isObject()) ? *data : root;
+
+  double d = 0;
+  if (finiteNumber(proj, "masterTempo", d) || finiteNumber(proj, "bpm", d)) {
+    if (d >= 20 && d <= 300) bpm_ = d;
+  }
+
+  if (const Json* seqArr = proj.find("sequences")) {
+    if (seqArr->isArray() && !seqArr->arr.empty()) {
+      std::vector<SequenceState> parsedSeqs;
+      int maxId = 0;
+      for (size_t i = 0; i < seqArr->arr.size() && i < 128; ++i) {
+        const Json& sj = seqArr->arr[i];
+        if (!sj.isObject()) continue;
+        const Json* sv = sj.find("value");
+        const Json& sObj = (sv && sv->isObject()) ? *sv : sj;
+        SequenceState seq;
+        int64_t v = 0;
+        if (intField(sj, "index", v) || intField(sObj, "id", v))
+          seq.id = static_cast<int>(v) + (sj.has("index") ? 1 : 0);
+        else
+          seq.id = static_cast<int>(i) + 1;
+        seq.id = std::max(1, std::min(128, seq.id));
+        maxId = std::max(maxId, seq.id);
+        seq.name = sObj.getString("name", "Sequence " + std::to_string(seq.id));
+        if (seq.name.empty()) seq.name = "Sequence " + std::to_string(seq.id);
+        if (intField(sObj, "barCount", v) || intField(sObj, "bars", v))
+          seq.bars = std::max(1, std::min(64, static_cast<int>(v)));
+        else
+          seq.bars = 4;
+        parsedSeqs.push_back(std::move(seq));
+      }
+      if (!parsedSeqs.empty()) {
+        sequences_ = std::move(parsedSeqs);
+        nextSequenceId_ = maxId + 1;
+        sequence_ = sequences_.front().id;
+        sequenceBars_ = sequences_.front().bars;
+      }
+    }
+  }
+
+  // Parse stock song steps if present in .xpj (data.songs[0].steps or data.song)
+  std::vector<SongStep> parsedSong;
+  const Json* songsArr = proj.find("songs");
+  const Json* stepsArr = nullptr;
+  if (songsArr && songsArr->isArray() && !songsArr->arr.empty()) {
+    const Json& firstSong = songsArr->arr.front();
+    const Json* sv = firstSong.find("value");
+    const Json& sObj = (sv && sv->isObject()) ? *sv : firstSong;
+    stepsArr = sObj.find("steps");
+    if (!stepsArr) stepsArr = sObj.find("sequenceEntries");
+  } else if (const Json* songObj = proj.find("song")) {
+    if (songObj->isArray()) stepsArr = songObj;
+    else if (songObj->isObject()) stepsArr = songObj->find("steps");
+  }
+  if (stepsArr && stepsArr->isArray()) {
+    for (const Json& stj : stepsArr->arr) {
+      if (!stj.isObject()) continue;
+      SongStep st;
+      st.id = nextSongStepId_++;
+      int64_t v = 0;
+      if (intField(stj, "sequence", v)) st.sequence = static_cast<int>(v);
+      else if (intField(stj, "sequenceIndex", v)) st.sequence = static_cast<int>(v) + 1;
+      else continue;
+      if (intField(stj, "repeats", v) || intField(stj, "numRepeats", v))
+        st.repeats = std::max(1, std::min(64, static_cast<int>(v)));
+      if (intField(stj, "tempoBpm", v) && (v == 0 || (v >= 20 && v <= 300)))
+        st.tempoBpm = static_cast<int>(v);
+      parsedSong.push_back(std::move(st));
+    }
+  }
+  song_ = std::move(parsedSong);
+  songSelectedStepId_ = song_.empty() ? 0 : song_.front().id;
+  songBraceStartBar_ = 0;
+  songBraceLengthBars_ = 0;
+  return true;
+}
+
+void StateModel::startClockUnlocked(bool songMode) {
+  stopClockUnlocked();
+  songClockActive_ = songMode;
   clockBpm_ = bpm_;
   if (songClockActive_) {
     int idx = 0, stepId = 0, seqId = 1;
@@ -1206,6 +1687,7 @@ void StateModel::startClockUnlocked() {
     if (resolveSongBarUnlocked(songPlayheadBar_, idx, stepId, seqId, stepBpm)) {
       clockBpm_ = stepBpm > 0 ? stepBpm : bpm_;
     }
+    songPlayheadPos_ = static_cast<double>(songPlayheadBar_);
   }
   clockRun_ = true;
   auto* th = new std::thread([this]() {
@@ -1246,6 +1728,7 @@ void StateModel::startClockUnlocked() {
             double stepBpm = bpm_;
             if (resolveSongBarUnlocked(currentBar, idx, stepId, seqId, stepBpm)) {
               songPlayheadBar_ = currentBar;
+              songPlayheadPos_ = static_cast<double>(currentBar);
               songCurrentStepId_ = stepId;
               loadSequenceUnlocked(seqId);
               clockBpm_ = stepBpm > 0 ? stepBpm : bpm_;
@@ -1253,6 +1736,7 @@ void StateModel::startClockUnlocked() {
                 nextSeqToSend = seqId;
                 lastSentSeq = seqId;
               }
+              writeSongOverlayStateUnlocked();
               dirtyForBroadcast_.store(true);
             }
           }
@@ -1306,6 +1790,8 @@ void StateModel::startClockUnlocked() {
               songClockActive_ = false;
               songCurrentStepId_ = 0;
               songPlayheadBar_ = 0;
+              songPlayheadPos_ = 0.0;
+              writeSongOverlayStateUnlocked();
               dirtyForBroadcast_.store(true);
               clockRun_ = false;
             } else {
@@ -1313,6 +1799,7 @@ void StateModel::startClockUnlocked() {
               double stepBpm = bpm_;
               if (resolveSongBarUnlocked(currentBar, idx, stepId, seqId, stepBpm)) {
                 songPlayheadBar_ = currentBar;
+                songPlayheadPos_ = static_cast<double>(currentBar);
                 songCurrentStepId_ = stepId;
                 loadSequenceUnlocked(seqId);
                 clockBpm_ = stepBpm > 0 ? stepBpm : bpm_;
@@ -1320,6 +1807,7 @@ void StateModel::startClockUnlocked() {
                   nextSeqToSend = seqId;
                   lastSentSeq = seqId;
                 }
+                writeSongOverlayStateUnlocked();
                 dirtyForBroadcast_.store(true);
               }
             }
@@ -1340,6 +1828,16 @@ void StateModel::startClockUnlocked() {
             pc.channel = 0;
             pc.data1 = nextSeqToSend - 1;
             midi_->send(pc, &merr);
+          }
+        } else if (pulseInBar % 24 == 0) {
+          // Publish beat-resolution playhead progress (4 times per bar)
+          std::unique_lock<std::mutex> lk(mutex_, std::defer_lock);
+          while (clockRun_ && !lk.try_lock())
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+          if (lk.owns_lock()) {
+            songPlayheadPos_ = static_cast<double>(currentBar) + (pulseInBar / 96.0);
+            writeSongOverlayStateUnlocked();
+            dirtyForBroadcast_.store(true);
           }
         }
       }
@@ -1476,6 +1974,7 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
       // samples do not ring on. Plain MIDI, usable standalone.
       const bool all = name == "stop_all";
       playing_ = false; songPlaying_ = false; songClockActive_ = false; songCurrentStepId_ = 0;
+      songPlayheadPos_ = static_cast<double>(songPlayheadBar_);
       modelUpdated = true; reason = kTransportReason;
       stopClockUnlocked();
       std::string merr;
@@ -1890,7 +2389,12 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
       if (needConfirm()) {
         std::string p = cmd.getString("path", "");
         if (p.empty()) { ok = false; error = "path required"; }
-        else { loadedProjectPath_ = p; modelUpdated = true; }
+        else {
+          if (!loadProjectFromFileUnlocked(p)) {
+            loadedProjectPath_ = p;
+          }
+          modelUpdated = true;
+        }
       }
     } else if (name == "save_project") {
       reason = kProjectReason;
@@ -2508,6 +3012,23 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
         if (logger) logger->info("feedback cycle check: no cycle");
       }
     }
+  }
+
+  if (ok && name == "load_project") {
+    std::string scPath;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (!loadedProjectPath_.empty()) scPath = loadedProjectPath_ + kSidecarExtension;
+    }
+    std::error_code ec;
+    if (!scPath.empty() && std::filesystem::exists(scPath, ec)) {
+      loadSidecarFile(scPath);
+    }
+  }
+
+  if (modelUpdated) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    writeSongOverlayStateUnlocked();
   }
 
   Json resp = Json::makeObject();

@@ -26,6 +26,7 @@ add_library(wingman_core STATIC
   src/server.cpp
   src/midi.cpp
   src/remote_screen.cpp
+  src/song_overlay.cpp
   src/helper.cpp)
 set_target_properties(wingman_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(wingman_core PUBLIC include)
@@ -49,7 +50,7 @@ target_link_libraries(wingmanqol PRIVATE wingman_core)
 # surface bytes pass-through; injection gated by fingerprint +
 # flag + measured ID + watchdog heartbeat, forced off by the
 # supervisor environment in the capture build.
-add_library(wingman-helper SHARED src/helper.cpp src/helper_shim.cpp)
+add_library(wingman-helper SHARED src/helper.cpp src/helper_shim.cpp src/song_overlay.cpp)
 target_include_directories(wingman-helper PUBLIC include)
 target_link_libraries(wingman-helper PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
 

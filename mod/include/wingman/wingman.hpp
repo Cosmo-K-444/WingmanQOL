@@ -687,6 +687,14 @@ class StateModel {
   int songBraceStartBar_ = 0;   // Whole-song loop brace start bar (0-based)
   int songBraceLengthBars_ = 0; // Whole-song loop brace length in bars (0 = full song)
   int songPlayheadBar_ = 0;     // Current placed/playing bar (0-based, bar-snapped)
+  double songPlayheadPos_ = 0.0; // Continuous bar+beat position during playback
+  bool songOverlayOpen_ = false;
+  std::string songOverlayView_ = "arrange";  // arrange | list | edit
+  int songOverlayBarsAcross_ = 16;
+  int songOverlaySelectedTrack_ = 1;
+  int songOverlayEditField_ = 0;
+  int64_t lastOverlayCmdSeq_ = 0;
+  std::string lastHelperLoadedProject_;
   std::string sidecarSyncStatus_ = "none";  // ok | mismatch | missing_fingerprint | damaged | none
   std::string sidecarSyncWarning_;
   std::string sidecarFingerprint_;
@@ -756,7 +764,7 @@ class StateModel {
   std::atomic<bool> clockRun_{false};
   std::atomic<double> clockBpm_{120};
   void* clockThread_ = nullptr;
-  void startClockUnlocked();
+  void startClockUnlocked(bool songMode = false);
   void stopClockUnlocked();
   bool sendMidiUnlocked(const MidiEvent& ev, std::string& error);
   Json midiToJsonUnlocked() const;
@@ -808,6 +816,10 @@ class StateModel {
   bool resolveSongBarUnlocked(int bar, int& stepIdx, int& stepId, int& seqId,
                               double& stepBpm) const;
   std::string computeProjectFingerprintUnlocked() const;
+  bool readFromSidecarUnlocked(const Sidecar& sidecar, std::string* error = nullptr);
+  bool loadProjectFromFileUnlocked(const std::string& path);
+  void writeSongOverlayStateUnlocked() const;
+  bool applyOverlayCommandUnlocked(const std::string& cmdLine);
   // Copy live bars/mutes into the current sequence entry (F17/F18).
   void syncCurrentSequenceUnlocked();
   // Switch to a sequence entry: bars + mutes recall (F17/F18).

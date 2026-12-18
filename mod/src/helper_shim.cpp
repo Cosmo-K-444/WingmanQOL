@@ -45,6 +45,7 @@
 //      watchdog so held controls release on disconnect.
 #define _GNU_SOURCE
 #include "wingman/helper.hpp"
+#include "wingman/song_overlay.hpp"
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -1085,6 +1086,105 @@ void feedPowerTx(const uint8_t* data, size_t len) {
   } catch (...) {}
 }
 
+int64_t g_overlayCmdSeq = 0;
+std::string g_lastLoadedProj;
+
+void noteProjectOpen(int fd, const char* path) {
+  if (fd < 0 || !path || g_inHook) return;
+  try {
+    std::string p(path);
+    if (p.size() < 5) return;
+    std::string low = p;
+    for (char& ch : low) {
+      if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    auto endsWith = [&](const char* ext) {
+      size_t el = strlen(ext);
+      return low.size() >= el && low.compare(low.size() - el, el, ext) == 0;
+    };
+    if (!endsWith(".xpj") && !endsWith(".mpcsample")) return;
+    if (low.find("wingman-decoy.xpj") != std::string::npos ||
+        low.find("tempprojects") != std::string::npos ||
+        low.find(".wmqol") != std::string::npos) return;
+    std::lock_guard<std::mutex> lock(g_powerMu);
+    if (p == g_lastLoadedProj) return;
+    g_lastLoadedProj = p;
+    const char* env = getenv("WINGMAN_LOADED_PROJECT_PATH");
+    std::string outPath = (env && *env) ? env : "/tmp/wingman-loaded-project";
+    std::string tmp = outPath + ".tmp";
+    auto realOpen = realFn<OpenFn>("open");
+    auto realWrite = realFn<WriteFn>("write");
+    auto realClose = realFn<CloseFn>("close");
+    int wfd = realOpen(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (wfd < 0) return;
+    std::string line = p + "\n";
+    realWrite(wfd, line.data(), line.size());
+    realClose(wfd);
+    rename(tmp.c_str(), outPath.c_str());
+  } catch (...) {}
+}
+
+void refreshOverlayDisplay() {
+  try {
+    const char* env = getenv("WINGMAN_SONG_OVERLAY_STATE_PATH");
+    std::string statePath = (env && *env) ? env : "/tmp/wingman-song-overlay-state";
+    auto realOpen = realFn<OpenFn>("open");
+    auto realRead = realFn<ReadFn>("read");
+    auto realClose = realFn<CloseFn>("close");
+    int sfd = realOpen(statePath.c_str(), O_RDONLY);
+    if (sfd < 0) return;
+    std::string text;
+    char buf[1024];
+    ssize_t n;
+    while ((n = realRead(sfd, buf, sizeof(buf))) > 0)
+      text.append(buf, static_cast<size_t>(n));
+    realClose(sfd);
+    wingman::overlay::SongOverlayState ost;
+    if (!wingman::overlay::parseOverlayState(text, ost)) return;
+    if (!ost.open) return;
+    std::vector<uint8_t> rgba(
+        static_cast<size_t>(wingman::overlay::kWidth) *
+        static_cast<size_t>(wingman::overlay::kHeight) * 4u, 0);
+    wingman::overlay::renderSongOverlayRgba(ost, rgba.data());
+    wingman::overlay::blitRgbaToFb0(rgba.data());
+  } catch (...) {}
+}
+
+bool handleOverlayRx(const uint8_t* data, size_t len) {
+  if (g_inHook || !data || len == 0) return false;
+  try {
+    std::vector<std::string> cmds;
+    bool swallow = false;
+    bool overlayNowOpen = false;
+    {
+      std::lock_guard<std::mutex> lock(g_powerMu);
+      swallow = helper().feedOverlayControl(data, len, cmds);
+      overlayNowOpen = helper().songOverlayOpen();
+    }
+    if (!cmds.empty()) {
+      const char* env = getenv("WINGMAN_OVERLAY_CMD_PATH");
+      std::string cmdPath = (env && *env) ? env : "/tmp/wingman-overlay-cmd";
+      auto realOpen = realFn<OpenFn>("open");
+      auto realWrite = realFn<WriteFn>("write");
+      auto realClose = realFn<CloseFn>("close");
+      int cfd = realOpen(cmdPath.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+      if (cfd >= 0) {
+        std::string out;
+        for (const auto& c : cmds) {
+          ++g_overlayCmdSeq;
+          out += std::to_string(g_overlayCmdSeq) + " " + c + "\n";
+        }
+        realWrite(cfd, out.data(), out.size());
+        realClose(cfd);
+      }
+    }
+    if (overlayNowOpen) refreshOverlayDisplay();
+    return swallow;
+  } catch (...) {
+    return false;
+  }
+}
+
 }  // namespace
 
 extern "C" {
@@ -1114,6 +1214,7 @@ int open(const char* path, int flags, ...) {
   int fd = (flags & (O_CREAT | O_TMPFILE)) ? real(path, flags, mode)
                                            : real(path, flags);
   trackSurface(fd, path);
+  noteProjectOpen(fd, path);
   return fd;
 }
 
@@ -1127,6 +1228,7 @@ int openat(int dirfd, const char* path, int flags, ...) {
   int fd = (flags & (O_CREAT | O_TMPFILE)) ? real(dirfd, path, flags, mode)
                                            : real(dirfd, path, flags);
   trackSurface(fd, path);
+  noteProjectOpen(fd, path);
   return fd;
 }
 
@@ -1142,6 +1244,7 @@ int open64(const char* path, int flags, ...) {
   int fd = (flags & (O_CREAT | O_TMPFILE)) ? real(path, flags, mode)
                                            : real(path, flags);
   trackSurface(fd, path);
+  noteProjectOpen(fd, path);
   return fd;
 }
 int openat64(int dirfd, const char* path, int flags, ...) {
@@ -1154,6 +1257,7 @@ int openat64(int dirfd, const char* path, int flags, ...) {
   int fd = (flags & (O_CREAT | O_TMPFILE)) ? real(dirfd, path, flags, mode)
                                            : real(dirfd, path, flags);
   trackSurface(fd, path);
+  noteProjectOpen(fd, path);
   return fd;
 }
 int __open_2(const char* path, int flags) {
@@ -1319,6 +1423,11 @@ ssize_t read(int fd, void* buf, size_t count) {
                static_cast<size_t>(n));
     feedPowerRx(static_cast<const uint8_t*>(buf),
                 static_cast<size_t>(n));
+    if (handleOverlayRx(static_cast<const uint8_t*>(buf),
+                        static_cast<size_t>(n))) {
+      errno = EAGAIN;
+      return -1;
+    }
   }
   return n;
 }

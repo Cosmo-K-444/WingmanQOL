@@ -1010,7 +1010,90 @@ class Helper {
     return bankTag;
   }
 
+  bool songOverlayOpen() const { return songOverlayOpen_; }
+  void setSongOverlayOpen(bool v) { songOverlayOpen_ = v; }
+
+  // Locked Piece 3 on-device Song Arrange overlay controls.
+  // Returns true when the bytes should be swallowed from stock
+  // (either SHIFT+PAD 12 opening the overlay, or any control while open).
+  bool feedOverlayControl(const uint8_t* data, size_t len,
+                          std::vector<std::string>& outCmds) {
+    outCmds.clear();
+    auto events = parseSurfaceEvents(data, len);
+    bool swallow = songOverlayOpen_;
+    for (const SurfaceEvent& e : events) {
+      uint8_t kind = e.status & 0xF0;
+      uint8_t ch = e.status & 0x0F;
+      bool shift = surface_.shiftHeldSurface || shiftHeld_;
+      if (kind == 0x90 || kind == 0x80) {
+        bool pressed = (kind == 0x90 && e.data2 > 0);
+        int note = static_cast<int>(e.data1);
+        if (ch == 0 && note == kShiftNote) {
+          surface_.shiftHeldSurface = pressed;
+          continue;
+        }
+        if (!songOverlayOpen_) {
+          if (ch == kPadChannel && pressed &&
+              padForMeasuredNote(note) == 12 && shift) {
+            songOverlayOpen_ = true;
+            swallow = true;
+            outCmds.push_back("overlay_open");
+          }
+          continue;
+        }
+        swallow = true;
+        if (!pressed) continue;
+        if (ch == 0) {
+          if (note == measuredButtonNote("b1"))
+            outCmds.push_back(shift ? "shift_b1_add" : "b1_toggle_view");
+          else if (note == measuredButtonNote("b2"))
+            outCmds.push_back(shift ? "shift_b2_dup" : "b2_toggle_loop");
+          else if (note == measuredButtonNote("b3")) {
+            if (shift) outCmds.push_back("shift_b3_del");
+            else {
+              songOverlayOpen_ = false;
+              outCmds.push_back("b3_back");
+            }
+          } else if (note == measuredButtonNote("minus"))
+            outCmds.push_back("track_nav -1");
+          else if (note == measuredButtonNote("plus"))
+            outCmds.push_back("track_nav 1");
+          else if (note == measuredButtonNote("encoder_push"))
+            outCmds.push_back("encoder_push");
+          else if (note == measuredButtonNote("mute"))
+            outCmds.push_back(shift ? "mute_track" : "mute_cell");
+          else if (note == measuredButtonNote("play"))
+            outCmds.push_back("transport_play");
+          else if (note == measuredButtonNote("stop"))
+            outCmds.push_back("transport_stop");
+        } else if (ch == kPadChannel) {
+          int pad = padForMeasuredNote(note);
+          if (pad >= 1 && pad <= 16)
+            outCmds.push_back("select_track " + std::to_string(pad));
+        }
+      } else if (kind == 0xB0 && songOverlayOpen_ && ch == 0) {
+        swallow = true;
+        int cc = static_cast<int>(e.data1);
+        int val = static_cast<int>(e.data2);
+        if (cc == measuredControlNumber("k1"))
+          outCmds.push_back("k1_loop_from " + std::to_string(val));
+        else if (cc == measuredControlNumber("k2"))
+          outCmds.push_back("k2_loop_steps " + std::to_string(val));
+        else if (cc == measuredControlNumber("k3"))
+          outCmds.push_back("k3_bars_across " + std::to_string(val));
+        else if (cc == kEncoderControl) {
+          int delta = (val >= 64) ? -1 : 1;
+          outCmds.push_back(
+              std::string(shift ? "shift_encoder_zoom " : "encoder_step ") +
+              std::to_string(delta));
+        }
+      }
+    }
+    return swallow;
+  }
+
  private:
+  bool songOverlayOpen_ = false;
   struct Held { uint8_t status; int note; int64_t releaseDueMs; };
   Config cfg_;
   std::vector<uint8_t> queue_;

@@ -381,6 +381,7 @@ Json StateModel::songToJsonUnlocked() const {
   song.set("next", Json::makeNumber(nextId));
   song.set("selected", Json::makeNumber(songSelectedStepId_));
   song.set("playheadBar", Json::makeNumber(songPlayheadBar_));
+  song.set("playheadPos", Json::makeNumber(songPlayheadPos_));
   song.set("loopEnabled", Json::makeBool(songLoopEnabled_));
   song.set("braceStartBar", Json::makeNumber(songBraceStartBar_));
   song.set("braceLengthBars", Json::makeNumber(songBraceLengthBars_));
@@ -1646,6 +1647,7 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
       songCurrentStepId_ = 0;
       songSelectedStepId_ = 0;
       songPlayheadBar_ = 0;
+      songPlayheadPos_ = 0.0;
       songBraceStartBar_ = 0;
       songBraceLengthBars_ = 0;
     } else if (name == "set_song_loop") {
@@ -1681,6 +1683,7 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
                         ? std::max(0, std::min(static_cast<int>(bar), totalBars - 1))
                         : 0;
       songPlayheadBar_ = clamped;
+      songPlayheadPos_ = static_cast<double>(clamped);
       int idx = 0, stepId = 0, seqId = 1;
       double stepBpm = bpm_;
       if (resolveSongBarUnlocked(clamped, idx, stepId, seqId, stepBpm)) {
@@ -1718,6 +1721,7 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
                          ? std::max(0, std::min(static_cast<int>(startBarArg), totalBars - 1))
                          : 0;
       songPlayheadBar_ = startBar;
+      songPlayheadPos_ = static_cast<double>(startBar);
       int idx = 0, stepId = song_.front().id, seqId = song_.front().sequence;
       double stepBpm = bpm_;
       resolveSongBarUnlocked(startBar, idx, stepId, seqId, stepBpm);
@@ -1736,9 +1740,8 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
         bool startSent = pcSent && sendMidiUnlocked(start, merr);
         if (startSent) {
           applied = true;
-          songClockActive_ = true;
           clockBpm_ = stepBpm > 0 ? stepBpm : bpm_;
-          startClockUnlocked();
+          startClockUnlocked(true);
           reason = "song playback started via ALSA MIDI Program Change + Start/24 PPQN clock sequencer";
         } else {
           songClockActive_ = false;
@@ -1849,8 +1852,10 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
         songBraceStartBar_ = static_cast<int>(lv);
       if (cmd.has("braceLengthBars") && intField(cmd, "braceLengthBars", lv) && lv >= 0)
         songBraceLengthBars_ = static_cast<int>(lv);
-      if (cmd.has("playheadBar") && intField(cmd, "playheadBar", lv) && lv >= 0)
+      if (cmd.has("playheadBar") && intField(cmd, "playheadBar", lv) && lv >= 0) {
         songPlayheadBar_ = static_cast<int>(lv);
+        songPlayheadPos_ = static_cast<double>(songPlayheadBar_);
+      }
       if (cmd.has("selected") && intField(cmd, "selected", lv) && lv >= 0)
         songSelectedStepId_ = static_cast<int>(lv);
     } else if (name == "add_song_step") {

@@ -453,6 +453,11 @@ export const useStore = create<Store>((set, get) => ({
     if (s.autoFollowMpc && state.mpcPage !== s.state.mpcPage && state.companionPage !== state.mpcPage) {
       state.companionPage = state.mpcPage;
     }
+    if (state.loadedProjectPath !== s.state.loadedProjectPath) {
+      sidecarHistoryHydrated = false;
+      if (state.song.length === 0) state.songSelected = 0;
+      else if (!state.song.some((st) => st.id === state.songSelected)) state.songSelected = state.song[0].id;
+    }
     const rawObj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
     let undoPatch: Partial<{ undoStack: UndoEntry[]; redoStack: UndoEntry[] }> = {};
     if (state.sidecarSyncStatus === 'mismatch' || state.sidecarSyncStatus === 'missing_fingerprint' || state.sidecarSyncStatus === 'damaged') {
@@ -1413,6 +1418,7 @@ export const useStore = create<Store>((set, get) => ({
     const snapped = Math.max(0, Math.floor(bar));
     void get().command({ type: 'seek_song_playhead', bar: snapped }, (s) => {
       s.songPlayheadBar = snapped;
+      s.songPlayheadPos = snapped;
       let offset = 0;
       for (const st of s.song) {
         const q = s.sequences.find((x) => x.id === st.sequence);
@@ -1435,7 +1441,7 @@ export const useStore = create<Store>((set, get) => ({
   },
   clearSong: () => {
     void get().command({ type: 'clear_song', confirm: true }, (s) => {
-      s.song = []; s.songPlaying = false; s.songSelected = 0; s.songPlayheadBar = 0;
+      s.song = []; s.songPlaying = false; s.songSelected = 0; s.songPlayheadBar = 0; s.songPlayheadPos = 0;
       s.songBraceStartBar = 0; s.songBraceLengthBars = 0;
       return s;
     });
@@ -1464,13 +1470,13 @@ export const useStore = create<Store>((set, get) => ({
         state.metronome.countInBars, state.metronome.volume);
     }
     void get().command({ type: 'play_song', startBar }, (s) => {
-      s.transport.playing = true; s.songPlaying = true; s.songPlayheadBar = startBar; return s;
+      s.transport.playing = true; s.songPlaying = true; s.songPlayheadBar = startBar; s.songPlayheadPos = startBar; return s;
     });
   },
   stopSong: () => {
     stopClickPreview();
     void get().command({ type: 'stop' }, (s) => {
-      s.transport.playing = false; s.songPlaying = false; s.songCurrent = 0; return s;
+      s.transport.playing = false; s.songPlaying = false; s.songCurrent = 0; s.songPlayheadPos = s.songPlayheadBar; return s;
     });
   },
   setMutes: (mutes) => {

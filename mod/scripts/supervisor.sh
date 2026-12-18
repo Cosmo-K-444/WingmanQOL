@@ -74,6 +74,17 @@ wm_log "$MOD_DIR" "stock hash=${STOCK_HASH:-unreadable} firmware=$FIRMWARE"
 
 # 2. Badge toggle proof + splash marker (WingmanQOL only).
 mkdir -p "$MOD_DIR/logs"
+{
+  echo "=== WingmanQOL display probe $(date 2>/dev/null || echo unknown) ==="
+  ls -la /dev/fb* /dev/dri/* 2>&1 || true
+  for f in /sys/class/graphics/fb0/virtual_size /sys/class/graphics/fb0/bits_per_pixel /sys/class/graphics/fb0/stride /sys/class/graphics/fb0/modes; do
+    if [ -r "$f" ]; then printf "%s=%s\n" "$f" "$(cat "$f" 2>/dev/null || true)"; fi
+  done
+  if command -v ldd >/dev/null 2>&1 && [ -e "$STOCK_APP" ]; then
+    echo "--- ldd graphics ---"
+    ldd "$STOCK_APP" 2>&1 | grep -iE 'egl|gles|drm|gl|qt|sdl|fb|wayland|directfb' || true
+  fi
+} > "$MOD_DIR/logs/display-probe.txt" 2>&1 || true
 printf 'WingmanQOL starting, firmware %s\n' "$FIRMWARE" > "$MOD_DIR/splash.marker"
 badge=$(wm_setting_value "$MOD_DIR/settings.conf" 'overlay\.badge')
 wm_log "$MOD_DIR" "overlay badge ${badge:-true}"

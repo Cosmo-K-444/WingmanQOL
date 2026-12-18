@@ -308,6 +308,7 @@ export interface UnitState {
   songNext: number;
   songSelected: number;
   songPlayheadBar: number;
+  songPlayheadPos: number;
   songLoopEnabled: boolean;
   songBraceStartBar: number;
   songBraceLengthBars: number;
@@ -798,6 +799,7 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
     songNext: Math.max(0, Math.round(num(rec(s.song).next, fallback?.songNext ?? 0))),
     songSelected: Math.max(0, Math.round(num(rec(s.song).selected, fallback?.songSelected ?? 0))),
     songPlayheadBar: Math.max(0, Math.round(num(rec(s.song).playheadBar, fallback?.songPlayheadBar ?? 0))),
+    songPlayheadPos: Math.max(0, num(rec(s.song).playheadPos, num(rec(s.song).playheadBar, fallback?.songPlayheadPos ?? 0))),
     songLoopEnabled: bool(rec(s.song).loopEnabled, fallback?.songLoopEnabled ?? true),
     songBraceStartBar: Math.max(0, Math.round(num(rec(s.song).braceStartBar, fallback?.songBraceStartBar ?? 0))),
     songBraceLengthBars: Math.max(0, Math.round(num(rec(s.song).braceLengthBars, fallback?.songBraceLengthBars ?? 0))),
