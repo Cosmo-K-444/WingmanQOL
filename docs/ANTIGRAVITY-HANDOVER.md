@@ -19,6 +19,8 @@ OpenCode 0.3.34 commit: f3aeb8661df531c9d1a5f42f8b38183a2bd9c86b
 ## Kramer standing rules
 
 - No merge into main until Kramer says exact words: merge into main.
+- Song UI walk decisions items 1 to 7 recorded in unknown list, 18 Dec 2026.
+- Item 8 onward still open. Left click Arrange cell in item 2 still open.
 - No install without separate exact go-ahead.
 - Building is not installing.
 - Only literal go ahead authorises build/change/install of named scope.
@@ -44,16 +46,20 @@ OpenCode 0.3.34 commit: f3aeb8661df531c9d1a5f42f8b38183a2bd9c86b
 
 ## Read first
 
-1. docs/DECISIONS-20261218.md
-2. docs/handover/PAGE-CONTROL-TABLES.txt
-3. docs/handover/FEEDBACK-LOOP-DETECTION-SPEC.txt
-4. docs/handover/HTTP-7411-REMOVAL-SPEC.txt
-5. docs/handover/REMOTE-SCREEN-SETTINGS-PATH-SPEC.txt
-6. docs/handover/INTERNAL-MEMORY-PATH-SPEC.txt
-7. docs/handover/STATUS-0.3.35.md
-8. docs/handover/LESSONS-SUMMARY.md
-9. docs/NEXT-BUILD.md
-10. docs/INSTALL.md
+1. docs/handover/SONG-UI-ANTIGRAVITY-WORK.md
+2. docs/handover/SONG-UI-VERIFICATION.md
+3. docs/handover/SONG-UI-UNKNOWN-BLOCKS.md
+4. docs/handover/song-ui-mockup/Song Panel Mockup.html
+5. docs/DECISIONS-20261218.md
+6. docs/handover/PAGE-CONTROL-TABLES.txt
+7. docs/handover/FEEDBACK-LOOP-DETECTION-SPEC.txt
+8. docs/handover/HTTP-7411-REMOVAL-SPEC.txt
+9. docs/handover/REMOTE-SCREEN-SETTINGS-PATH-SPEC.txt
+10. docs/handover/INTERNAL-MEMORY-PATH-SPEC.txt
+11. docs/handover/STATUS-0.3.35.md
+12. docs/handover/LESSONS-SUMMARY.md
+13. docs/NEXT-BUILD.md
+14. docs/INSTALL.md
 
 ## Current status plain
 
@@ -111,3 +117,21 @@ Key decisions: Rubber Band warp main plus Signalsmith fallback; on-unit stems Sp
 - Zip entries must use forward slash paths only.
 - Before reporting build ready, scan staging and zip text files for CR bytes and scan zip entries for backslash. Report scan result in build report.
 - 0.3.36 boot failed no logo from CRLF scripts/configs and pin mismatch; after LF/pin fixes rebooted with logo, API modVersion 0.3.36 connected true firmware 1.4.0.8.
+
+
+## Song UI work pack, 18 Dec 2026
+
+- Song UI work for Antigravity is in `docs/handover/SONG-UI-ANTIGRAVITY-WORK.md`.
+- Step-by-step verification is in `docs/handover/SONG-UI-VERIFICATION.md`.
+- Unknown, block, and Kramer decision list is in `docs/handover/SONG-UI-UNKNOWN-BLOCKS.md`.
+- Mockup HTML and PNG are in `docs/handover/song-ui-mockup/`.
+- Muse must not make any Wingman build going forward.
+- Antigravity builds only when Kramer separately instructs Antigravity.
+- Antigravity must not decide scope, order, optional items, or unknown routes.
+- Standing instruction: do not add text or comments on your own.
+- Song mockup hint texts are mouseover tooltips on Song, Selected step, and Arrange titles.
+- No Hold or Hold off in Song UI. Drag handle alone, not a button.
+- Local clone history is old diverged history after GitHub identity rewrite.
+- Refresh or re-clone before Antigravity starts.
+- No commit without Kramer go ahead for that commit.
+- No merge into main until Kramer says exact words: merge into main.
