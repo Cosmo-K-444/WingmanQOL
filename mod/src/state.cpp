@@ -516,6 +516,10 @@ Json StateModel::toJson() const {
   state.set("midi", midiToJsonUnlocked());
   state.set("mod", mod);
   state.set("loadedProjectPath", Json::makeString(loadedProjectPath_));
+  state.set("sidecarSyncStatus", Json::makeString(sidecarSyncStatus_));
+  state.set("sidecarSyncWarning", Json::makeString(sidecarSyncWarning_));
+  state.set("projectFingerprint", Json::makeString(computeProjectFingerprintUnlocked()));
+  state.set("companionUndoHistory", companionUndoHistory_);
   state.set("wingman0336", wingman0336ToJsonUnlocked());
   state.set("blackbox", blackBoxSummaryUnlocked());
   if (wingman0336_.has("jobs") && wingman0336_.find("jobs")->isArray())
@@ -577,7 +581,7 @@ Json StateModel::surfaceToJsonUnlocked() const {
 }
 
 bool StateModel::syncFromHelperFiles() {
-  bool changed = false;
+  bool changed = dirtyForBroadcast_.exchange(false);
   auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
       std::chrono::system_clock::now().time_since_epoch()).count();
   std::lock_guard<std::mutex> lock(mutex_);
@@ -678,6 +682,7 @@ bool StateModel::syncFromHelperFiles() {
       uint32_t unmeasuredMask = 0;
       bool cc19Seen = false;
       int unknownCc = -1, unknownCcValue = -1, unknownCcCount = 0;
+      int64_t stopPressSeq = 0, songComboSeq = 0;
       std::string ledsVal, padsVal;
       while (std::fgets(line, sizeof(line), f)) {
         std::string s(line);
@@ -694,6 +699,8 @@ bool StateModel::syncFromHelperFiles() {
         else if (k == "unmeasuredMask") unmeasuredMask = static_cast<uint32_t>(std::strtoul(v.c_str(), nullptr, 10));
         else if (k == "cc19Seen") cc19Seen = (std::atoi(v.c_str()) != 0);
         else if (k == "unknownCc") std::sscanf(v.c_str(), "%d,%d,%d", &unknownCc, &unknownCcValue, &unknownCcCount);
+        else if (k == "stopPressSeq") stopPressSeq = std::strtoll(v.c_str(), nullptr, 10);
+        else if (k == "songComboSeq") songComboSeq = std::strtoll(v.c_str(), nullptr, 10);
         else if (k == "leds") ledsVal = v;
         else if (k == "pads") padsVal = v;
       }
@@ -720,6 +727,32 @@ bool StateModel::syncFromHelperFiles() {
         lastUnknownCc_ = unknownCc;
         lastUnknownCcValue_ = unknownCcValue;
         unknownCcCount_ = unknownCcCount;
+        // Pass-through telemetry sync: physical STOP stops Wingman playback;
+        // SHIFT+PAD 12 updates mpcPage to "song" for Follow-unit.
+        if (!stopPressBaselineSet_) {
+          lastStopPressSeq_ = stopPressSeq;
+          stopPressBaselineSet_ = true;
+        } else if (stopPressSeq > lastStopPressSeq_) {
+          lastStopPressSeq_ = stopPressSeq;
+          if (playing_ || songPlaying_) {
+            playing_ = false;
+            songPlaying_ = false;
+            songClockActive_ = false;
+            songCurrentStepId_ = 0;
+            stopClockUnlocked();
+            changed = true;
+          }
+        }
+        if (!songComboBaselineSet_) {
+          lastSongComboSeq_ = songComboSeq;
+          songComboBaselineSet_ = true;
+        } else if (songComboSeq > lastSongComboSeq_) {
+          lastSongComboSeq_ = songComboSeq;
+          if (mpcPage_ != "song") {
+            mpcPage_ = "song";
+            changed = true;
+          }
+        }
         surfaceLeds_.clear();
         size_t pos = 0;
         while (pos < ledsVal.size()) {
@@ -1012,13 +1045,94 @@ bool StateModel::loadPhase2Json(const Json& phase2, std::string* error) {
   return true;
 }
 
+std::string StateModel::computeProjectFingerprintUnlocked() const {
+  // Deterministic FNV-1a 64-bit digest over the exact readable project facts:
+  // loadedProjectPath, transport BPM, sequenceBars, every sequence (id, name, bars),
+  // and every track (id, name, sample, notes.size).
+  uint64_t h = 14695981039346656037ULL;
+  auto mixBytes = [&](const void* data, size_t n) {
+    const auto* p = static_cast<const unsigned char*>(data);
+    for (size_t i = 0; i < n; ++i) {
+      h ^= p[i];
+      h *= 1099511628211ULL;
+    }
+    h ^= 0xff;
+    h *= 1099511628211ULL;
+  };
+  auto mixStr = [&](const std::string& s) { mixBytes(s.data(), s.size()); };
+  auto mixInt = [&](int64_t v) { mixBytes(&v, sizeof(v)); };
+
+  mixStr(loadedProjectPath_);
+  mixInt(static_cast<int64_t>(std::llround(bpm_ * 100.0)));
+  mixInt(sequenceBars_);
+  mixInt(static_cast<int64_t>(sequences_.size()));
+  for (const SequenceState& seq : sequences_) {
+    mixInt(seq.id);
+    mixStr(seq.name);
+    mixInt(seq.bars);
+  }
+  mixInt(static_cast<int64_t>(tracks_.size()));
+  for (const TrackState& t : tracks_) {
+    mixInt(t.id);
+    mixStr(t.name);
+    mixStr(t.sample);
+    mixInt(static_cast<int64_t>(t.notes.size()));
+  }
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "wmqol-fp-v1:%016llx",
+                static_cast<unsigned long long>(h));
+  return std::string(buf);
+}
+
+int StateModel::computeSongTotalBarsUnlocked() const {
+  int total = 0;
+  for (const SongStep& st : song_) {
+    const SequenceState* q = findSequence(st.sequence);
+    if (q) total += q->bars * std::max(1, st.repeats);
+  }
+  return total;
+}
+
+bool StateModel::resolveSongBarUnlocked(int bar, int& stepIdx, int& stepId,
+                                         int& seqId, double& stepBpm) const {
+  if (song_.empty()) return false;
+  int clamped = std::max(0, bar);
+  int offset = 0;
+  for (size_t i = 0; i < song_.size(); ++i) {
+    const SongStep& st = song_[i];
+    const SequenceState* q = findSequence(st.sequence);
+    int bars = (q ? q->bars : 0) * std::max(1, st.repeats);
+    if (bars > 0 && clamped < offset + bars) {
+      stepIdx = static_cast<int>(i);
+      stepId = st.id;
+      seqId = st.sequence;
+      stepBpm = st.tempoBpm > 0 ? static_cast<double>(st.tempoBpm) : bpm_;
+      return true;
+    }
+    offset += bars;
+  }
+  // Fallback to last step with known sequence if bar >= totalBars
+  for (size_t i = song_.size(); i > 0; --i) {
+    const SongStep& st = song_[i - 1];
+    stepIdx = static_cast<int>(i - 1);
+    stepId = st.id;
+    seqId = st.sequence;
+    stepBpm = st.tempoBpm > 0 ? static_cast<double>(st.tempoBpm) : bpm_;
+    return true;
+  }
+  return false;
+}
+
 void StateModel::writeToSidecar(Sidecar& sidecar) const {
-  // Only the phase2/phase3/wingman0336 keys are touched: unknown sidecar fields
-  // are preserved verbatim.
+  // Only the phase2/phase3/wingman0336/fingerprint/undo keys are touched:
+  // unknown sidecar fields are preserved verbatim.
   sidecar.doc().set("phase2", phase2ToJson());
   sidecar.doc().set("phase3", phase3ToJson());
   std::lock_guard<std::mutex> lock(mutex_);
   sidecar.doc().set("wingman0336", wingman0336ToJsonUnlocked());
+  sidecar.doc().set("projectFingerprint",
+                    Json::makeString(computeProjectFingerprintUnlocked()));
+  sidecar.doc().set("companionUndoHistory", companionUndoHistory_);
 }
 bool StateModel::readFromSidecar(const Sidecar& sidecar, std::string* error) {
   const Json* phase2 = sidecar.doc().find("phase2");
@@ -1028,10 +1142,50 @@ bool StateModel::readFromSidecar(const Sidecar& sidecar, std::string* error) {
     if (error) *error = "sidecar has no phase2 model";
     return false;
   }
+  std::string expectedFp;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    expectedFp = computeProjectFingerprintUnlocked();
+  }
+  const Json* fpVal = sidecar.doc().find("projectFingerprint");
+  std::string sidecarFp = (fpVal && fpVal->isString()) ? fpVal->str : "";
+
   if (phase2 && !loadPhase2Json(*phase2, error)) return false;
   if (phase3 && !loadPhase3Json(*phase3, error)) return false;
   if (w36 && !loadWingman0336Json(*w36, error)) return false;
+
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (sidecarFp.empty()) {
+    sidecarSyncStatus_ = "missing_fingerprint";
+    sidecarSyncWarning_ = "Sidecar fingerprint is missing. Undo history has been turned off.";
+    companionUndoHistory_ = Json::makeObject();
+  } else if (sidecarFp != expectedFp) {
+    sidecarSyncStatus_ = "mismatch";
+    sidecarSyncWarning_ = "Project changed outside WingmanQOL. Song steps loaded where sequences exist; old undo history has been turned off.";
+    companionUndoHistory_ = Json::makeObject();
+  } else {
+    sidecarSyncStatus_ = "ok";
+    sidecarSyncWarning_.clear();
+    const Json* hist = sidecar.doc().find("companionUndoHistory");
+    if (hist && hist->isObject()) {
+      companionUndoHistory_ = *hist;
+    } else {
+      companionUndoHistory_ = Json::makeObject();
+    }
+  }
+  sidecarFingerprint_ = sidecarFp;
   return true;
+}
+bool StateModel::loadSidecarFile(const std::string& path, std::string* error) {
+  Sidecar sc;
+  if (!sc.load(path, error)) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    sidecarSyncStatus_ = "damaged";
+    sidecarSyncWarning_ = "Sidecar file is damaged. Undo history has been turned off.";
+    companionUndoHistory_ = Json::makeObject();
+    return false;
+  }
+  return readFromSidecar(sc, error);
 }
 
 
@@ -1046,14 +1200,150 @@ bool StateModel::sendMidiUnlocked(const MidiEvent& ev, std::string& error) {
 void StateModel::startClockUnlocked() {
   stopClockUnlocked();
   clockBpm_ = bpm_;
+  if (songClockActive_) {
+    int idx = 0, stepId = 0, seqId = 1;
+    double stepBpm = bpm_;
+    if (resolveSongBarUnlocked(songPlayheadBar_, idx, stepId, seqId, stepBpm)) {
+      clockBpm_ = stepBpm > 0 ? stepBpm : bpm_;
+    }
+  }
   clockRun_ = true;
   auto* th = new std::thread([this]() {
-    // 24 PPQN MIDI clock at the model BPM.
+    // 24 PPQN MIDI clock (96 pulses per 4/4 bar). When songClockActive_
+    // is true, tracks bars and emits ALSA MIDI Program Change at step
+    // boundaries, updates clockBpm_ per step, and obeys loop brace / Play Once.
     auto next = std::chrono::steady_clock::now();
+    int currentBar = 0;
+    int pulseInBar = 0;
+    int lastSentSeq = -1;
+    if (songClockActive_) {
+      std::unique_lock<std::mutex> lk(mutex_, std::defer_lock);
+      while (clockRun_ && !lk.try_lock())
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      if (lk.owns_lock()) {
+        currentBar = std::max(0, songPlayheadBar_);
+        int idx = 0, stepId = 0, seqId = 1;
+        double stepBpm = bpm_;
+        if (resolveSongBarUnlocked(currentBar, idx, stepId, seqId, stepBpm)) {
+          lastSentSeq = seqId;
+        }
+      }
+    }
     while (clockRun_) {
+      if (songClockActive_) {
+        int seekBar = songSeekTargetBar_.exchange(-1);
+        if (seekBar >= 0) {
+          int nextSeqToSend = -1;
+          {
+            std::unique_lock<std::mutex> lk(mutex_, std::defer_lock);
+            while (clockRun_ && !lk.try_lock())
+              std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if (!lk.owns_lock()) break;
+            int totalBars = std::max(1, computeSongTotalBarsUnlocked());
+            currentBar = std::max(0, std::min(seekBar, totalBars - 1));
+            pulseInBar = 0;
+            int idx = 0, stepId = 0, seqId = 1;
+            double stepBpm = bpm_;
+            if (resolveSongBarUnlocked(currentBar, idx, stepId, seqId, stepBpm)) {
+              songPlayheadBar_ = currentBar;
+              songCurrentStepId_ = stepId;
+              loadSequenceUnlocked(seqId);
+              clockBpm_ = stepBpm > 0 ? stepBpm : bpm_;
+              if (seqId != lastSentSeq) {
+                nextSeqToSend = seqId;
+                lastSentSeq = seqId;
+              }
+              dirtyForBroadcast_.store(true);
+            }
+          }
+          if (nextSeqToSend >= 1 && midi_) {
+            std::string merr;
+            MidiEvent pc;
+            pc.kind = MidiEvent::Kind::ProgramChange;
+            pc.channel = 0;
+            pc.data1 = nextSeqToSend - 1;
+            midi_->send(pc, &merr);
+          }
+        }
+      }
+
       std::string err;
       MidiEvent ev; ev.kind = MidiEvent::Kind::Clock;
       if (midi_) midi_->send(ev, &err);
+
+      if (songClockActive_) {
+        ++pulseInBar;
+        if (pulseInBar >= 96) {
+          pulseInBar = 0;
+          ++currentBar;
+          int nextSeqToSend = -1;
+          bool stopAtEnd = false;
+          {
+            std::unique_lock<std::mutex> lk(mutex_, std::defer_lock);
+            while (clockRun_ && !lk.try_lock())
+              std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if (!lk.owns_lock()) break;
+            int totalBars = computeSongTotalBarsUnlocked();
+            if (totalBars <= 0 || song_.empty()) {
+              stopAtEnd = true;
+            } else {
+              int loopStart = std::max(0, std::min(songBraceStartBar_, totalBars - 1));
+              int loopEnd = (songBraceLengthBars_ > 0)
+                                ? std::min(totalBars, loopStart + songBraceLengthBars_)
+                                : totalBars;
+              if (loopEnd <= loopStart) loopEnd = totalBars;
+              if (currentBar >= loopEnd) {
+                if (songLoopEnabled_) {
+                  currentBar = loopStart;
+                } else {
+                  stopAtEnd = true;
+                }
+              }
+            }
+            if (stopAtEnd) {
+              playing_ = false;
+              songPlaying_ = false;
+              songClockActive_ = false;
+              songCurrentStepId_ = 0;
+              songPlayheadBar_ = 0;
+              dirtyForBroadcast_.store(true);
+              clockRun_ = false;
+            } else {
+              int idx = 0, stepId = 0, seqId = 1;
+              double stepBpm = bpm_;
+              if (resolveSongBarUnlocked(currentBar, idx, stepId, seqId, stepBpm)) {
+                songPlayheadBar_ = currentBar;
+                songCurrentStepId_ = stepId;
+                loadSequenceUnlocked(seqId);
+                clockBpm_ = stepBpm > 0 ? stepBpm : bpm_;
+                if (seqId != lastSentSeq) {
+                  nextSeqToSend = seqId;
+                  lastSentSeq = seqId;
+                }
+                dirtyForBroadcast_.store(true);
+              }
+            }
+          }
+          if (stopAtEnd) {
+            if (midi_) {
+              std::string merr;
+              MidiEvent st;
+              st.kind = MidiEvent::Kind::Stop;
+              midi_->send(st, &merr);
+            }
+            break;
+          }
+          if (nextSeqToSend >= 1 && midi_) {
+            std::string merr;
+            MidiEvent pc;
+            pc.kind = MidiEvent::Kind::ProgramChange;
+            pc.channel = 0;
+            pc.data1 = nextSeqToSend - 1;
+            midi_->send(pc, &merr);
+          }
+        }
+      }
+
       double bpm = clockBpm_.load();
       if (bpm < 20) bpm = 20;
       next += std::chrono::microseconds(
@@ -1064,6 +1354,7 @@ void StateModel::startClockUnlocked() {
   clockThread_ = th;
 }
 void StateModel::stopClockUnlocked() {
+  songClockActive_ = false;
   clockRun_ = false;
   if (clockThread_) {
     auto* th = static_cast<std::thread*>(clockThread_);
@@ -1142,7 +1433,7 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
                          kTicksPerStep;
 
     if (name == "play") {
-      playing_ = true; songPlaying_ = false;
+      playing_ = true; songPlaying_ = false; songClockActive_ = false;
       lastPlaybackTrigger_ = "sequence";
       modelUpdated = true; reason = kTransportReason;
       {
@@ -1184,7 +1475,7 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
       // plus all-sound-off/all-notes-off and pad note-offs so long
       // samples do not ring on. Plain MIDI, usable standalone.
       const bool all = name == "stop_all";
-      playing_ = false; songPlaying_ = false; songCurrentStepId_ = 0;
+      playing_ = false; songPlaying_ = false; songClockActive_ = false; songCurrentStepId_ = 0;
       modelUpdated = true; reason = kTransportReason;
       stopClockUnlocked();
       std::string merr;

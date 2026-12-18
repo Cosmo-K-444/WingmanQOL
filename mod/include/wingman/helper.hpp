@@ -599,6 +599,8 @@ struct SurfaceSnapshot {
   int lastUnknownCcValue = -1;
   int unknownCcCount = 0;
   int64_t seq = 0;
+  int64_t stopPressSeq = 0;
+  int64_t songComboSeq = 0;
   SurfaceSnapshot() {
     for (int i = 0; i < 128; ++i) {
       txLeds[i] = -1;
@@ -941,6 +943,9 @@ class Helper {
         if (ch == 0 && e.data1 == kShiftNote) {
           surface_.shiftHeldSurface = pressed;
         }
+        if (ch == 0 && pressed && static_cast<int>(e.data1) == measuredButtonNote("stop")) {
+          ++surface_.stopPressSeq;
+        }
         if (ch == 0 && pressed) {
           int idx = unmeasuredButtonIndex(static_cast<int>(e.data1));
           if (idx >= 0) {
@@ -950,6 +955,9 @@ class Helper {
         if (ch == kPadChannel && pressed) {
           int pad = padForMeasuredNote(static_cast<int>(e.data1));
           if (pad >= 1 && pad <= 16) surface_.selectedPad = pad;
+          if (pad == 12 && (surface_.shiftHeldSurface || shiftHeld_)) {
+            ++surface_.songComboSeq;
+          }
         }
         ++surface_.seq;
       }

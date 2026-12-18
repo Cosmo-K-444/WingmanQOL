@@ -215,6 +215,28 @@ bool songStepExtras(const Json& cmd, SongStep& step, std::string& error) {
       return false;
     }
   }
+  if (const Json* cm = cmd.find("cellMutes")) {
+    if (!cm->isArray()) {
+      error = "cellMutes must be an array of track ids";
+      return false;
+    }
+    std::vector<int> mutes;
+    for (const Json& elem : cm->arr) {
+      if (!elem.isNumber()) {
+        error = "cellMutes entries must be track ids";
+        return false;
+      }
+      int tid = static_cast<int>(elem.number);
+      if (tid < 1 || tid > kMaxTracks) {
+        error = "cellMutes track id out of range";
+        return false;
+      }
+      if (std::find(mutes.begin(), mutes.end(), tid) == mutes.end())
+        mutes.push_back(tid);
+    }
+    std::sort(mutes.begin(), mutes.end());
+    step.cellMutes = std::move(mutes);
+  }
   return true;
 }
 
@@ -335,12 +357,16 @@ Json StateModel::songToJsonUnlocked() const {
     j.set("id", Json::makeNumber(step.id));
     j.set("sequence", Json::makeNumber(step.sequence));
     const SequenceState* seq = findSequence(step.sequence);
-    j.set("name", Json::makeString(seq ? seq->name : ""));
+    j.set("name", Json::makeString(seq ? seq->name : ("Missing Seq " + std::to_string(step.sequence))));
+    j.set("missingSequence", Json::makeBool(seq == nullptr));
     j.set("bars", Json::makeNumber(seq ? seq->bars : 0));
     j.set("repeats", Json::makeNumber(step.repeats));
     j.set("hold", Json::makeBool(step.hold));
     j.set("tempoBpm", Json::makeNumber(step.tempoBpm));
     j.set("mode", Json::makeString(step.mode == "once" ? "once" : "loop"));
+    Json cm = Json::makeArray();
+    for (int tid : step.cellMutes) cm.arr.push_back(Json::makeNumber(tid));
+    j.set("cellMutes", cm);
     if (songPlaying_ && step.id == songCurrentStepId_) {
       currentId = step.id;
       if (i + 1 < song_.size()) nextId = song_[i + 1].id;
@@ -354,6 +380,13 @@ Json StateModel::songToJsonUnlocked() const {
   song.set("current", Json::makeNumber(currentId));
   song.set("next", Json::makeNumber(nextId));
   song.set("selected", Json::makeNumber(songSelectedStepId_));
+  song.set("playheadBar", Json::makeNumber(songPlayheadBar_));
+  song.set("loopEnabled", Json::makeBool(songLoopEnabled_));
+  song.set("braceStartBar", Json::makeNumber(songBraceStartBar_));
+  song.set("braceLengthBars", Json::makeNumber(songBraceLengthBars_));
+  song.set("sidecarSyncStatus", Json::makeString(sidecarSyncStatus_));
+  song.set("sidecarSyncWarning", Json::makeString(sidecarSyncWarning_));
+  song.set("projectFingerprint", Json::makeString(computeProjectFingerprintUnlocked()));
   return song;
 }
 Json StateModel::trackViewToJsonUnlocked() const {
@@ -555,11 +588,26 @@ bool StateModel::loadPhase3Json(const Json& phase3, std::string* error) {
   }
   std::vector<SongStep> song;
   int maxSongId = 0;
+  bool songLoopEnabled = true;
+  int songBraceStartBar = 0;
+  int songBraceLengthBars = 0;
+  int songPlayheadBar = 0;
+  int songSelectedId = 0;
   if (const Json* songJson = phase3.find("song")) {
     const Json* steps =
         songJson->isObject() ? songJson->find("steps") : nullptr;
     if (!steps || !steps->isArray() || steps->arr.size() > 256)
       return fail("phase3.song.steps must be an array of at most 256 steps");
+    songLoopEnabled = songJson->getBool("loopEnabled", true);
+    int64_t lv = 0;
+    if (songJson->has("braceStartBar") && intField(*songJson, "braceStartBar", lv) && lv >= 0)
+      songBraceStartBar = static_cast<int>(lv);
+    if (songJson->has("braceLengthBars") && intField(*songJson, "braceLengthBars", lv) && lv >= 0)
+      songBraceLengthBars = static_cast<int>(lv);
+    if (songJson->has("playheadBar") && intField(*songJson, "playheadBar", lv) && lv >= 0)
+      songPlayheadBar = static_cast<int>(lv);
+    if (songJson->has("selected") && intField(*songJson, "selected", lv) && lv >= 0)
+      songSelectedId = static_cast<int>(lv);
     for (const Json& sj : steps->arr) {
       if (!sj.isObject()) return fail("song step must be an object");
       SongStep step;
@@ -586,6 +634,8 @@ bool StateModel::loadPhase3Json(const Json& phase3, std::string* error) {
       step.mode = sj.getString("mode", "loop");
       if (step.mode != "loop" && step.mode != "once")
         return fail("song step.mode must be loop or once");
+      std::string extraErr;
+      if (!songStepExtras(sj, step, extraErr)) return fail(extraErr);
       song.push_back(step);
     }
   }
@@ -737,6 +787,11 @@ bool StateModel::loadPhase3Json(const Json& phase3, std::string* error) {
     }
   }
   song_ = std::move(song);
+  songLoopEnabled_ = songLoopEnabled;
+  songBraceStartBar_ = songBraceStartBar;
+  songBraceLengthBars_ = songBraceLengthBars;
+  songPlayheadBar_ = songPlayheadBar;
+  if (songSelectedId > 0) songSelectedStepId_ = songSelectedId;
   selectionRange_ = selection;
   if (!findTrack(selectionRange_.track) && !tracks_.empty())
     selectionRange_.track = tracks_.front().id;
@@ -1558,51 +1613,145 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
   }
   if (name == "set_song_chain" || name == "add_song_step" ||
       name == "remove_song_step" || name == "move_song_step" ||
-      name == "update_song_step" || name == "clear_song" ||
-      name == "play_song") {
+      name == "update_song_step" || name == "duplicate_song_step" ||
+      name == "clear_song" || name == "play_song" ||
+      name == "set_song_loop" || name == "seek_song_playhead" ||
+      name == "set_song_selected" || name == "set_companion_undo_history") {
     reason = kF17Reason;
+    if (name == "set_companion_undo_history") {
+      const Json* hist = cmd.find("history");
+      if (!hist || !hist->isObject()) {
+        ok = false;
+        error = "history object required";
+        return true;
+      }
+      if (sidecarSyncStatus_ == "mismatch" || sidecarSyncStatus_ == "damaged" ||
+          sidecarSyncStatus_ == "missing_fingerprint") {
+        // When sidecar sync disabled old undo, writing fresh companion edits re-arms sync status.
+        sidecarSyncStatus_ = "ok";
+        sidecarSyncWarning_.clear();
+      }
+      companionUndoHistory_ = *hist;
+      modelUpdated = true;
+      result = Json::makeObject();
+      result.set("stored", Json::makeBool(true));
+      hasResult = true;
+      return true;
+    }
     if (name == "clear_song") {
       if (!needConfirm()) return true;
       song_.clear();
       songPlaying_ = false;
+      songClockActive_ = false;
       songCurrentStepId_ = 0;
+      songSelectedStepId_ = 0;
+      songPlayheadBar_ = 0;
+      songBraceStartBar_ = 0;
+      songBraceLengthBars_ = 0;
+    } else if (name == "set_song_loop") {
+      int64_t v = 0;
+      if (cmd.has("loopEnabled")) {
+        songLoopEnabled_ = cmd.getBool("loopEnabled", true);
+      }
+      if (cmd.has("braceStartBar")) {
+        if (!intField(cmd, "braceStartBar", v) || v < 0) {
+          ok = false;
+          error = "braceStartBar must be >= 0";
+          return true;
+        }
+        songBraceStartBar_ = static_cast<int>(v);
+      }
+      if (cmd.has("braceLengthBars")) {
+        if (!intField(cmd, "braceLengthBars", v) || v < 0) {
+          ok = false;
+          error = "braceLengthBars must be >= 0";
+          return true;
+        }
+        songBraceLengthBars_ = static_cast<int>(v);
+      }
+    } else if (name == "seek_song_playhead") {
+      int64_t bar = 0;
+      if (!intField(cmd, "bar", bar) || bar < 0) {
+        ok = false;
+        error = "bar >= 0 required";
+        return true;
+      }
+      int totalBars = computeSongTotalBarsUnlocked();
+      int clamped = totalBars > 0
+                        ? std::max(0, std::min(static_cast<int>(bar), totalBars - 1))
+                        : 0;
+      songPlayheadBar_ = clamped;
+      int idx = 0, stepId = 0, seqId = 1;
+      double stepBpm = bpm_;
+      if (resolveSongBarUnlocked(clamped, idx, stepId, seqId, stepBpm)) {
+        songSelectedStepId_ = stepId;
+        if (songPlaying_) {
+          songCurrentStepId_ = stepId;
+          songSeekTargetBar_.store(clamped);
+        }
+      }
+    } else if (name == "set_song_selected") {
+      int64_t stepId = 0;
+      if (!intField(cmd, "songStepId", stepId) &&
+          !intField(cmd, "stepId", stepId)) {
+        ok = false;
+        error = "songStepId required";
+        return true;
+      }
+      songSelectedStepId_ = static_cast<int>(stepId);
     } else if (name == "play_song") {
       if (song_.empty()) {
         ok = false;
         error = "song chain is empty; add a sequence step first";
         return true;
       }
+      int64_t startBarArg = songPlayheadBar_;
+      if (cmd.has("startBar")) {
+        if (!intField(cmd, "startBar", startBarArg) || startBarArg < 0) {
+          ok = false;
+          error = "startBar must be >= 0";
+          return true;
+        }
+      }
+      int totalBars = computeSongTotalBarsUnlocked();
+      int startBar = totalBars > 0
+                         ? std::max(0, std::min(static_cast<int>(startBarArg), totalBars - 1))
+                         : 0;
+      songPlayheadBar_ = startBar;
+      int idx = 0, stepId = song_.front().id, seqId = song_.front().sequence;
+      double stepBpm = bpm_;
+      resolveSongBarUnlocked(startBar, idx, stepId, seqId, stepBpm);
       playing_ = true;
       songPlaying_ = true;
-      songCurrentStepId_ = song_.front().id;
+      songCurrentStepId_ = stepId;
+      songSelectedStepId_ = stepId;
       lastPlaybackTrigger_ = "song";
-      // 0.3.24 partial route: select first song sequence via stock
-      // MIDI Program Change, then Start + clock. Later chain steps
-      // are model until timed switching is wired.
       {
-        int firstSeq = song_.front().sequence;
-        loadSequenceUnlocked(firstSeq);
+        loadSequenceUnlocked(seqId);
         std::string merr;
         MidiEvent pc; pc.kind = MidiEvent::Kind::ProgramChange;
-        pc.channel = 0; pc.data1 = firstSeq - 1;
+        pc.channel = 0; pc.data1 = seqId - 1;
         bool pcSent = sendMidiUnlocked(pc, merr);
         MidiEvent start; start.kind = MidiEvent::Kind::Start;
         bool startSent = pcSent && sendMidiUnlocked(start, merr);
         if (startSent) {
           applied = true;
+          songClockActive_ = true;
+          clockBpm_ = stepBpm > 0 ? stepBpm : bpm_;
           startClockUnlocked();
-          reason = "song start sent via stock MIDI Program Change "
-                   "+ Start/clock for first sequence; later chain "
-                   "switching is model";
+          reason = "song playback started via ALSA MIDI Program Change + Start/24 PPQN clock sequencer";
         } else {
+          songClockActive_ = false;
           reason = std::string(kF17Reason) + " (MIDI song start not sent: " +
                    merr + ")";
         }
         result = Json::makeObject();
-        result.set("firstSequence", Json::makeNumber(firstSeq));
+        result.set("firstSequence", Json::makeNumber(seqId));
+        result.set("startBar", Json::makeNumber(startBar));
         result.set("midiProgramChangeSent", Json::makeBool(pcSent));
         result.set("midiStartSent", Json::makeBool(startSent));
-        result.set("chainSwitching", Json::makeString("model"));
+        result.set("chainSwitching",
+                   Json::makeString(startSent ? "alsa-midi-clock" : "model"));
       }
       // F19: song playback triggers the global click schedule.
       if (!result.isObject()) result = Json::makeObject();
@@ -1621,6 +1770,34 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
                                     "playback; click is monitor-only and "
                                     "stays out of recordings."));
       }
+      hasResult = true;
+    } else if (name == "duplicate_song_step") {
+      int64_t stepId = 0;
+      if (!intField(cmd, "songStepId", stepId) &&
+          !intField(cmd, "stepId", stepId)) {
+        ok = false;
+        error = "songStepId required";
+        return true;
+      }
+      auto it = std::find_if(song_.begin(), song_.end(),
+                             [&](const SongStep& s) { return s.id == stepId; });
+      if (it == song_.end()) {
+        ok = false;
+        error = "unknown song step";
+        return true;
+      }
+      if (song_.size() >= 256) {
+        ok = false;
+        error = "song chain limit reached (256 steps)";
+        return true;
+      }
+      SongStep copy = *it;
+      copy.id = nextSongStepId_++;
+      auto insertPos = it + 1;
+      song_.insert(insertPos, copy);
+      songSelectedStepId_ = copy.id;
+      result = Json::makeObject();
+      result.set("songStepId", Json::makeNumber(copy.id));
       hasResult = true;
     } else if (name == "set_song_chain") {
       const Json* steps = cmd.find("steps");
@@ -1656,10 +1833,26 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
           error = "unknown sequence id in song chain";
           return true;
         }
-        step.id = nextSongStepId_++;
+        int64_t wantedId = 0;
+        if (sj.isObject() && intField(sj, "id", wantedId) && wantedId >= 1) {
+          step.id = static_cast<int>(wantedId);
+          if (step.id >= nextSongStepId_) nextSongStepId_ = step.id + 1;
+        } else {
+          step.id = nextSongStepId_++;
+        }
         next.push_back(step);
       }
       song_ = std::move(next);
+      if (cmd.has("loopEnabled")) songLoopEnabled_ = cmd.getBool("loopEnabled", songLoopEnabled_);
+      int64_t lv = 0;
+      if (cmd.has("braceStartBar") && intField(cmd, "braceStartBar", lv) && lv >= 0)
+        songBraceStartBar_ = static_cast<int>(lv);
+      if (cmd.has("braceLengthBars") && intField(cmd, "braceLengthBars", lv) && lv >= 0)
+        songBraceLengthBars_ = static_cast<int>(lv);
+      if (cmd.has("playheadBar") && intField(cmd, "playheadBar", lv) && lv >= 0)
+        songPlayheadBar_ = static_cast<int>(lv);
+      if (cmd.has("selected") && intField(cmd, "selected", lv) && lv >= 0)
+        songSelectedStepId_ = static_cast<int>(lv);
     } else if (name == "add_song_step") {
       int64_t seqId = 0, repeats = 1;
       if (!intField(cmd, "sequence", seqId) ||
@@ -1695,6 +1888,7 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
         }
       }
       song_.insert(song_.begin() + static_cast<long>(at), step);
+      songSelectedStepId_ = step.id;
       result = Json::makeObject();
       result.set("songStepId", Json::makeNumber(step.id));
       hasResult = true;
@@ -1717,7 +1911,17 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
         error = "unknown song step";
         return true;
       }
+      size_t erasedIdx = static_cast<size_t>(it - song_.begin());
+      int erasedId = it->id;
       song_.erase(it);
+      if (songSelectedStepId_ == erasedId) {
+        if (song_.empty()) {
+          songSelectedStepId_ = 0;
+        } else {
+          size_t nearest = std::min(erasedIdx, song_.size() - 1);
+          songSelectedStepId_ = song_[nearest].id;
+        }
+      }
     } else if (name == "move_song_step") {
       int64_t stepId = 0, toIndex = -1;
       if ((!intField(cmd, "songStepId", stepId) &&
@@ -1770,6 +1974,21 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
           return true;
         }
         step.sequence = static_cast<int>(v);
+      }
+      if (cmd.has("toggleCellMuteTrack")) {
+        if (!intField(cmd, "toggleCellMuteTrack", v) || v < 1 || v > kMaxTracks) {
+          ok = false;
+          error = "toggleCellMuteTrack must be 1-64";
+          return true;
+        }
+        int tid = static_cast<int>(v);
+        auto cmIt = std::find(step.cellMutes.begin(), step.cellMutes.end(), tid);
+        if (cmIt != step.cellMutes.end()) {
+          step.cellMutes.erase(cmIt);
+        } else {
+          step.cellMutes.push_back(tid);
+          std::sort(step.cellMutes.begin(), step.cellMutes.end());
+        }
       }
       if (!songStepExtras(cmd, step, error)) { ok = false; return true; }
       songSelectedStepId_ = static_cast<int>(stepId);

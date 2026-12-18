@@ -3175,6 +3175,113 @@ int main() {
     fs::remove_all(card);
   }
 
+  // ---- Song Arranger (device sequencer, cell mutes, loop brace, sidecar fingerprint, helper telemetry)
+  {
+    StateModel sm;
+    auto backend = std::make_shared<RecordingMidiBackend>();
+    sm.setMidiBackend(backend);
+
+    // Add steps at explicit index + cell mutes + duplicate_song_step
+    Json r1 = runCmd(sm, "{\"command\":\"add_song_step\",\"sequence\":1,\"repeats\":2,\"tempoBpm\":110,\"cellMutes\":[2,5]}");
+    int s1 = static_cast<int>(r1.find("result")->getNumber("songStepId"));
+    CHECK(r1.getBool("ok") && s1 >= 1, "song: add step 1 with tempo and cellMutes");
+
+    Json r2 = runCmd(sm, "{\"command\":\"add_song_step\",\"sequence\":2,\"repeats\":1,\"index\":0}");
+    int s2 = static_cast<int>(r2.find("result")->getNumber("songStepId"));
+    CHECK(r2.getBool("ok") && sm.toJson().find("song")->find("steps")->arr[0].getNumber("id") == s2,
+          "song: add step at index 0 shifts existing step right");
+
+    Json rDup = runCmd(sm, "{\"command\":\"duplicate_song_step\",\"songStepId\":" + std::to_string(s1) + "}");
+    int sDup = static_cast<int>(rDup.find("result")->getNumber("songStepId"));
+    const Json* stepsPtr = sm.toJson().find("song")->find("steps");
+    CHECK(rDup.getBool("ok") && sDup != s1 && stepsPtr && stepsPtr->arr.size() == 3 &&
+              stepsPtr->arr[2].getNumber("id") == sDup &&
+              stepsPtr->arr[2].getNumber("tempoBpm") == 110 &&
+              stepsPtr->arr[2].find("cellMutes")->arr.size() == 2,
+          "song: duplicate_song_step copies all fields with new id after original");
+
+    // Toggle cell mute on step
+    Json rMute = runCmd(sm, "{\"command\":\"update_song_step\",\"songStepId\":" + std::to_string(s2) + ",\"toggleCellMuteTrack\":3}");
+    CHECK(rMute.getBool("ok") && sm.toJson().find("song")->find("steps")->arr[0].find("cellMutes")->arr.size() == 1,
+          "song: toggleCellMuteTrack adds cell mute");
+
+    // Loop brace + seek playhead + MIDI play_song
+    Json rLoop = runCmd(sm, "{\"command\":\"set_song_loop\",\"loopEnabled\":false,\"braceStartBar\":2,\"braceLengthBars\":6}");
+    CHECK(rLoop.getBool("ok") && !sm.toJson().find("song")->getBool("loopEnabled") &&
+              sm.toJson().find("song")->getNumber("braceStartBar") == 2 &&
+              sm.toJson().find("song")->getNumber("braceLengthBars") == 6,
+          "song: set_song_loop updates loopEnabled and brace");
+
+    Json rSeek = runCmd(sm, "{\"command\":\"seek_song_playhead\",\"bar\":4}");
+    CHECK(rSeek.getBool("ok") && sm.toJson().find("song")->getNumber("playheadBar") == 4,
+          "song: seek_song_playhead snaps to bar");
+
+    Json rPlay = runCmd(sm, "{\"command\":\"play_song\",\"startBar\":4}");
+    CHECK(rPlay.getBool("ok") && rPlay.getBool("applied") &&
+              rPlay.find("result")->getString("chainSwitching") == "alsa-midi-clock" &&
+              sm.toJson().find("song")->getNumber("current") == s1,
+          "song: play_song from playhead starts ALSA MIDI clock sequencer");
+    runCmd(sm, "{\"command\":\"stop\"}");
+
+    // Sidecar round-trip with fingerprint match, mismatch, missing fingerprint, damaged JSON
+    runCmd(sm, "{\"command\":\"set_companion_undo_history\",\"history\":{\"past\":[{\"label\":\"edit\"}],\"future\":[]}}");
+    fs::path scPath = fs::temp_directory_path() / "wingman-song-sidecar-test.wmqol";
+    fs::remove(scPath);
+    Sidecar sc;
+    sm.writeToSidecar(sc);
+    CHECK(sc.save(scPath.string()), "song: sidecar save with fingerprint and undo history");
+
+    // Matching fingerprint
+    StateModel smMatch;
+    smMatch.readFromSidecar(sc);
+    CHECK(smMatch.loadSidecarFile(scPath.string()) &&
+              smMatch.toJson().getString("sidecarSyncStatus") == "ok" &&
+              smMatch.toJson().find("companionUndoHistory")->find("past")->arr.size() == 1,
+          "song: matching fingerprint restores song steps and undo history");
+
+    // Mismatched fingerprint (change BPM outside WingmanQOL)
+    runCmd(smMatch, "{\"command\":\"set_bpm\",\"bpm\":145}");
+    CHECK(smMatch.loadSidecarFile(scPath.string()) &&
+              smMatch.toJson().getString("sidecarSyncStatus") == "mismatch" &&
+              !smMatch.toJson().getString("sidecarSyncWarning").empty() &&
+              !smMatch.toJson().find("companionUndoHistory")->has("past"),
+          "song: mismatched fingerprint disables undo and warns plainly");
+
+    // Missing fingerprint
+    Sidecar noFp;
+    noFp.load(scPath.string());
+    auto& obj = noFp.doc().obj;
+    obj.erase(std::remove_if(obj.begin(), obj.end(),
+                             [](const auto& kv) { return kv.first == "projectFingerprint"; }),
+              obj.end());
+    noFp.save(scPath.string());
+    CHECK(smMatch.loadSidecarFile(scPath.string()) &&
+              smMatch.toJson().getString("sidecarSyncStatus") == "missing_fingerprint",
+          "song: missing fingerprint disables undo and warns");
+
+    // Damaged sidecar JSON
+    writeFileAtomic(scPath.string(), "{bad json!!!");
+    CHECK(!smMatch.loadSidecarFile(scPath.string()) &&
+              smMatch.toJson().getString("sidecarSyncStatus") == "damaged",
+          "song: damaged sidecar disables undo and warns");
+    fs::remove(scPath);
+
+    // Helper surface telemetry: STOP press and SHIFT+PAD 12 combo
+    using namespace wingman::helper;
+    Config hcfg;
+    hcfg.firmware = kExpectedFirmware;
+    hcfg.stockHash = kExpectedStockHashPrefix;
+    Helper h(hcfg);
+    uint8_t stopMsg[3] = {0x90, 81, 127};
+    h.feedSurfaceRx(stopMsg, 3, 100);
+    CHECK(h.surface().stopPressSeq == 1, "helper: physical STOP increments stopPressSeq");
+    uint8_t shiftDown[3] = {0x90, 49, 127};
+    uint8_t pad12[3] = {0x99, 43, 100};
+    h.feedSurfaceRx(shiftDown, 3, 200);
+    h.feedSurfaceRx(pad12, 3, 210);
+    CHECK(h.surface().songComboSeq == 1, "helper: SHIFT+PAD 12 increments songComboSeq");
+  }
+
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

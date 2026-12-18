@@ -42,6 +42,63 @@ export function logControlClick(sourceId: string, sourceColor: SourceColorKind) 
   blackboxPush({ at: Date.now(), command: `ui:${sourceId}`, ok: true, sourceId, sourceColor });
 }
 
+export interface UndoSnapshot {
+  song: SongStep[];
+  songSelected: number;
+  songPlayheadBar: number;
+  songLoopEnabled: boolean;
+  songBraceStartBar: number;
+  songBraceLengthBars: number;
+  transport: { bpm: number; sequence: number; bars: number };
+  tracks: Track[];
+  pads: PadSample[];
+  sequences: UnitState['sequences'];
+  metronome: MetronomeState;
+  trackView: TrackViewState;
+  quantize: QuantizeState;
+  routing: UnitState['routing'];
+  wingman0336: Record<string, unknown>;
+}
+
+export interface UndoEntry {
+  label: string;
+  before: UndoSnapshot;
+  after: UndoSnapshot;
+}
+
+const NON_UNDO_COMMANDS = new Set([
+  'play', 'stop', 'stop_all', 'play_song', 'seek_song_playhead', 'set_song_selected',
+  'set_page', 'shift_hold', 'pad_bank_hold', 'remote_tap', 'remote_control',
+  'trigger_pad', 'select_track', 'select_pad', 'set_companion_undo_history',
+  'undo_phase3', 'tuner_analyze', 'detect_pitch', 'detect_key',
+  'preview_automation_erase', 'get_mutes', 'phase3_status', 'save_project',
+  'load_project', 'detect_chop', 'capture_3', 'capture_sequence_state',
+  'start_stem_job', 'cancel_sample_job', 'set_midi_settings',
+]);
+
+function pickUndoSnapshot(s: UnitState): UndoSnapshot {
+  return {
+    song: structuredClone(s.song),
+    songSelected: s.songSelected,
+    songPlayheadBar: s.songPlayheadBar,
+    songLoopEnabled: s.songLoopEnabled,
+    songBraceStartBar: s.songBraceStartBar,
+    songBraceLengthBars: s.songBraceLengthBars,
+    transport: { bpm: s.transport.bpm, sequence: s.transport.sequence, bars: s.transport.bars },
+    tracks: structuredClone(s.tracks),
+    pads: s.pads.map((p) => structuredClone(p.sample)),
+    sequences: structuredClone(s.sequences),
+    metronome: structuredClone(s.metronome),
+    trackView: structuredClone(s.trackView),
+    quantize: structuredClone(s.quantize),
+    routing: structuredClone(s.routing),
+    wingman0336: structuredClone(s.wingman0336),
+  };
+}
+
+let isRestoringUndo = false;
+let sidecarHistoryHydrated = false;
+
 interface Store {
   state: UnitState; mode: Mode; unitUrl: string; status: string;
   selectedTrack: number; selectedPad: number; playheadBeat: number; activePad: number | null;
@@ -49,6 +106,9 @@ interface Store {
   helperStatus: string; log: string[]; lastResult: LastResult | null;
   shiftHeld: boolean; shiftStatus: string; padBankStatus: string; sequenceFlash: string | null;
   lastSeenAt: number | null; autoFollowMpc: boolean;
+  undoStack: UndoEntry[]; redoStack: UndoEntry[];
+  canUndo: () => boolean; canRedo: () => boolean;
+  undoCompanion: () => void; redoCompanion: () => void;
   setShift: (v: boolean) => void; setAutoFollowMpc: (v: boolean) => void; shiftHold: (action: 'down' | 'up' | 'heartbeat') => void; padBankHold: (action: 'down' | 'up' | 'heartbeat') => void; remoteTap: (key: string) => void;
   remoteControl: (key: string, value: number) => void;
   remoteEncoder: (steps: number) => void;
@@ -89,14 +149,21 @@ interface Store {
   duplicateSequence: (id: number) => void;
   deleteSequence: (id: number) => void;
   addSongStep: (sequence: number) => void;
+  addSongStepAtPlayhead: () => void;
+  duplicateSongStep: (stepId: number) => void;
   removeSongStep: (stepId: number) => void;
   moveSongStep: (stepId: number, toIndex: number) => void;
   updateSongStep: (stepId: number,
-    patch: { repeats?: number; hold?: boolean; tempoBpm?: number;
-             mode?: 'loop' | 'once'; sequence?: number }) => void;
+    patch: { repeats?: number; tempoBpm?: number; sequence?: number; cellMutes?: number[] }) => void;
+  toggleCellMute: (stepId: number, trackId: number) => void;
+  setSongLoop: (patch: { loopEnabled?: boolean; braceStartBar?: number; braceLengthBars?: number }) => void;
+  seekSongPlayhead: (bar: number) => void;
+  selectSongStep: (stepId: number) => void;
   clearSong: () => void;
   setSongFromHistory: (steps: SongStep[]) => void;
   playSong: () => void;
+  playSongFromPlayhead: () => void;
+  stopSong: () => void;
   setMutes: (mutes: Record<number, boolean>) => void;
   setSolo: (track: number, solo: boolean) => void;
   clearMutes: () => void;
@@ -178,6 +245,140 @@ export const useStore = create<Store>((set, get) => ({
     try { return typeof window !== 'undefined' && window.localStorage.getItem('wingman-auto-follow-mpc') !== '0'; }
     catch { return true; }
   })(),
+  undoStack: [],
+  redoStack: [],
+  canUndo: () => get().undoStack.length > 0,
+  canRedo: () => get().redoStack.length > 0,
+  undoCompanion: () => {
+    const { state, undoStack, redoStack } = get();
+    if (state.sidecarSyncStatus !== 'ok' && state.sidecarSyncStatus !== 'none' && undoStack.length === 0) {
+      get().note(state.sidecarSyncWarning || 'Undo turned off due to sidecar sync mismatch.');
+      return;
+    }
+    if (undoStack.length === 0) return;
+    const entry = undoStack[undoStack.length - 1];
+    const nextUndo = undoStack.slice(0, -1);
+    const nextRedo = [...redoStack, entry].slice(-40);
+    const target = entry.before;
+    const prevIdx = state.song.findIndex((x) => x.id === state.songSelected);
+    let nextSelected = target.songSelected;
+    if (target.song.length === 0) nextSelected = 0;
+    else if (!target.song.some((x) => x.id === nextSelected)) {
+      const idx = clamp(prevIdx >= 0 ? prevIdx : 0, 0, target.song.length - 1);
+      nextSelected = target.song[idx].id;
+    }
+    const applySnap = (s: UnitState): UnitState => {
+      s.song = structuredClone(target.song);
+      s.songSelected = nextSelected;
+      s.songPlayheadBar = target.songPlayheadBar;
+      s.songLoopEnabled = target.songLoopEnabled;
+      s.songBraceStartBar = target.songBraceStartBar;
+      s.songBraceLengthBars = target.songBraceLengthBars;
+      s.transport.bpm = target.transport.bpm;
+      s.transport.sequence = target.transport.sequence;
+      s.transport.bars = target.transport.bars;
+      s.tracks = structuredClone(target.tracks);
+      target.pads.forEach((ps, i) => { if (s.pads[i]) s.pads[i].sample = structuredClone(ps); });
+      s.sequences = structuredClone(target.sequences);
+      s.metronome = structuredClone(target.metronome);
+      s.trackView = structuredClone(target.trackView);
+      s.quantize = structuredClone(target.quantize);
+      s.routing = structuredClone(target.routing);
+      s.wingman0336 = structuredClone(target.wingman0336);
+      return s;
+    };
+    set((s) => ({ undoStack: nextUndo, redoStack: nextRedo, state: applySnap(structuredClone(s.state)) }));
+    isRestoringUndo = true;
+    Promise.all([
+      get().command({
+        type: 'set_song_chain',
+        steps: target.song,
+        loopEnabled: target.songLoopEnabled,
+        braceStartBar: target.songBraceStartBar,
+        braceLengthBars: target.songBraceLengthBars,
+        playheadBar: target.songPlayheadBar,
+        selected: nextSelected,
+      }, (s) => s),
+      get().command({
+        type: 'set_mutes',
+        mutes: Object.fromEntries(target.tracks.map((t) => [t.id, t.mute])),
+        solo: Object.fromEntries(target.tracks.map((t) => [t.id, t.solo])),
+      }, (s) => s),
+      get().command({ type: 'set_bpm', bpm: target.transport.bpm }, (s) => s),
+      ...target.tracks.map((t) =>
+        get().command({ type: 'set_track_volume', track: t.id, volume: t.volume }, (s) => s)),
+      get().command({
+        type: 'set_companion_undo_history',
+        history: { past: nextUndo, future: nextRedo },
+      }, (s) => s),
+    ]).finally(() => {
+      isRestoringUndo = false;
+      get().note(`Undo: ${entry.label}`);
+    });
+  },
+  redoCompanion: () => {
+    const { state, undoStack, redoStack } = get();
+    if (redoStack.length === 0) return;
+    const entry = redoStack[redoStack.length - 1];
+    const nextRedo = redoStack.slice(0, -1);
+    const nextUndo = [...undoStack, entry].slice(-40);
+    const target = entry.after;
+    const prevIdx = state.song.findIndex((x) => x.id === state.songSelected);
+    let nextSelected = target.songSelected;
+    if (target.song.length === 0) nextSelected = 0;
+    else if (!target.song.some((x) => x.id === nextSelected)) {
+      const idx = clamp(prevIdx >= 0 ? prevIdx : 0, 0, target.song.length - 1);
+      nextSelected = target.song[idx].id;
+    }
+    const applySnap = (s: UnitState): UnitState => {
+      s.song = structuredClone(target.song);
+      s.songSelected = nextSelected;
+      s.songPlayheadBar = target.songPlayheadBar;
+      s.songLoopEnabled = target.songLoopEnabled;
+      s.songBraceStartBar = target.songBraceStartBar;
+      s.songBraceLengthBars = target.songBraceLengthBars;
+      s.transport.bpm = target.transport.bpm;
+      s.transport.sequence = target.transport.sequence;
+      s.transport.bars = target.transport.bars;
+      s.tracks = structuredClone(target.tracks);
+      target.pads.forEach((ps, i) => { if (s.pads[i]) s.pads[i].sample = structuredClone(ps); });
+      s.sequences = structuredClone(target.sequences);
+      s.metronome = structuredClone(target.metronome);
+      s.trackView = structuredClone(target.trackView);
+      s.quantize = structuredClone(target.quantize);
+      s.routing = structuredClone(target.routing);
+      s.wingman0336 = structuredClone(target.wingman0336);
+      return s;
+    };
+    set((s) => ({ undoStack: nextUndo, redoStack: nextRedo, state: applySnap(structuredClone(s.state)) }));
+    isRestoringUndo = true;
+    Promise.all([
+      get().command({
+        type: 'set_song_chain',
+        steps: target.song,
+        loopEnabled: target.songLoopEnabled,
+        braceStartBar: target.songBraceStartBar,
+        braceLengthBars: target.songBraceLengthBars,
+        playheadBar: target.songPlayheadBar,
+        selected: nextSelected,
+      }, (s) => s),
+      get().command({
+        type: 'set_mutes',
+        mutes: Object.fromEntries(target.tracks.map((t) => [t.id, t.mute])),
+        solo: Object.fromEntries(target.tracks.map((t) => [t.id, t.solo])),
+      }, (s) => s),
+      get().command({ type: 'set_bpm', bpm: target.transport.bpm }, (s) => s),
+      ...target.tracks.map((t) =>
+        get().command({ type: 'set_track_volume', track: t.id, volume: t.volume }, (s) => s)),
+      get().command({
+        type: 'set_companion_undo_history',
+        history: { past: nextUndo, future: nextRedo },
+      }, (s) => s),
+    ]).finally(() => {
+      isRestoringUndo = false;
+      get().note(`Redo: ${entry.label}`);
+    });
+  },
   setShift: (shiftHeld) => set({ shiftHeld }),
   setAutoFollowMpc: (autoFollowMpc) => {
     try { window.localStorage.setItem('wingman-auto-follow-mpc', autoFollowMpc ? '1' : '0'); }
@@ -252,9 +453,24 @@ export const useStore = create<Store>((set, get) => ({
     if (s.autoFollowMpc && state.mpcPage !== s.state.mpcPage && state.companionPage !== state.mpcPage) {
       state.companionPage = state.mpcPage;
     }
+    const rawObj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+    let undoPatch: Partial<{ undoStack: UndoEntry[]; redoStack: UndoEntry[] }> = {};
+    if (state.sidecarSyncStatus === 'mismatch' || state.sidecarSyncStatus === 'missing_fingerprint' || state.sidecarSyncStatus === 'damaged') {
+      sidecarHistoryHydrated = false;
+      undoPatch = { undoStack: [], redoStack: [] };
+    } else if (!sidecarHistoryHydrated && state.sidecarSyncStatus === 'ok' && rawObj.companionUndoHistory && typeof rawObj.companionUndoHistory === 'object') {
+      const h = rawObj.companionUndoHistory as { past?: unknown; future?: unknown };
+      const past = Array.isArray(h.past) ? (h.past as UndoEntry[]) : [];
+      const future = Array.isArray(h.future) ? (h.future as UndoEntry[]) : [];
+      if (past.length > 0 || future.length > 0) {
+        sidecarHistoryHydrated = true;
+        undoPatch = { undoStack: past.slice(-40), redoStack: future.slice(-40) };
+      }
+    }
     const hasSelection = Boolean(raw && typeof raw === 'object' && 'selection' in (raw as object));
     return {
       state,
+      ...undoPatch,
       ...(hasSelection && state.tracks.some((t) => t.id === state.selection.track)
         ? { selectedTrack: state.selection.track, selectedPad: state.selection.pad }
         : {}),
@@ -313,6 +529,18 @@ export const useStore = create<Store>((set, get) => ({
         });
         if (!result.ok) get().note(`${type} rejected: ${result.error ?? 'unknown error'}`);
         else if (result.warning) get().note(result.warning);
+        if (result.ok && !isRestoringUndo && !cmd.preview && !NON_UNDO_COMMANDS.has(type)) {
+          const beforeSnap = pickUndoSnapshot(before);
+          const afterSnap = pickUndoSnapshot(get().state);
+          if (JSON.stringify(beforeSnap) !== JSON.stringify(afterSnap)) {
+            const nextUndo = [...get().undoStack, { label: type, before: beforeSnap, after: afterSnap }].slice(-40);
+            set({ undoStack: nextUndo, redoStack: [] });
+            void sendCommand(get().unitUrl, {
+              type: 'set_companion_undo_history',
+              history: { past: nextUndo, future: [] },
+            }).catch(() => { /* sidecar sync best-effort */ });
+          }
+        }
         blackboxPush({
           at: Date.now(), command: type, ok: result.ok,
           error: result.ok ? undefined : result.error,
@@ -1076,13 +1304,66 @@ export const useStore = create<Store>((set, get) => ({
   addSongStep: (sequence) => {
     const nextId = Math.max(0, ...get().state.song.map((x) => x.id)) + 1;
     void get().command({ type: 'add_song_step', sequence, repeats: 1 }, (s) => {
-      s.song.push({ id: nextId, sequence, repeats: 1, hold: false, tempoBpm: 0, mode: 'loop' });
+      s.song.push({ id: nextId, sequence, repeats: 1, tempoBpm: 0, cellMutes: [] });
+      s.songSelected = nextId;
+      return s;
+    });
+  },
+  addSongStepAtPlayhead: () => {
+    const cur = get().state;
+    const seqId = cur.transport.sequence;
+    let insertIdx = cur.song.length;
+    if (cur.song.length === 0) {
+      insertIdx = 0;
+    } else {
+      let barOffset = 0;
+      for (let i = 0; i < cur.song.length; i++) {
+        const st = cur.song[i];
+        const q = cur.sequences.find((x) => x.id === st.sequence);
+        const span = (q ? q.bars : 1) * st.repeats;
+        if (cur.songPlayheadBar < barOffset + span) {
+          insertIdx = i;
+          break;
+        }
+        barOffset += span;
+      }
+    }
+    const nextId = Math.max(0, ...cur.song.map((x) => x.id)) + 1;
+    void get().command({ type: 'add_song_step', sequence: seqId, repeats: 1, index: insertIdx }, (s) => {
+      s.song.splice(clamp(insertIdx, 0, s.song.length), 0, {
+        id: nextId, sequence: seqId, repeats: 1, tempoBpm: 0, cellMutes: [],
+      });
+      s.songSelected = nextId;
+      return s;
+    });
+  },
+  duplicateSongStep: (stepId) => {
+    const cur = get().state;
+    const idx = cur.song.findIndex((x) => x.id === stepId);
+    if (idx < 0) return;
+    const orig = cur.song[idx];
+    const nextId = Math.max(0, ...cur.song.map((x) => x.id)) + 1;
+    void get().command({ type: 'duplicate_song_step', songStepId: stepId }, (s) => {
+      const i = s.song.findIndex((x) => x.id === stepId);
+      if (i >= 0) {
+        const copy: SongStep = {
+          ...structuredClone(orig),
+          id: nextId,
+        };
+        s.song.splice(i + 1, 0, copy);
+        s.songSelected = nextId;
+      }
       return s;
     });
   },
   removeSongStep: (stepId) => {
     void get().command({ type: 'remove_song_step', songStepId: stepId }, (s) => {
+      const idx = s.song.findIndex((x) => x.id === stepId);
       s.song = s.song.filter((x) => x.id !== stepId);
+      if (s.songSelected === stepId) {
+        if (s.song.length === 0) s.songSelected = 0;
+        else s.songSelected = s.song[clamp(idx >= 0 ? idx : 0, 0, s.song.length - 1)].id;
+      }
       return s;
     });
   },
@@ -1106,9 +1387,57 @@ export const useStore = create<Store>((set, get) => ({
       return s;
     });
   },
+  toggleCellMute: (stepId, trackId) => {
+    void get().command({
+      type: 'update_song_step', songStepId: stepId, toggleCellMuteTrack: trackId,
+    }, (s) => {
+      const step = s.song.find((x) => x.id === stepId);
+      if (step) {
+        const exists = step.cellMutes.includes(trackId);
+        step.cellMutes = exists
+          ? step.cellMutes.filter((id) => id !== trackId)
+          : [...step.cellMutes, trackId].sort((a, b) => a - b);
+      }
+      return s;
+    });
+  },
+  setSongLoop: (patch) => {
+    void get().command({ type: 'set_song_loop', ...patch }, (s) => {
+      if (patch.loopEnabled !== undefined) s.songLoopEnabled = patch.loopEnabled;
+      if (patch.braceStartBar !== undefined) s.songBraceStartBar = Math.max(0, Math.floor(patch.braceStartBar));
+      if (patch.braceLengthBars !== undefined) s.songBraceLengthBars = Math.max(0, Math.floor(patch.braceLengthBars));
+      return s;
+    });
+  },
+  seekSongPlayhead: (bar) => {
+    const snapped = Math.max(0, Math.floor(bar));
+    void get().command({ type: 'seek_song_playhead', bar: snapped }, (s) => {
+      s.songPlayheadBar = snapped;
+      let offset = 0;
+      for (const st of s.song) {
+        const q = s.sequences.find((x) => x.id === st.sequence);
+        const span = (q ? q.bars : 1) * st.repeats;
+        if (snapped < offset + span) {
+          s.songSelected = st.id;
+          if (s.songPlaying) s.songCurrent = st.id;
+          break;
+        }
+        offset += span;
+      }
+      return s;
+    });
+  },
+  selectSongStep: (stepId) => {
+    void get().command({ type: 'set_song_selected', songStepId: stepId }, (s) => {
+      s.songSelected = stepId;
+      return s;
+    });
+  },
   clearSong: () => {
     void get().command({ type: 'clear_song', confirm: true }, (s) => {
-      s.song = []; s.songPlaying = false; return s;
+      s.song = []; s.songPlaying = false; s.songSelected = 0; s.songPlayheadBar = 0;
+      s.songBraceStartBar = 0; s.songBraceLengthBars = 0;
+      return s;
     });
   },
   // Local song restore for Arrange undo/redo (model-side; the unit
@@ -1117,8 +1446,12 @@ export const useStore = create<Store>((set, get) => ({
     state: { ...s.state, song: structuredClone(steps), songSelected: steps[0]?.id ?? 0 },
   })),
   playSong: () => {
+    get().playSongFromPlayhead();
+  },
+  playSongFromPlayhead: () => {
     const state = get().state;
     if (state.song.length === 0) { get().note('Song chain is empty — add a sequence step first.'); return; }
+    const startBar = Math.max(0, Math.floor(state.songPlayheadBar));
     if (state.metronome.on && state.metronome.global
       && state.metronome.sources.song) {
       const bars = state.song.reduce((sum, step) => {
@@ -1130,8 +1463,14 @@ export const useStore = create<Store>((set, get) => ({
         state.transport.bpm, Math.min(bars, 8),
         state.metronome.countInBars, state.metronome.volume);
     }
-    void get().command({ type: 'play_song' }, (s) => {
-      s.transport.playing = true; s.songPlaying = true; return s;
+    void get().command({ type: 'play_song', startBar }, (s) => {
+      s.transport.playing = true; s.songPlaying = true; s.songPlayheadBar = startBar; return s;
+    });
+  },
+  stopSong: () => {
+    stopClickPreview();
+    void get().command({ type: 'stop' }, (s) => {
+      s.transport.playing = false; s.songPlaying = false; s.songCurrent = 0; return s;
     });
   },
   setMutes: (mutes) => {

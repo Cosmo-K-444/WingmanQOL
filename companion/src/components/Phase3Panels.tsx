@@ -316,8 +316,7 @@ export function SequencesSongPanel() {
                 <li key={step.id} className="song-row">
                   <span>{i + 1}. {seq ? seq.name : `Sequence ${step.sequence}`}
                     {' '}×{step.repeats}{seq ? ` · ${seq.bars * step.repeats} bars` : ''}
-                    {step.hold ? ' · hold' : ''}{step.tempoBpm > 0 ? ` · ${step.tempoBpm} BPM` : ''}
-                    {step.mode === 'once' ? ' · once' : ' · loop'}
+                    {step.tempoBpm > 0 ? ` · ${step.tempoBpm} BPM` : ''}
                     {isCurrent && <span className="badge ok"> current</span>}
                     {isNext && <span className="badge"> next</span>}
                     {isSelected && <span className="badge"> selected</span>}</span>
@@ -328,24 +327,12 @@ export function SequencesSongPanel() {
                         onChange={(e) => updateSongStep(step.id, {
                           repeats: Math.max(1, Math.min(64, Number(e.target.value) || 1)),
                         })} /></label>
-                    <button type="button" className={step.hold ? 'toggle on' : 'toggle'}
-                      aria-pressed={step.hold}
-                      onClick={() => updateSongStep(step.id, { hold: !step.hold })}>
-                      Hold {step.hold ? 'on' : 'off'}</button>
                     <label className="inline">Tempo
                       <input type="number" min={0} max={300} value={step.tempoBpm}
                         aria-label={`Per-step tempo for song step ${i + 1}, 0 follows transport`}
                         onChange={(e) => updateSongStep(step.id, {
                           tempoBpm: Math.max(0, Math.min(300, Number(e.target.value) || 0)),
                         })} /></label>
-                    <select value={step.mode}
-                      aria-label={`Mode for song step ${i + 1}`}
-                      onChange={(e) => updateSongStep(step.id, {
-                        mode: e.target.value === 'once' ? 'once' : 'loop',
-                      })}>
-                      <option value="loop">Loop</option>
-                      <option value="once">Once</option>
-                    </select>
                     <button type="button" disabled={i === 0}
                       onClick={() => moveSongStep(step.id, i - 1)}
                       aria-label={`Move song step ${i + 1} up`}>↑</button>

@@ -979,7 +979,8 @@ void writeSurfaceSnapshot(const wingman::helper::SurfaceSnapshot& snap,
         "ts=%lld\nseq=%lld\nselectedPad=%d\nshiftHeld=%d\n"
         "lastRx=%d,%d,%d,%d\nknobs=%d,%d,%d,%d,%d\n"
         "unmeasuredMask=%u\ncc19Seen=%d\n"
-        "unknownCc=%d,%d,%d\n",
+        "unknownCc=%d,%d,%d\n"
+        "stopPressSeq=%lld\nsongComboSeq=%lld\n",
         static_cast<long long>(epochMs),
         static_cast<long long>(snap.seq),
         snap.selectedPad,
@@ -991,7 +992,9 @@ void writeSurfaceSnapshot(const wingman::helper::SurfaceSnapshot& snap,
         snap.unmeasuredNoteMask,
         snap.cc19Seen ? 1 : 0,
         snap.lastUnknownCc, snap.lastUnknownCcValue,
-        snap.unknownCcCount);
+        snap.unknownCcCount,
+        static_cast<long long>(snap.stopPressSeq),
+        static_cast<long long>(snap.songComboSeq));
     body += head;
     body += "leds=";
     bool firstLed = true;
@@ -1054,9 +1057,14 @@ void feedPowerRx(const uint8_t* data, size_t len) {
       std::lock_guard<std::mutex> lock(g_powerMu);
       int prevNote = helper().surface().lastRxNote;
       bool prevPressed = helper().surface().lastRxPressed;
+      int64_t prevStopSeq = helper().surface().stopPressSeq;
+      int64_t prevSongSeq = helper().surface().songComboSeq;
       tag = helper().feedSurfaceRx(data, len, nowMs());
       snap = helper().surface();
-      flushNow = (snap.lastRxNote != prevNote || snap.lastRxPressed != prevPressed);
+      flushNow = (snap.lastRxNote != prevNote ||
+                  snap.lastRxPressed != prevPressed ||
+                  snap.stopPressSeq != prevStopSeq ||
+                  snap.songComboSeq != prevSongSeq);
     }
     logPowerTag(tag);
     writeSurfaceSnapshot(snap, flushNow);

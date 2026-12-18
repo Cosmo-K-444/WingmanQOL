@@ -10,7 +10,7 @@ import {
   TrackViewPanel,
 } from './components/Phase2Panels';
 import {
-  AutomationPanel, QuantizePanel, SequencesSongPanel,
+  AutomationPanel, QuantizePanel,
   Phase3StatusPanel, SettingsPanel, TrackViewPhase3Panel,
 } from './components/Phase3Panels';
 import {
@@ -27,23 +27,24 @@ import logoMark from './assets/wingmanqol-logo-mark.png';
 function Transport() {
   const s = useStore();
   const t = s.state.transport, m = s.state.metronome;
-  const playTap = useDoubleTap(s.play);
-  const stopTap = useDoubleTap(s.stop, s.stopAll);
   const metroTap = useDoubleTap(() => s.setMetronome({ on: !m.on }));
   const unitVersion = s.state.unit.modVersion;
   const staleCompanion = s.mode === 'connected' && unitVersion !== 'unknown'
     && unitVersion !== COMPANION_VERSION;
   return <header className="transport">
-    <div className="brand"><strong>Wingman<span className="brand-qol">QOL</span></strong>
-      <span className="companion-line">Companion <span className="companion-version">{COMPANION_VERSION}</span></span></div>
+    <div className="brand">
+      <img src={logoMark} alt="" className="brand-logo-sm" />
+      <div>
+        <strong>Wingman<span className="brand-qol">QOL</span></strong>
+        <span className="companion-line">Companion <span className="companion-version">{COMPANION_VERSION}</span></span>
+      </div>
+    </div>
     {staleCompanion && (
       <span className="badge warn-badge version-warning" role="alert">
         Stale companion tab: this page is {COMPANION_VERSION}, unit is {unitVersion}.
         Hard-reload (Ctrl+F5) before testing.
       </span>)}
     <div className="row">
-      <button className="play" onClick={playTap} aria-label="Play">▶</button>
-      <button onClick={stopTap} aria-label="Stop (double-press: stop all)" title="Stop — double-press stops all playback">■</button>
       <button className={s.shiftHeld ? 'toggle on' : 'toggle'} aria-pressed={s.shiftHeld} onClick={() => s.setShift(!s.shiftHeld)} title="SHIFT latch (or hold keyboard Shift)">SHIFT</button>
     </div>
     <Knob label="BPM" size="small" value={t.bpm} min={30} max={300} step={1}
@@ -52,7 +53,7 @@ function Transport() {
     <label className="inline">Sequence
       <select value={t.sequence} onChange={(e) => s.selectSequence(Number(e.target.value))}>
         {s.state.sequences.map((q) => (
-          <option key={q.id} value={q.id}>{q.name} ({q.bars} bars)</option>))}
+          <option key={q.id} value={q.id}>{q.id}. {q.name} ({q.bars} bars)</option>))}
       </select></label>
     <button className={m.on ? 'toggle on' : 'toggle'} aria-pressed={m.on}
       onClick={metroTap}>
@@ -80,9 +81,9 @@ function Sidebar() {
   const setAutoFollow = useStore((s) => s.setAutoFollowMpc);
   const note = useStore((s) => s.note);
   return <nav className="sidebar" aria-label="Pages">
-    <div className="sidebar-brand">
-      <img src={logoMark} alt="WingmanQOL two-wings mark, no text" />
-      <strong>Wingman<span className="brand-qol">QOL</span></strong>
+    <div className="sidebar-pill">
+      <img src={logoMark} alt="" />
+      <span>Wingman<span className="brand-qol">QOL</span></span>
     </div>
     <button type="button"
       className={`sidebar-page${autoFollow ? ' active' : ''}`}
@@ -112,17 +113,13 @@ function Sidebar() {
         {p.id === mpcPage && <small className="mpc-dot" aria-label="unit page">●</small>}
       </button>
     ))}
-    <p className="muted sidebar-note">
-      ● = unit page. Follow unit switches companion pages when the MPC
-      screen changes; Sample and Sequence also trigger the MPC button.
-    </p>
   </nav>;
 }
 
 function PageBody({ page }: { page: PageId }) {
   switch (page) {
     case 'song':
-      return <><SongPanel /><SequencesSongPanel /></>;
+      return <SongPanel />;
     case 'tracks':
       return <>
         <Timeline />
@@ -237,7 +234,23 @@ function AppInner() {
   });
   useEffect(() => { void useStore.getState().connect(); void startDefaultBrowserAudio(); }, []);
   useEffect(() => {
-    const down = (e: KeyboardEvent) => { if (e.key === 'Shift') useStore.getState().setShift(true); };
+    const down = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') useStore.getState().setShift(true);
+      const target = e.target as HTMLElement | null;
+      const editing = Boolean(
+        target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      );
+      if (!editing && (e.ctrlKey || e.metaKey) && !e.altKey) {
+        const key = e.key.toLowerCase();
+        if (key === 'z' && !e.shiftKey) {
+          e.preventDefault();
+          useStore.getState().undoCompanion();
+        } else if ((key === 'z' && e.shiftKey) || (key === 'y' && !e.shiftKey)) {
+          e.preventDefault();
+          useStore.getState().redoCompanion();
+        }
+      }
+    };
     const up = (e: KeyboardEvent) => { if (e.key === 'Shift') useStore.getState().setShift(false); };
     window.addEventListener('keydown', down); window.addEventListener('keyup', up);
     // Debug Black Box: companion error catcher.
@@ -312,9 +325,5 @@ function AppInner() {
       </main>
       {inspectorVisible && <InspectorPanel onHide={() => setInspector(false)} />}
     </div>
-    <footer className="muted">
-      WingmanQOL {COMPANION_VERSION} · companion · sidebar pages · connects automatically
-      over the USB network link
-    </footer>
   </div>;
 }

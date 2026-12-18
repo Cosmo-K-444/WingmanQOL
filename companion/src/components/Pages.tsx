@@ -7,204 +7,550 @@ import {
   restoreSnapshot, scanExpansions, unpackXpn, uploadRawBytes, type UnitFileEntry,
 } from '../api';
 import { decodeAndEncodeWav } from '../audio';
-import { NOTE_NAMES, type SongStep } from '../types';
-
-/* WingmanQOL 0.3.36 consolidated sidebar pages:
- * Song (DFOS Arrange), Pad FX, Sample Select, Sample Record, Seq Record, File, Debug Black Box.
- * Test source colours (temporary until Kramer says):
- *   .src-dfos = yellow, .src-sampqol = purple, .src-both = teal.
- */
-
-const SECTIONS = ['Intro', 'Verse', 'Pre', 'Chorus', 'Hook', 'Bridge',
-  'Break', 'Build', 'Drop', 'Solo', 'Outro'] as const;
+import { NOTE_NAMES } from '../types';
+import {
+  HorizontalSlider,
+  KitArrangeBlock,
+  KitArrangeLane,
+  KitBanner,
+  KitButton,
+  KitCard,
+  KitContextMenu,
+  KitDragHandle,
+  KitLoopBrace,
+  KitNumberInput,
+  KitPlayhead,
+  KitSelect,
+  KitSongStepCard,
+  KitTimelineRuler,
+  type ContextMenuItem,
+} from './kit';
 
 const recObj = (v: unknown): Record<string, unknown> =>
   (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
-function useSongHistory() {
-  const past = useRef<SongStep[][]>([]);
-  const future = useRef<SongStep[][]>([]);
-  const song = useStore((s) => s.state.song);
-  const snapshot = () => { past.current.push(structuredClone(song)); future.current = []; };
-  return {
-    snapshot,
-    canUndo: () => past.current.length > 0,
-    canRedo: () => future.current.length > 0,
-    undo: () => { const prev = past.current.pop(); if (prev) { future.current.push(structuredClone(song)); useStore.getState().setSongFromHistory(prev); } },
-    redo: () => { const next = future.current.pop(); if (next) { past.current.push(structuredClone(song)); useStore.getState().setSongFromHistory(next); } },
-  };
-}
-
 export function SongPanel() {
   const state = useStore((s) => s.state);
-  const command = useStore((s) => s.command);
-  const addSongStep = useStore((s) => s.addSongStep);
+  const addSongStepAtPlayhead = useStore((s) => s.addSongStepAtPlayhead);
+  const duplicateSongStep = useStore((s) => s.duplicateSongStep);
   const removeSongStep = useStore((s) => s.removeSongStep);
   const moveSongStep = useStore((s) => s.moveSongStep);
   const updateSongStep = useStore((s) => s.updateSongStep);
   const clearSong = useStore((s) => s.clearSong);
-  const playSong = useStore((s) => s.playSong);
-  const stop = useStore((s) => s.stop);
+  const playSongFromPlayhead = useStore((s) => s.playSongFromPlayhead);
+  const stopSong = useStore((s) => s.stopSong);
+  const selectSongStep = useStore((s) => s.selectSongStep);
+  const toggleCellMute = useStore((s) => s.toggleCellMute);
+  const setSongLoop = useStore((s) => s.setSongLoop);
+  const seekSongPlayhead = useStore((s) => s.seekSongPlayhead);
   const setMutes = useStore((s) => s.setMutes);
-  const selectSequence = useStore((s) => s.selectSequence);
-  const setPage = useStore((s) => s.setPage);
-  const note = useStore((s) => s.note);
-  const hist = useSongHistory();
-  const [lanes, setLanes] = useState(16);
-  const [sectionDraft, setSectionDraft] = useState('');
-  const [exportName, setExportName] = useState('Song Sequence');
+  const setSolo = useStore((s) => s.setSolo);
+  const setTrack = useStore((s) => s.setTrack);
+
   const song = state.song;
   const selected = song.find((x) => x.id === state.songSelected) ?? song[0];
-  const totalBars = song.reduce((sum, step) => {
-    const seq = state.sequences.find((q) => q.id === step.sequence);
-    return sum + (seq ? seq.bars * step.repeats : 0);
-  }, 0);
-  const shownTracks = state.tracks.slice(0, lanes);
-  const blocks = useMemo(() => {
-    let offset = 0;
-    return song.map((step) => {
-      const seq = state.sequences.find((q) => q.id === step.sequence);
-      const bars = (seq ? seq.bars : 1) * step.repeats;
-      const startPct = totalBars > 0 ? (offset / totalBars) * 100 : 0;
-      offset += bars;
-      const widthPct = totalBars > 0 ? (bars / totalBars) * 100 : 100;
-      return { step, startPct, widthPct };
-    });
-  }, [song, state.sequences, totalBars]);
+  const selectedIndex = selected ? song.findIndex((x) => x.id === selected.id) : -1;
 
-  const act = (id: string, color: 'dfos' | 'sampqol' | 'both', fn: () => void) => {
-    logControlClick(id, color);
-    hist.snapshot();
-    fn();
+  const { totalBars, stepSpans } = useMemo(() => {
+    let offset = 0;
+    const spans = song.map((step) => {
+      const seq = state.sequences.find((q) => q.id === step.sequence);
+      const seqBars = seq ? seq.bars : 0;
+      const stepBars = seqBars * step.repeats;
+      const startBar = offset;
+      offset += stepBars;
+      return { step, seq, seqBars, stepBars, startBar };
+    });
+    return { totalBars: offset, stepSpans: spans };
+  }, [song, state.sequences]);
+
+  const selSpan = selectedIndex >= 0 ? stepSpans[selectedIndex] : undefined;
+  const tracks = state.tracks.slice(0, 16);
+
+  // Context menu state (step menu OR arrange cell menu)
+  const [menu, setMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    window.addEventListener('click', close);
+    window.addEventListener('blur', close);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('blur', close);
+    };
+  }, [menu]);
+
+  // Step card + Drag handle pointer drag-and-drop (starts after 6px movement)
+  const [dragState, setDragState] = useState<{
+    stepId: number;
+    fromHandle: boolean;
+    startX: number;
+    startY: number;
+    active: boolean;
+    overIdx: number | null;
+  } | null>(null);
+  const longPressTimer = useRef<number | null>(null);
+  const clearLongPress = () => {
+    if (longPressTimer.current !== null) {
+      window.clearTimeout(longPressTimer.current);
+      longPressTimer.current = null;
+    }
   };
 
+  useEffect(() => {
+    if (!dragState) return;
+    const onMove = (e: PointerEvent) => {
+      const dx = e.clientX - dragState.startX;
+      const dy = e.clientY - dragState.startY;
+      const dist = Math.hypot(dx, dy);
+      if (dist >= 6) clearLongPress();
+      const active = dragState.active || dist >= 6;
+      let overIdx = dragState.overIdx;
+      if (active) {
+        const el = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-step-index]') as HTMLElement | null;
+        overIdx = el && el.dataset.stepIndex !== undefined ? Number(el.dataset.stepIndex) : null;
+      }
+      if (active !== dragState.active || overIdx !== dragState.overIdx) {
+        setDragState((prev) => (prev ? { ...prev, active, overIdx } : null));
+      }
+    };
+    const onUp = () => {
+      clearLongPress();
+      if (dragState.active && dragState.overIdx !== null && dragState.overIdx >= 0 && dragState.overIdx < song.length) {
+        moveSongStep(dragState.stepId, dragState.overIdx);
+      } else if (!dragState.active && !dragState.fromHandle) {
+        selectSongStep(dragState.stepId);
+      }
+      setDragState(null);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, [dragState, moveSongStep, selectSongStep, song.length]);
+
+  const openStepMenu = (x: number, y: number, stepId?: number) => {
+    const targetId = stepId ?? selected?.id;
+    if (stepId !== undefined) selectSongStep(stepId);
+    const hasStep = targetId !== undefined && song.some((s) => s.id === targetId);
+    setMenu({
+      x,
+      y,
+      items: [
+        { label: 'Add', onSelect: () => addSongStepAtPlayhead() },
+        { label: 'Delete', disabled: !hasStep, onSelect: () => { if (targetId !== undefined) removeSongStep(targetId); } },
+        { label: 'Duplicate', disabled: !hasStep, onSelect: () => { if (targetId !== undefined) duplicateSongStep(targetId); } },
+        {
+          label: 'Clear All',
+          danger: true,
+          disabled: song.length === 0,
+          onSelect: () => {
+            if (window.confirm('Clear the whole song chain?')) clearSong();
+          },
+        },
+      ],
+    });
+  };
+
+  const openCellMenu = (x: number, y: number, stepId: number, trackId: number, isCellMuted: boolean) => {
+    setMenu({
+      x,
+      y,
+      items: [
+        {
+          label: isCellMuted ? 'Unmute cell' : 'Mute cell',
+          onSelect: () => toggleCellMute(stepId, trackId),
+        },
+      ],
+    });
+  };
+
+  // Loop brace drag state
+  const braceTrackRef = useRef<HTMLDivElement | null>(null);
+  const [braceDraft, setBraceDraft] = useState<{ start: number; length: number } | null>(null);
+  const effectiveBraceStart = totalBars > 0 ? Math.min(braceDraft?.start ?? state.songBraceStartBar, Math.max(0, totalBars - 1)) : 0;
+  const rawBraceLen = braceDraft?.length ?? state.songBraceLengthBars;
+  const effectiveBraceLen = totalBars > 0
+    ? (rawBraceLen > 0 ? Math.min(rawBraceLen, totalBars - effectiveBraceStart) : totalBars - effectiveBraceStart)
+    : 0;
+  const braceStartPct = totalBars > 0 ? (effectiveBraceStart / totalBars) * 100 : 0;
+  const braceWidthPct = totalBars > 0 ? (effectiveBraceLen / totalBars) * 100 : 100;
+
+  const startBraceDrag = (edge: 'start' | 'end') => (e: React.PointerEvent<HTMLDivElement>) => {
+    if (totalBars <= 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const start0 = effectiveBraceStart;
+    const len0 = effectiveBraceLen;
+    const end0 = start0 + len0;
+    const onMove = (ev: PointerEvent) => {
+      const el = braceTrackRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const frac = rect.width > 0 ? Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width)) : 0;
+      const bar = Math.round(frac * totalBars);
+      if (edge === 'start') {
+        const nextStart = Math.max(0, Math.min(end0 - 1, bar));
+        setBraceDraft({ start: nextStart, length: end0 - nextStart });
+      } else {
+        const nextEnd = Math.max(start0 + 1, Math.min(totalBars, bar));
+        setBraceDraft({ start: start0, length: nextEnd - start0 });
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      setBraceDraft((cur) => {
+        if (cur) setSongLoop({ braceStartBar: cur.start, braceLengthBars: cur.length });
+        return null;
+      });
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  // Track volume slider local drag draft (one command on commit)
+  const [volDrafts, setVolDrafts] = useState<Record<number, number>>({});
+
+  const playheadLeftPct = totalBars > 0
+    ? Math.max(0, Math.min(100, (state.songPlayheadBar / totalBars) * 100))
+    : 0;
+
   return (
-    <section className="panel" aria-label="Song Arrange">
-      <div className="panel-head">
-        <h2>Song — DFOS Arrange</h2>
-        <span className="muted">song {song.length > 0 ? '01' : '--'}–{String(Math.min(song.length, 32)).padStart(2, '0')} · {totalBars} bars · lanes {lanes} · SHIFT+PAD12 override reserved</span>
-      </div>
-      <div className="song-steps" role="list" aria-label="Song steps">
-        {song.map((step, i) => {
-          const seq = state.sequences.find((q) => q.id === step.sequence);
-          const isSel = selected?.id === step.id;
-          return (
-            <button key={step.id} type="button" role="listitem"
-              className={`song-step src-dfos${isSel ? ' selected' : ''}${state.songCurrent === step.id ? ' playing' : ''}`}
-              onClick={() => { logControlClick(`song-step-${step.id}`, 'dfos'); useStore.setState((s) => ({ state: { ...s.state, songSelected: step.id } })); }}
-              title={`${seq?.name ?? `Sequence ${step.sequence}`} ×${step.repeats}${step.tempoBpm > 0 ? ` · ${step.tempoBpm} BPM` : ''}${step.mode === 'once' ? ' · once' : ' · loop'}${step.hold ? ' · hold' : ''}`}>
-              {i + 1}. {seq?.name ?? `Seq ${step.sequence}`} ×{step.repeats}
-            </button>
-          );
-        })}
-        {song.length === 0 && <span className="muted">No steps — Quick Add or Add below.</span>}
-      </div>
-      <div className="row wrap">
-        <button type="button" className="src-dfos"
-          onClick={() => act('song-add', 'dfos', () => addSongStep(state.transport.sequence))}>Add</button>
-        <button type="button" className="src-dfos" disabled={!selected}
-          onClick={() => { if (selected) act('song-delete', 'dfos', () => removeSongStep(selected.id)); }}>Delete</button>
-        <button type="button" className="src-dfos" disabled={!selected}
-          onClick={() => { if (selected) act('song-dup', 'dfos', () => addSongStep(selected.sequence)); }}>Duplicate</button>
-        <button type="button" className="src-dfos" disabled={!selected}
-          onClick={() => {
-            if (!selected) return;
-            const i = song.findIndex((x) => x.id === selected.id);
-            if (i > 0) act('song-move-left', 'dfos', () => moveSongStep(selected.id, i - 1));
-          }}>Move Left</button>
-        <button type="button" className="src-dfos" disabled={!selected}
-          onClick={() => {
-            if (!selected) return;
-            const i = song.findIndex((x) => x.id === selected.id);
-            if (i < song.length - 1) act('song-move-right', 'dfos', () => moveSongStep(selected.id, i + 1));
-          }}>Move Right</button>
-        <button type="button" className="src-dfos danger" disabled={song.length === 0}
-          onClick={() => {
-            if (window.confirm('Clear the whole song chain?')) act('song-clear', 'dfos', () => clearSong());
-          }}>Clear All</button>
-        <button type="button" className="src-both primary" disabled={song.length === 0}
-          onClick={() => { logControlClick('song-play', 'both'); playSong(); }}>Play</button>
-        <button type="button" className="src-both"
-          onClick={() => { logControlClick('song-stop', 'both'); stop(); useStore.setState((s) => ({ state: { ...s.state, songPlaying: false } })); }}>Stop</button>
-        <button type="button" className="src-dfos" disabled={!hist.canUndo()}
-          onClick={() => { logControlClick('song-undo', 'dfos'); hist.undo(); }}>Undo</button>
-        <button type="button" className="src-dfos" disabled={!hist.canRedo()}
-          onClick={() => { logControlClick('song-redo', 'dfos'); hist.redo(); }}>Redo</button>
-      </div>
-      {selected && (
-        <div className="row wrap">
-          <label className="inline">Sequence
-            <select value={selected.sequence}
-              onChange={(e) => act('song-step-seq', 'dfos', () => updateSongStep(selected.id, { sequence: Number(e.target.value) }))}>
-              {state.sequences.map((q) => <option key={q.id} value={q.id}>{q.id}. {q.name}</option>)}
-            </select></label>
-          <label className="inline">Repeats
-            <input type="number" min={1} max={64} value={selected.repeats}
-              onChange={(e) => act('song-step-rep', 'dfos', () => updateSongStep(selected.id, { repeats: Math.max(1, Math.min(64, Number(e.target.value) || 1)) }))} /></label>
-          <label className="inline">Tempo
-            <input type="number" min={0} max={300} value={selected.tempoBpm}
-              onChange={(e) => act('song-step-bpm', 'dfos', () => updateSongStep(selected.id, { tempoBpm: Math.max(0, Math.min(300, Number(e.target.value) || 0)) }))} /></label>
-          <label className="inline">Loop
-            <select value={selected.mode}
-              onChange={(e) => act('song-step-mode', 'dfos', () => updateSongStep(selected.id, { mode: e.target.value === 'once' ? 'once' : 'loop' }))}>
-              <option value="loop">Loop</option><option value="once">Once</option>
-            </select></label>
-          <button type="button" className={`src-dfos toggle${selected.hold ? ' on' : ''}`}
-            aria-pressed={selected.hold}
-            onClick={() => act('song-step-hold', 'dfos', () => updateSongStep(selected.id, { hold: !selected.hold }))}>
-            Hold {selected.hold ? 'on' : 'off'}</button>
-          <label className="inline">Section
-            <select value={sectionDraft} onChange={(e) => setSectionDraft(e.target.value)}>
-              <option value="">—</option>
-              {SECTIONS.map((s) => <option key={s} value={s}>{s}</option>)}
-            </select></label>
-          <button type="button" className="src-dfos" disabled={!sectionDraft}
-            onClick={() => {
-              logControlClick('song-section-mark', 'dfos');
-              void command({ type: 'set_song_arrange', blocks: [...song, { stepId: selected.id, section: sectionDraft }] }, (s) => s);
-              note(`Section "${sectionDraft}" saved in sidecar on step ${song.indexOf(selected) + 1}.`);
-              setSectionDraft('');
-            }}>
-            Set section</button>
-          <button type="button" className="src-both"
-            onClick={() => { logControlClick('song-open-seq', 'both'); selectSequence(selected.sequence); setPage('step-edit'); }}>
-            Open step sequence</button>
-        </div>
+    <div className="song-page">
+      {state.sidecarSyncStatus !== 'ok' && state.sidecarSyncStatus !== 'none' && state.sidecarSyncWarning && (
+        <KitBanner tone="warn">{state.sidecarSyncWarning}</KitBanner>
       )}
-      <div className="row wrap">
-        <label className="inline">Convert song to sequence
-          <input value={exportName} onChange={(e) => setExportName(e.target.value)} maxLength={40} /></label>
-        <button type="button" className="src-sampqol" disabled={song.length === 0}
-          onClick={() => {
-            logControlClick('song-flatten-seq', 'sampqol');
-            void command({ type: 'flatten_song_to_sequence', name: exportName.trim() || 'Song Export' }, (s) => s);
-          }}>Export to Sequence</button>
-      </div>
-      <div className="arrange-lanes" aria-label="Track lanes">
-        <div className="row wrap small">
-          <span className="muted">DFOS Arrange lanes:</span>
-          {[4, 8, 16].map((n) => (
-            <button key={n} type="button" className={`src-dfos toggle${lanes === n ? ' on' : ''}`}
-              aria-pressed={lanes === n} onClick={() => { logControlClick(`song-lanes-${n}`, 'dfos'); setLanes(n); }}>{n}</button>
-          ))}
-        </div>
-        {shownTracks.map((t) => (
-          <div key={t.id} className="arrange-lane">
-            <span className="arrange-lane-name">{t.id}. {t.name}</span>
-            <div className="arrange-lane-track">
-              {blocks.map((b, i) => (
-                <button key={b.step.id} type="button"
-                  className={`arrange-block src-dfos${t.mute ? ' silent' : ''}`}
-                  style={{ left: `${b.startPct}%`, width: `${b.widthPct}%` }}
-                  title={`${t.name}: step ${i + 1} — click to ${t.mute ? 'unmute' : 'silence'} this track`}
-                  onClick={() => { logControlClick(`song-lane-mute-${t.id}`, 'dfos'); setMutes({ [t.id]: !t.mute }); }} />
+
+      <KitCard ariaLabel="Song">
+        <div
+          onContextMenu={(e) => {
+            e.preventDefault();
+            openStepMenu(e.clientX, e.clientY);
+          }}
+        >
+          <div className="song-head">
+            <div className="song-head-left">
+              <h2 title="Drag a step to arrange the song. Right-click a step for Add, Delete, Duplicate, and Clear All. Keyboard: Ctrl + Z undo, Ctrl + Shift + Z or Ctrl + Y redo.">
+                Song
+              </h2>
+              <span className="song-summary">{song.length} steps · {totalBars} bars total</span>
+            </div>
+            <KitButton
+              variant="song-play"
+              className={`song-play-btn${state.songPlaying ? ' playing' : ''}`}
+              disabled={song.length === 0 && !state.songPlaying}
+              aria-label={state.songPlaying ? 'Stop song' : 'Play song'}
+              onClick={() => {
+                if (state.songPlaying) stopSong();
+                else playSongFromPlayhead();
+              }}
+            >
+              {state.songPlaying ? '■' : '▶'}
+            </KitButton>
+          </div>
+
+          {song.length === 0 ? (
+            <div className="song-steps-empty">No steps in song. Right-click to Add.</div>
+          ) : (
+            <div className="song-steps-strip" role="list" aria-label="Song steps">
+              {stepSpans.map(({ step, seq, seqBars }, idx) => (
+                <KitSongStepCard
+                  key={step.id}
+                  index={idx}
+                  name={seq ? seq.name : `Missing Seq ${step.sequence}`}
+                  bars={seqBars}
+                  repeats={step.repeats}
+                  tempoBpm={step.tempoBpm}
+                  missing={Boolean(step.missingSequence || !seq)}
+                  selected={selected?.id === step.id}
+                  playing={state.songPlaying && state.songCurrent === step.id}
+                  dragging={Boolean(dragState?.active && dragState.stepId === step.id)}
+                  dropTarget={Boolean(dragState?.active && dragState.overIdx === idx && dragState.stepId !== step.id)}
+                  onPointerDown={(e) => {
+                    if (e.button === 2) return;
+                    clearLongPress();
+                    if (e.pointerType === 'touch') {
+                      const cx = e.clientX, cy = e.clientY;
+                      longPressTimer.current = window.setTimeout(() => {
+                        setDragState(null);
+                        openStepMenu(cx, cy, step.id);
+                      }, 500);
+                    }
+                    setDragState({
+                      stepId: step.id,
+                      fromHandle: false,
+                      startX: e.clientX,
+                      startY: e.clientY,
+                      active: false,
+                      overIdx: null,
+                    });
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    openStepMenu(e.clientX, e.clientY, step.id);
+                  }}
+                />
               ))}
             </div>
+          )}
+        </div>
+      </KitCard>
+
+      <KitCard ariaLabel="Selected step">
+        <h2
+          title={selected && selSpan
+            ? `Step ${selectedIndex + 1} of ${song.length}: ${selSpan.seqBars} bars × ${selected.repeats} repeats = ${selSpan.stepBars} bars, starting at bar ${selSpan.startBar + 1}. New sequence and Rename are in the Seq section on the Sequence page.`
+            : 'No step selected. New sequence and Rename are in the Seq section on the Sequence page.'}
+        >
+          Selected step
+        </h2>
+        {selected ? (
+          <div className="song-editor-grid">
+            <label className="song-editor-field">
+              Sequence
+              <KitSelect
+                value={selected.sequence}
+                onChange={(e) => updateSongStep(selected.id, { sequence: Number(e.target.value) })}
+              >
+                {state.sequences.map((q) => (
+                  <option key={q.id} value={q.id}>{q.id}. {q.name}</option>
+                ))}
+              </KitSelect>
+            </label>
+            <label className="song-editor-field">
+              Repeats
+              <KitNumberInput
+                min={1}
+                max={64}
+                value={selected.repeats}
+                onChange={(e) => updateSongStep(selected.id, {
+                  repeats: Math.max(1, Math.min(64, Number(e.target.value) || 1)),
+                })}
+              />
+            </label>
+            <label className="song-editor-field">
+              Tempo (BPM)
+              <KitNumberInput
+                min={0}
+                max={300}
+                value={selected.tempoBpm}
+                onChange={(e) => updateSongStep(selected.id, {
+                  tempoBpm: Math.max(0, Math.min(300, Number(e.target.value) || 0)),
+                })}
+              />
+            </label>
+            <KitDragHandle
+              ariaLabel="Drag selected step onto song steps"
+              onPointerDown={(e) => {
+                if (e.button === 2) return;
+                e.preventDefault();
+                setDragState({
+                  stepId: selected.id,
+                  fromHandle: true,
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  active: false,
+                  overIdx: null,
+                });
+              }}
+            />
           </div>
-        ))}
-      </div>
-      <p className="muted">Status: Play/Stop & sequence switch use real MIDI transport; DFOS Arrange & sections persist in <code>.wmqol</code> sidecar & shared model; device <code>SHIFT+PAD12</code> overlay hook unpinned (`song.dfos-overlay`).</p>
-    </section>
+        ) : (
+          <p className="muted">No step selected.</p>
+        )}
+      </KitCard>
+
+      <KitCard ariaLabel="Arrange">
+        <div className="song-arr-head">
+          <h2 title="All 16 tracks, every step and repeat. M is mute, S is solo, slider is volume.">
+            Arrange
+          </h2>
+          <div className="row">
+            <KitButton
+              variant="toggle"
+              active={state.songLoopEnabled}
+              aria-pressed={state.songLoopEnabled}
+              onClick={() => setSongLoop({ loopEnabled: true })}
+            >
+              Loop
+            </KitButton>
+            <KitButton
+              variant="toggle"
+              active={!state.songLoopEnabled}
+              aria-pressed={!state.songLoopEnabled}
+              onClick={() => setSongLoop({ loopEnabled: false })}
+            >
+              Play Once
+            </KitButton>
+          </div>
+        </div>
+
+        <div className="song-arr-wrap">
+          <div className="song-arr-inner">
+            <div className="song-arr-row song-brace-row">
+              <div />
+              <div ref={braceTrackRef} className="song-brace-track">
+                {totalBars > 0 && (
+                  <KitLoopBrace
+                    leftPct={braceStartPct}
+                    widthPct={braceWidthPct}
+                    label={`Bars ${effectiveBraceStart + 1}–${effectiveBraceStart + effectiveBraceLen}`}
+                    onStartHandlePointerDown={startBraceDrag('start')}
+                    onEndHandlePointerDown={startBraceDrag('end')}
+                  />
+                )}
+              </div>
+            </div>
+
+            <div className="song-arr-row song-ruler-row">
+              <div />
+              <KitTimelineRuler>
+                {stepSpans.map(({ step, seq, stepBars, startBar }, idx) => {
+                  const pct = totalBars > 0 ? (stepBars / totalBars) * 100 : 0;
+                  return (
+                    <div
+                      key={step.id}
+                      className={`song-ruler-seg${selected?.id === step.id ? ' sel' : ''}`}
+                      style={{ width: `${pct}%` }}
+                      onClick={(e) => {
+                        if (stepBars <= 0) return;
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const frac = rect.width > 0 ? Math.max(0, Math.min(0.9999, (e.clientX - rect.left) / rect.width)) : 0;
+                        const clickedBar = startBar + Math.floor(frac * stepBars);
+                        seekSongPlayhead(clickedBar);
+                      }}
+                    >
+                      <span className="bar-no">Bars {startBar + 1}–{startBar + stepBars}</span>
+                      <span className="seg-name">{idx + 1}. {seq?.name ?? `Seq ${step.sequence}`} ×{step.repeats}</span>
+                    </div>
+                  );
+                })}
+              </KitTimelineRuler>
+            </div>
+
+            <div className="song-arr-lanes-box">
+              {totalBars > 0 && (
+                <div className="song-arr-row" style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 4 }}>
+                  <div />
+                  <div style={{ position: 'relative' }}>
+                    <KitPlayhead leftPct={playheadLeftPct} />
+                  </div>
+                </div>
+              )}
+
+              {tracks.map((t) => {
+                const volPct = volDrafts[t.id] ?? Math.round(t.volume * 100);
+                return (
+                  <KitArrangeLane
+                    key={t.id}
+                    dimmed={t.mute}
+                    controls={
+                      <>
+                        <span className="song-track-name" title={`${t.id}. ${t.name}`}>
+                          <span className="n">{t.id}</span>{t.name}
+                        </span>
+                        <button
+                          type="button"
+                          className={`song-ms-btn${t.mute ? ' m-on' : ''}`}
+                          aria-pressed={t.mute}
+                          aria-label={`Mute track ${t.id}`}
+                          onClick={() => setMutes({ [t.id]: !t.mute })}
+                        >
+                          M
+                        </button>
+                        <button
+                          type="button"
+                          className={`song-ms-btn${t.solo ? ' s-on' : ''}`}
+                          aria-pressed={t.solo}
+                          aria-label={`Solo track ${t.id}`}
+                          onClick={() => setSolo(t.id, !t.solo)}
+                        >
+                          S
+                        </button>
+                        <HorizontalSlider
+                          value={volPct}
+                          min={0}
+                          max={100}
+                          step={1}
+                          ariaLabel={`Track ${t.id} volume`}
+                          format={(v) => `${Math.round(v)}%`}
+                          onChange={(v) => setVolDrafts((d) => ({ ...d, [t.id]: v }))}
+                          onCommit={(v) => {
+                            setVolDrafts((d) => {
+                              const next = { ...d };
+                              delete next[t.id];
+                              return next;
+                            });
+                            setTrack(t.id, { volume: v / 100 });
+                          }}
+                        />
+                      </>
+                    }
+                    blocks={
+                      <>
+                        {stepSpans.flatMap(({ step, seq, seqBars, startBar }) => {
+                          if (totalBars <= 0 || seqBars <= 0) return [];
+                          const repWidthPct = (seqBars / totalBars) * 100;
+                          const isCellMuted = step.cellMutes.includes(t.id);
+                          return Array.from({ length: step.repeats }, (_, repIdx) => {
+                            const repStartBar = startBar + repIdx * seqBars;
+                            return (
+                              <KitArrangeBlock
+                                key={`${step.id}-r${repIdx}`}
+                                widthPct={repWidthPct}
+                                selected={selected?.id === step.id}
+                                dimmed={isCellMuted}
+                                empty={!seq || t.notes.length === 0}
+                                ariaLabel={`${t.name} step ${step.id} repeat ${repIdx + 1}`}
+                                onClick={(e) => {
+                                  const rect = e.currentTarget.getBoundingClientRect();
+                                  const frac = rect.width > 0 ? Math.max(0, Math.min(0.9999, (e.clientX - rect.left) / rect.width)) : 0;
+                                  const bar = repStartBar + Math.floor(frac * seqBars);
+                                  selectSongStep(step.id);
+                                  seekSongPlayhead(bar);
+                                }}
+                                onContextMenu={(e) => {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  openCellMenu(e.clientX, e.clientY, step.id, t.id, isCellMuted);
+                                }}
+                                onPointerDown={(e) => {
+                                  if (e.pointerType === 'touch') {
+                                    clearLongPress();
+                                    const cx = e.clientX, cy = e.clientY;
+                                    longPressTimer.current = window.setTimeout(() => {
+                                      openCellMenu(cx, cy, step.id, t.id, isCellMuted);
+                                    }, 500);
+                                  }
+                                }}
+                                onPointerUp={clearLongPress}
+                                onPointerLeave={clearLongPress}
+                              />
+                            );
+                          });
+                        })}
+                      </>
+                    }
+                  />
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </KitCard>
+
+      {menu && (
+        <KitContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />
+      )}
+    </div>
   );
 }
 

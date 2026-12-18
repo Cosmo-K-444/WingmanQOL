@@ -96,12 +96,15 @@ export interface SequenceInfo {
 }
 export interface SongStep {
   id: number; sequence: number; repeats: number;
-  /** F17 hold flag: stay past the advance point. */
-  hold: boolean;
   /** F17 per-step tempo; 0 = follow the transport BPM. */
   tempoBpm: number;
-  /** F17 loop or once. */
-  mode: 'loop' | 'once';
+  /** Arrange per-step silenced 1-based track IDs (cell mute). */
+  cellMutes: number[];
+  /** True when the step's sequence id no longer exists in the project. */
+  missingSequence?: boolean;
+  /** Legacy fields kept optional for backwards normalization only. */
+  hold?: boolean;
+  mode?: 'loop' | 'once';
 }
 export type FadeTarget = 'volume' | 'filter' | 'both';
 export type SpreadMode = 'tick' | 'tune' | 'slice';
@@ -304,6 +307,13 @@ export interface UnitState {
   songCurrent: number;
   songNext: number;
   songSelected: number;
+  songPlayheadBar: number;
+  songLoopEnabled: boolean;
+  songBraceStartBar: number;
+  songBraceLengthBars: number;
+  sidecarSyncStatus: 'ok' | 'mismatch' | 'missing_fingerprint' | 'damaged' | 'none';
+  sidecarSyncWarning: string;
+  projectFingerprint: string;
   trackView: TrackViewState;
   quantize: QuantizeState;
   routing: { direction: string; buffer: number; preset: string; helperPresent: boolean };
@@ -386,8 +396,8 @@ export function defaultSequences(): SequenceInfo[] {
 }
 export function defaultSong(): SongStep[] {
   return [
-    { id: 1, sequence: 1, repeats: 2, hold: false, tempoBpm: 0, mode: 'loop' },
-    { id: 2, sequence: 2, repeats: 1, hold: false, tempoBpm: 0, mode: 'loop' },
+    { id: 1, sequence: 1, repeats: 2, tempoBpm: 0, cellMutes: [] },
+    { id: 2, sequence: 2, repeats: 1, tempoBpm: 0, cellMutes: [] },
   ];
 }
 export function defaultTrackView(): TrackViewState {
@@ -770,13 +780,16 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
       if (!steps) return structuredClone(fallback?.song ?? defaultSong());
       return arr(steps).map((rawStep, i) => {
         const st = rec(rawStep);
+        const cm = Array.isArray(st.cellMutes)
+          ? st.cellMutes.map((v) => Math.round(num(v, 0))).filter((v) => v >= 1 && v <= 64)
+          : [];
         return {
           id: Math.max(1, Math.round(num(st.id, i + 1))),
           sequence: Math.max(1, Math.round(num(st.sequence, 1))),
           repeats: clamp(Math.round(num(st.repeats, 1)), 1, 64),
-          hold: bool(st.hold, false),
           tempoBpm: clamp(Math.round(num(st.tempoBpm, 0)), 0, 300),
-          mode: st.mode === 'once' ? 'once' : 'loop',
+          cellMutes: Array.from(new Set(cm)).sort((a, b) => a - b),
+          missingSequence: typeof st.missingSequence === 'boolean' ? st.missingSequence : undefined,
         };
       });
     })(),
@@ -784,6 +797,21 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
     songCurrent: Math.max(0, Math.round(num(rec(s.song).current, fallback?.songCurrent ?? 0))),
     songNext: Math.max(0, Math.round(num(rec(s.song).next, fallback?.songNext ?? 0))),
     songSelected: Math.max(0, Math.round(num(rec(s.song).selected, fallback?.songSelected ?? 0))),
+    songPlayheadBar: Math.max(0, Math.round(num(rec(s.song).playheadBar, fallback?.songPlayheadBar ?? 0))),
+    songLoopEnabled: bool(rec(s.song).loopEnabled, fallback?.songLoopEnabled ?? true),
+    songBraceStartBar: Math.max(0, Math.round(num(rec(s.song).braceStartBar, fallback?.songBraceStartBar ?? 0))),
+    songBraceLengthBars: Math.max(0, Math.round(num(rec(s.song).braceLengthBars, fallback?.songBraceLengthBars ?? 0))),
+    sidecarSyncStatus: (() => {
+      const v = s.sidecarSyncStatus ?? rec(s.song).sidecarSyncStatus;
+      return v === 'ok' || v === 'mismatch' || v === 'missing_fingerprint' || v === 'damaged'
+        ? v : (fallback?.sidecarSyncStatus ?? 'none');
+    })(),
+    sidecarSyncWarning: typeof s.sidecarSyncWarning === 'string'
+      ? s.sidecarSyncWarning
+      : (typeof rec(s.song).sidecarSyncWarning === 'string' ? String(rec(s.song).sidecarSyncWarning) : (fallback?.sidecarSyncWarning ?? '')),
+    projectFingerprint: typeof s.projectFingerprint === 'string'
+      ? s.projectFingerprint
+      : (typeof rec(s.song).projectFingerprint === 'string' ? String(rec(s.song).projectFingerprint) : (fallback?.projectFingerprint ?? '')),
     trackView: (() => {
       const base = fallback?.trackView ?? defaultTrackView();
       const v = rec(s.trackView);

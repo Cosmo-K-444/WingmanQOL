@@ -509,9 +509,10 @@ struct SongStep {
   int id = 0;
   int sequence = 1;
   int repeats = 1;
-  bool hold = false;          // F17 hold flag: stay past advance point
+  bool hold = false;          // legacy F17 field kept for backwards-compatible deserialization
   int tempoBpm = 0;           // F17 per-step tempo; 0 = follow transport
-  std::string mode = "loop";  // F17 "loop" or "once"
+  std::string mode = "loop";  // legacy F17 field kept for backwards-compatible deserialization
+  std::vector<int> cellMutes; // per-step silenced 1-based track IDs (Arrange cell mute)
 };
 struct TrackSelectionState {
   int track = 1;
@@ -646,6 +647,7 @@ class StateModel {
   bool loadPhase3Json(const Json& phase3, std::string* error = nullptr);
   void writeToSidecar(Sidecar& sidecar) const;
   bool readFromSidecar(const Sidecar& sidecar, std::string* error = nullptr);
+  bool loadSidecarFile(const std::string& path, std::string* error = nullptr);
   // Poll live helper state files (/tmp/wingman-pad-bank, committed-popup,
   // screen-state, surface-state). Returns true when any observable state changed.
   bool syncFromHelperFiles();
@@ -681,6 +683,21 @@ class StateModel {
   bool songPlaying_ = false;
   int songCurrentStepId_ = 0;   // F17 step playing (0 = none)
   int songSelectedStepId_ = 0;  // F17 step last selected/edited
+  bool songLoopEnabled_ = true; // Whole-song Loop (true) or Play Once (false)
+  int songBraceStartBar_ = 0;   // Whole-song loop brace start bar (0-based)
+  int songBraceLengthBars_ = 0; // Whole-song loop brace length in bars (0 = full song)
+  int songPlayheadBar_ = 0;     // Current placed/playing bar (0-based, bar-snapped)
+  std::string sidecarSyncStatus_ = "none";  // ok | mismatch | missing_fingerprint | damaged | none
+  std::string sidecarSyncWarning_;
+  std::string sidecarFingerprint_;
+  Json companionUndoHistory_ = Json::makeObject();
+  int64_t lastStopPressSeq_ = 0;
+  bool stopPressBaselineSet_ = false;
+  int64_t lastSongComboSeq_ = 0;
+  bool songComboBaselineSet_ = false;
+  std::atomic<bool> songClockActive_{false};
+  std::atomic<int> songSeekTargetBar_{-1};
+  std::atomic<bool> dirtyForBroadcast_{false};
   bool padBankHeld_ = false;
   // G8 watchdog: surface state freshness. Once surface data has been
   // seen, a stale/missing surface state fails closed: held PAD BANK
@@ -787,6 +804,10 @@ class StateModel {
   Json quantizeToJsonUnlocked() const;
   SequenceState* findSequence(int id);
   const SequenceState* findSequence(int id) const;
+  int computeSongTotalBarsUnlocked() const;
+  bool resolveSongBarUnlocked(int bar, int& stepIdx, int& stepId, int& seqId,
+                              double& stepBpm) const;
+  std::string computeProjectFingerprintUnlocked() const;
   // Copy live bars/mutes into the current sequence entry (F17/F18).
   void syncCurrentSequenceUnlocked();
   // Switch to a sequence entry: bars + mutes recall (F17/F18).

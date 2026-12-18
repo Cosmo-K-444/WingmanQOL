@@ -54,6 +54,47 @@ export function InspectorPanel({ onHide }: { onHide?: () => void }) {
         <span className="muted">unit screen + remote</span></div>
       <CompactMirror />
     </section>
+    {page === 'song' && (() => {
+      const song = state.song;
+      const sel = song.find((x) => x.id === state.songSelected) ?? song[0];
+      const idx = sel ? song.findIndex((x) => x.id === sel.id) : -1;
+      const seq = sel ? state.sequences.find((q) => q.id === sel.sequence) : undefined;
+      const seqBars = seq ? seq.bars : 0;
+      const stepBars = sel ? seqBars * sel.repeats : 0;
+      return (
+        <div className="inspector">
+          <div className="inspector-selected-card" aria-label="Selected step">
+            <h3>Selected step</h3>
+            {sel ? (
+              <>
+                <div className="inspector-kv">
+                  <span>Step</span>
+                  <strong>{idx + 1} of {song.length}</strong>
+                </div>
+                <div className="inspector-kv">
+                  <span>Sequence</span>
+                  <strong>{sel.sequence}. {seq ? seq.name : `Missing Seq ${sel.sequence}`}</strong>
+                </div>
+                <div className="inspector-kv">
+                  <span>Repeats</span>
+                  <strong>{sel.repeats}</strong>
+                </div>
+                <div className="inspector-kv">
+                  <span>Bars</span>
+                  <strong>{stepBars} ({seqBars} × {sel.repeats})</strong>
+                </div>
+                <div className="inspector-kv">
+                  <span>Tempo (BPM)</span>
+                  <strong>{sel.tempoBpm > 0 ? `${sel.tempoBpm} BPM` : 'Transport BPM'}</strong>
+                </div>
+              </>
+            ) : (
+              <p className="muted">No step selected.</p>
+            )}
+          </div>
+        </div>
+      );
+    })()}
     {trackPages && track && <div className="inspector">
       <label>Track <select value={track.id} onChange={(e) => selectTrack(Number(e.target.value))}>
         {state.tracks.map((t) => <option key={t.id} value={t.id}>{t.id}. {t.name}</option>)}</select></label>
