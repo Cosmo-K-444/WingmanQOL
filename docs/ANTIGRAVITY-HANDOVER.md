@@ -3,11 +3,15 @@
 Date: 18 Dec 2026
 Repo: https://github.com/Cosmo-K-444/WingmanQOL
 Review branch: antigravity-20261218
-Review branch head before Song decisions document update: 3ff01fbc70f1ac2544b67820a14b709d9eb46c91
+Review branch head before this handover update: 7e4da1f210e79823a0bda510b8a092b522755feb
 Main: c4965925a66fd71f8864ad114bb5480c550fa7a8
 Installed and verified on MPC Sample: 0.3.36, firmware 1.4.0.8
-Song UI documents pushed to review branch at 3ff01fb before this update.
-Walk items 1 to 24 decided. Item 20 decided by GitHub-default desync fix. Item 4 closed: hide Load Step Sequence button, do not ask again. Left click Arrange cell, Duplicate position, Stop place, playhead bar snap decided.
+Song UI documents are on review branch antigravity-20261218. This handover update commit is based on 7e4da1f; Antigravity must fetch latest GitHub review branch and verify the actual head before starting.
+Walk items 1 to 24 decided and renumbered in GitHub Song documents to match the decisions table. Item 20 decided by GitHub-default desync fix. Item 4 closed: hide Load Step Sequence button, do not ask again. Left click Arrange cell, Duplicate position, Stop place, playhead bar snap decided.
+Song Panel Mockup refreshed everywhere: hosted Muse space, exported HTML/PNG, and GitHub mockup HTML/PNG. Header Play and Stop removed. Load Step Sequence button hidden. Hosted extra Selected step tooltip wording removed and closed.
+Editor Playback route table contradiction fixed. Selected step editor labels are Sequence, Repeats, and Tempo (BPM) only. Per-step Loop or Once is removed; whole-song Loop or Play Once and loop brace apply.
+Reconciliation gaps closed: items 1 to 4 numbering, stale mockup controls, and Editor Playback route table.
+Still open: device side Song arranger specs are next. Item 15 exact Seq section place is for Kramer to decide later. Item 18 narrow Stitch version later, current narrow behaviour kept. Item 13 migration after launch only; do not ask before launch.
 History only, not current starting point:
 - Old review branch: opencode-phase3-review-20261217, rewritten head 4ed9f1adcbe18d7aabf36c843cdb415d4427d9f4.
 - Old main before identity rewrite: 24c213052f7191302fea4e531f15a54757d90533.
@@ -19,7 +23,7 @@ History only, not current starting point:
 - Do not work in E:\OpenCode\wingmanqol-review.
 - Do not overlap or copy OpenCode side into Gemini/Antigravity side without Kramer decision.
 - GitHub is single truth. Do not touch local repo unless Kramer says so. Default is GitHub.
-- Antigravity must fetch latest GitHub review branch before starting, verify head and Song UI documents, set exact commit identity before first commit, and not push old PC history.
+- Antigravity must fetch latest GitHub review branch before starting, verify head and Song UI documents, set exact commit identity CosmoK <15144977+Cosmo-K-444@users.noreply.github.com> before first commit, verify first commit author and GitHub contributors after first push, and not push old PC history.
 
 ## Kramer standing rules
 
@@ -71,9 +75,13 @@ History only, not current starting point:
 ## Current status plain
 
 - 0.3.36 Antigravity build installed and verified running 18 Dec 2026, firmware 1.4.0.8.
-- Song UI work pack pushed to review branch antigravity-20261218 at 3ff01fb before Song decisions document update.
-- Walk items 1 to 24 decided. Item 20 decided by GitHub-default desync fix. Item 4 closed: hide Load Step Sequence button, do not ask again.
-- No Antigravity Song UI build authorised by this handover. Antigravity builds only when Kramer separately instructs Antigravity.
+- Song UI work pack is on review branch antigravity-20261218. Review branch head before this handover update was 7e4da1f; fetch latest GitHub head before starting.
+- Walk items 1 to 24 decided and renumbered to match the decisions table. Item 20 decided by GitHub-default desync fix. Item 4 closed: hide Load Step Sequence button, do not ask again.
+- Song Panel Mockup refreshed everywhere: header Play and Stop removed, Load Step Sequence button hidden, hosted extra Selected step tooltip wording removed.
+- Editor Playback contradiction fixed: Selected step editor labels are Sequence, Repeats, and Tempo (BPM) only.
+- Reconciliation gaps closed: numbering, stale mockup controls, Editor Playback.
+- Still open: device side Song arranger specs next; item 15 Seq section exact place later; item 18 narrow Stitch version later; item 13 migration after launch only.
+- No Antigravity Song UI build authorised by this handover. Antigravity builds only when Kramer separately instructs Antigravity. Muse must not make any Wingman build going forward. No merge into main until Kramer says exact words: merge into main.
 - History only below: 0.3.35 built, not installed, not merged at that time.
 - Feedback detector built; layers 2/3 runtime unavailable until helper audio tap/meter feed live; route stop model-only until unit routing hook real.
 - HTTP 7411 removal done in 0.3.35 report: HTTPS only, no active 7411 bind/use.
@@ -142,7 +150,7 @@ Key decisions: Rubber Band warp main plus Signalsmith fallback; on-unit stems Sp
 - Standing instruction: do not add text or comments on your own.
 - Song mockup hint texts are mouseover tooltips on Song, Selected step, and Arrange titles.
 - No Hold or Hold off in Song UI. Drag handle alone, not a button.
-- GitHub review branch head before Song decisions document update: 3ff01fbc70f1ac2544b67820a14b709d9eb46c91.
+- GitHub review branch head before this handover update: 7e4da1f210e79823a0bda510b8a092b522755feb. Fetch latest GitHub review branch and verify actual head before starting.
 - Item 21: Song play icon plays whole song from placed playhead; whole-song Loop or Play Once and loop brace repeat apply. Remove Play and Stop controls in header. Approved row 2 superseded.
 - Song play icon becomes Stop while playing. Click stop square stops playback, icon returns to play triangle.
 - Item 22 Choice B: Add step at playhead; inside a cell, whole cell and later cells shift right, song grows, no split, no replace; empty song Add makes first step.
@@ -151,7 +159,7 @@ Key decisions: Rubber Band warp main plus Signalsmith fallback; on-unit stems Sp
 - Left click Arrange cell, item 1, selects step and places playhead at clicked bar. Playhead snaps to bar start.
 - Item 4 final, Kramer exact words: "i don't understand your question. hide the load step sequence button and don't ask again". Hide Load Step Sequence button in Inspector Selected step card. Do not ask item 4 pieces again. Antigravity must not show that button or invent a replacement.
 - GitHub is single truth. Do not touch local repo unless Kramer says so. Default is GitHub.
-- Antigravity must fetch latest GitHub review branch antigravity-20261218 before starting, verify head and documents, set exact identity before first commit, and not push old PC history.
+- Antigravity must fetch latest GitHub review branch antigravity-20261218 before starting, verify head and documents, set exact identity CosmoK <15144977+Cosmo-K-444@users.noreply.github.com> before first commit, and not push old PC history.
 - Mirror replica unchanged in Component Kit, Song, and DESIGN work.
 - No commit without Kramer go ahead for that commit.
 - No merge into main until Kramer says exact words: merge into main.
