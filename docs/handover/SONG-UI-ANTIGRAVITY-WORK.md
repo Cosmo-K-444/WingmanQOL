@@ -76,7 +76,7 @@ Approved Stitch Director rows:
 | 7 | Song title and steps/bars summary | DFOS Arrange title and SHIFT+PAD12 note removed | None | 10 |
 | 8 | Remove honesty sentence and model badge | Wording only, status still reported in build report | None | 10 |
 | 10 | Step buttons removed, right-click/long-press menu, drag, undo keys | Visible step buttons gone exactly as approved | Items 8, 22, 23, 24 decided | 11, 13, 52-54 |
-| 11 | Editor labels Sequence, Repeats, Tempo (BPM), Playback | Clearer labels | None | 24 |
+| 11 | Editor labels Sequence, Repeats, Tempo (BPM); Playback label superseded by item 10 removal | Clearer labels; per-step Playback removed | Item 10 | 24, 28 |
 | 12 | Section and Open step sequence removed from Song panel, drag handle alone, no Hold | Section control gone from Song panel exactly as approved | Item 13 old section data | 11, 20, 21 |
 | 13 | Convert song to sequence and Export to Sequence removed from Song panel | Song panel cannot export to sequence | Item 14 command survival | 11 |
 | 14 | Arrange 16 lanes, loop brace, playhead, dimmed silence | All tracks shown | Items 1, 9, 10, 11 | 29-35, 48 |
@@ -260,7 +260,6 @@ Read these files before changing anything:
   - `Sequence`
   - `Repeats`
   - `Tempo (BPM)`
-  - `Playback`
 - Whole song Loop or Play Once with brace start/length, item 10. Remove per-step Playback Loop/Once meaning from selected step editor.
 - Sequence picker shows number first, for example `2. Main Beat`.
 - Repeats range stays current code range 1 to 64 unless Kramer changes it.
@@ -412,7 +411,7 @@ Read these files before changing anything:
 - Stock B1 exports audio mixdown or new sequence.
 - Stock Save Project saves stock sequences, tracks, pads, and stock song list.
 - Stock Save Project does not save WingmanQOL-only per-step tempo.
-- Stock Save Project does not save WingmanQOL-only playback mode.
+- Stock Save Project does not save WingmanQOL-only whole-song Loop or Play Once choice or loop brace.
 - Stock Save Project does not save WingmanQOL-only track silencing.
 - WingmanQOL-only Song data needs `.wmqol` sidecar.
 - Removing microSD and booting stock loses WingmanQOL-only Song changes.
@@ -453,7 +452,7 @@ Read these files before changing anything:
 Antigravity report must state status per control plainly:
 
 - Real route reused: sequence select, track volume, mute, solo. Header Play and Stop controls removed item 21; Song play icon plays whole song from playhead and becomes Stop while playing.
-- Model or sidecar: Song steps, repeats, tempo, playback, drag arrange.
+- Model or sidecar: Song steps, repeats, tempo, whole-song Loop or Play Once and loop brace, drag arrange. No per-step Playback, item 10.
 - Model or sidecar: right-click Add, Delete, Duplicate, Clear All, undo, redo.
 - Model or sidecar: Arrange silencing and per-sequence mute recall.
 - Removing honesty sentence and model badge changes wording only.
@@ -480,7 +479,7 @@ Failure words column: exact words need Kramer approval where decision needed is 
 | Editor Sequence | Existing updateSongStep | Song sidecar model | WingmanQOL-only step not kept by stock | Decision needed from Kramer | 24, 25 |
 | Editor Repeats | Existing updateSongStep | Song sidecar model | WingmanQOL-only repeats not kept by stock | Decision needed from Kramer | 26 |
 | Editor Tempo | Existing updateSongStep | Song sidecar model | Per-step tempo not kept by stock | Decision needed from Kramer | 27 |
-| Editor Playback | Existing updateSongStep | Song sidecar model | Playback mode not kept by stock | Decision needed from Kramer | 28 |
+| Editor Playback | Removed, item 10 | No per-step Playback data | Per-step Loop or Once removed from selected step editor; whole-song Loop or Play Once and loop brace apply | No words | 28 |
 | M whole track | Existing mute route, item 1 decided | Sequence track route, item 9 Choice C | Report real route result plainly | Decision needed from Kramer | 32, 33, 59 |
 | S solo | Existing solo route | Sequence track route, item 9 Choice C | Report real route result plainly | Decision needed from Kramer | 34, 60 |
 | Volume slider | Existing track volume route, sequence track volume | Sequence track volume route | Every step using sequence hears same volume | Decision needed from Kramer | 35, 61 |

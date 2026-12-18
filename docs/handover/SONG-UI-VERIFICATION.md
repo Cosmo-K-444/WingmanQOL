@@ -147,7 +147,7 @@ Date: 18 Dec 2026
     - Pass: editor Sequence matches selected step.
     - Pass: Repeats matches selected step.
     - Pass: Tempo (BPM) matches selected step.
-    - Pass: Playback matches selected step.
+    - Pass: no Playback field in selected step editor, item 10.
     - Pass: no visible editor note text under selected step editor.
     - Pass: mouseover `Selected step` editor title shows step bars maths and New sequence and Rename Seq section words.
     - Pass: Inspector Selected step card matches same step, with no Hold row.
