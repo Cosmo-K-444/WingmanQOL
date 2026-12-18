@@ -79,10 +79,10 @@ Approved Stitch Director rows:
 | 11 | Editor labels Sequence, Repeats, Tempo (BPM), Playback | Clearer labels | None | 24 |
 | 12 | Section and Open step sequence removed from Song panel, drag handle alone, no Hold | Section control gone from Song panel exactly as approved | Item 13 old section data | 11, 20, 21 |
 | 13 | Convert song to sequence and Export to Sequence removed from Song panel | Song panel cannot export to sequence | Item 14 command survival | 11 |
-| 14 | Arrange 16 lanes, loop brace, playhead, dimmed silence | All tracks shown | Items 2, 9, 10, 11 | 29-35, 48 |
+| 14 | Arrange 16 lanes, loop brace, playhead, dimmed silence | All tracks shown | Items 1, 9, 10, 11 | 29-35, 48 |
 | 17 | New and Rename removed from Song page, Seq section on Sequence page | Controls move page | Item 15 exact place | 11, 38 |
 | 18 | Second Song chain list removed | Its per-step editing, Play song, Clear song gone exactly as approved | None | 11 |
-| 19 | M, S, volume slider each track, R removed, Clear all mutes and recall note removed | Track controls on Arrange rows | Items 1, 3, 9 | 29, 32-35 |
+| 19 | M, S, volume slider each track, R removed, Clear all mutes and recall note removed | Track controls on Arrange rows | Items 1, 2, 9 | 29, 32-35 |
 | 20 | Inspector Selected step card, Load Step Sequence button hidden item 4 | Card must match selected step, button absent | Item 4 closed | 36, 37, 55-58 |
 | 23 | Page footer removed | Version and connection note at page bottom gone exactly as approved | None | 8 |
 | 25 | Extra colours added, danger red stays #C62F36 | Named colours in design record/styles | Item 19 application place | 39 |
@@ -124,7 +124,7 @@ Row 6 is not approved, but Kramer comment still applies:
 - Row 14: retain loop brace and playhead. silencing a track shows that track dimmed
 - Row 17: sequence rename and new are in Seq section
 - Row 19: remove R button. add slider for volume for each track. M for mute, S for solo.
-- Row 20: instead of "Open step Sequence" Change to "Load Step Sequence". Clicking it will load the sequence into the grid. Superseded 18 Dec 2026: hide Load Step Sequence button, do not ask again.
+- Row 20: instead of "Open step Sequence" Change to "Load Step Sequence". Clicking it will load the sequence into the grid. Superseded 18 Dec 2026, item 3: hide Load Step Sequence button, item 4, do not ask again.
 - Row 25: retain the old danger red
 - Row 29: stitch will make a narrow view version later.
 
@@ -323,15 +323,15 @@ Read these files before changing anything:
 - Play starts from placed playhead. Playhead snaps to bar start for ruler and cell click, Song play start, and Add at playhead.
 - M silences whole track, whole track row dimmed, item 1 decided.
 - Dimmed row must still show M, S, volume slider, track number, and track name.
-- Right-click Arrange cell, choose mute, silences that cell only, cell dimmed, item 2 decided.
+- Right-click Arrange cell, choose mute, silences that cell only, cell dimmed, item 1 decided.
 - Touch long-press Arrange cell opens same mute menu, item 6 decided Choice A.
 - Whole-track silence and cell silence are separate.
-- Left click Arrange cell Choice A: selects that song step, selected step editor and Inspector show that step, playhead moves to clicked bar, playback jumps there immediately if playing.
+- Left click Arrange cell Choice A, item 1: selects that song step, selected step editor and Inspector show that step, playhead moves to clicked bar, playback jumps there immediately if playing.
 - Row 19 comment: M for mute.
 - Row 19 comment: S for solo.
 - Row 19 comment: volume slider for each track.
 - Volume slider range 0 to 100 percent.
-- Volume slider changes sequence track volume, item 3 decided Choice A.
+- Volume slider changes sequence track volume, item 2 decided Choice A.
 - Every song step using that sequence hears same track volume.
 - Existing track volume route is used.
 - No per-step volume.
@@ -344,7 +344,7 @@ Read these files before changing anything:
 - Card always matches selected step in Song panel.
 - Item 4 final, Kramer exact words: "i don't understand your question. hide the load step sequence button and don't ask again".
 - Hide Load Step Sequence button in Inspector Selected step card.
-- Earlier row 20 Load Step Sequence wording is superseded.
+- Earlier row 20 Load Step Sequence wording is superseded, item 3. Do not revive that button or that meaning.
 - Do not ask item 4 pieces 1 to 9 again.
 - Antigravity must not show that button or invent a replacement.
 - Keep Mirror section in Inspector.
@@ -486,8 +486,8 @@ Failure words column: exact words need Kramer approval where decision needed is 
 | M whole track | Existing mute route, item 1 decided | Sequence track route, item 9 Choice C | Report real route result plainly | Decision needed from Kramer | 32, 33, 59 |
 | S solo | Existing solo route | Sequence track route, item 9 Choice C | Report real route result plainly | Decision needed from Kramer | 34, 60 |
 | Volume slider | Existing track volume route, sequence track volume | Sequence track volume route | Every step using sequence hears same volume | Decision needed from Kramer | 35, 61 |
-| Cell mute | Right-click/long-press cell menu, item 2 decided | Song sidecar on step, item 9 Choice C | Cell silence WingmanQOL-only unless route proves stock | Decision needed from Kramer | 48, 59 |
-| Left click cell | Selects step and places playhead at clicked bar, item 2 Choice A | Song selection and playhead state | Playback jumps there if playing | Existing words | 62 |
+| Cell mute | Right-click/long-press cell menu, item 1 decided | Song sidecar on step, item 9 Choice C | Cell silence WingmanQOL-only unless route proves stock | Decision needed from Kramer | 48, 59 |
+| Left click cell | Selects step and places playhead at clicked bar, item 1 Choice A | Song selection and playhead state | Playback jumps there if playing | Existing words | 62 |
 | Load Step Sequence button | Hidden, item 4 closed | No button shown | No replacement invented | No words | 37, 55-58 |
 | New sequence | Existing createSequence, exact place item 15 | Stock sequence route | Stock sequence saved by stock route | Existing words | 38 |
 | Rename sequence | Existing renameSequence, exact place item 15 | Stock sequence route | Stock name saved by stock route | Existing words | 38 |
@@ -651,7 +651,7 @@ Report in plain words:
 - Duplicate position Choice A: copy goes after original step, later steps shift right.
 - Item 24 Choice A: Clear All confirm exact wording `Clear the whole song chain?`. Confirm clears whole song arrangement only; sequences, tracks, notes, and samples stay. Cancel keeps song. Undo brings song back.
 - Delete removes one selected step only, later steps shift left, sequence stays, undo brings step back.
-- Left click Arrange cell Choice A: selects step, editor and Inspector show step, playhead to clicked bar, playback jumps there if playing.
+- Left click Arrange cell Choice A, item 1: selects step, editor and Inspector show step, playhead to clicked bar, playback jumps there if playing.
 - Playhead snap Choice A: snaps to bar start.
 - Drag existing step carries sequence, repeats, tempo choice, cell silences, and identity. Position only changes. Whole-track M, S, and volume stay with sequence. Loop brace stays song range; dragging a step does not move brace.
 - Item 4 final, Kramer exact words: "i don't understand your question. hide the load step sequence button and don't ask again". Hide button in Inspector Selected step card. Do not ask again. Must not show button or invent replacement.

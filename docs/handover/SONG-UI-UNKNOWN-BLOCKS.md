@@ -16,31 +16,32 @@ Date: 18 Dec 2026
 
 ## Decision-needed items for Kramer
 
-1. Mute meaning on Song track rows. Decided 18 Dec 2026.
-   - Kramer exact words: "the M button silences the whole track, whole track is dimmed."
+1. Mute meaning on Song track rows, Arrange cell mute, and left click. Decided 18 Dec 2026.
+   - Kramer exact words: "the M button silences the whole track, whole track is dimmed. Right click on the cell and mute silences that cell. That cell is dimmed."
    - M silences the whole track.
    - Whole track row is dimmed.
-   - Whole-track silence is separate from cell silence in item 2.
-
-2. Arrange cell mute and left click. Decided 18 Dec 2026.
-   - Kramer exact words: "Right click on the cell and mute silences that cell. That cell is dimmed."
+   - Whole-track silence is separate from cell silence.
    - Right-click cell, choose mute, silences that cell only.
    - That cell is dimmed.
    - Long-press cell opens same menu, item 6.
    - Left click cell Choice A: selects that song step, selected step editor and Inspector show that step, playhead moves to clicked bar, playback jumps there immediately if playing.
    - Playhead snaps to bar start.
 
-3. Volume slider route and meaning. Decided Choice A, 18 Dec 2026.
+2. Volume slider route and meaning. Decided Choice A, 18 Dec 2026.
    - Volume slider changes sequence track volume.
    - Every song step using that sequence hears same track volume.
    - Existing track volume route is used.
    - No per-step volume.
 
+3. Old Load Step Sequence meaning. Superseded 18 Dec 2026 by item 4.
+   - Earlier row 20 Load Step Sequence wording is superseded.
+   - Earlier meaning was Load Step Sequence also changes MPC Sample screen, and clicking it will load the sequence into the grid.
+   - Do not revive that button or that meaning. Item 4 hides the button.
+
 4. Load Step Sequence button. Closed 18 Dec 2026, hide button.
    - Kramer exact words: "i don't understand your question. hide the load step sequence button and don't ask again".
    - Hide Load Step Sequence button in Inspector Selected step card.
    - Do not ask item 4 pieces 1 to 9 again.
-   - Earlier row 20 Load Step Sequence wording is superseded.
    - Antigravity must not show that button or invent a replacement.
    - No Load Step missing pieces remain as decision needed.
 

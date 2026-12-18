@@ -148,7 +148,7 @@ Key decisions: Rubber Band warp main plus Signalsmith fallback; on-unit stems Sp
 - Item 22 Choice B: Add step at playhead; inside a cell, whole cell and later cells shift right, song grows, no split, no replace; empty song Add makes first step.
 - Item 23 Choice A: Duplicate copies all step fields with new identity, copy after original step.
 - Item 24 Choice A: Clear All confirm exact wording `Clear the whole song chain?`; confirm clears whole song arrangement only.
-- Left click Arrange cell selects step and places playhead at clicked bar. Playhead snaps to bar start.
+- Left click Arrange cell, item 1, selects step and places playhead at clicked bar. Playhead snaps to bar start.
 - Item 4 final, Kramer exact words: "i don't understand your question. hide the load step sequence button and don't ask again". Hide Load Step Sequence button in Inspector Selected step card. Do not ask item 4 pieces again. Antigravity must not show that button or invent a replacement.
 - GitHub is single truth. Do not touch local repo unless Kramer says so. Default is GitHub.
 - Antigravity must fetch latest GitHub review branch antigravity-20261218 before starting, verify head and documents, set exact identity before first commit, and not push old PC history.

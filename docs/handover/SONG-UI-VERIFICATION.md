@@ -317,7 +317,7 @@ Date: 18 Dec 2026
 61. Volume reload.
     - Pass: volume slider value after reload matches sequence track volume route result.
     - Pass: no per-step volume appears after reload.
-62. Left click Arrange cell, item 2 Choice A.
+62. Left click Arrange cell, item 1 Choice A.
     - Pass: left click selects step, editor and Inspector show step, playhead to clicked bar, playback jumps there if playing.
     - Pass: right-click or long-press cell still opens mute menu. M still silences whole track.
 63. Undo scope.
