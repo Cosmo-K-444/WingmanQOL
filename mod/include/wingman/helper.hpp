@@ -1035,11 +1035,17 @@ class Helper {
           continue;
         }
         if (!songOverlayOpen_) {
-          if (ch == kPadChannel && pressed &&
-              padForMeasuredNote(note) == 12 && shift) {
+          if (ch == kPadChannel && pressed && shift &&
+              padForMeasuredNote(note) == 12) {
             songOverlayOpen_ = true;
             swallow = true;
-            outCmds.push_back("overlay_open");
+            outCmds.push_back("overlay_open shift-pad12");
+          } else if (ch == kPadChannel && pressed && shift &&
+                     padForMeasuredNote(note) == 16) {
+            // Force-clear any stale display suppression, then let stock
+            // Load/Save shortcut through to the LCD.
+            swallow = false;
+            outCmds.push_back("overlay_exit shift-pad16");
           }
           continue;
         }
@@ -1054,7 +1060,7 @@ class Helper {
             if (shift) outCmds.push_back("shift_b3_del");
             else {
               songOverlayOpen_ = false;
-              outCmds.push_back("b3_back");
+              outCmds.push_back("overlay_exit b3");
             }
           } else if (note == measuredButtonNote("minus"))
             outCmds.push_back("track_nav -1");
@@ -1078,14 +1084,18 @@ class Helper {
                    note == measuredButtonNote("seq_record")) {
             // Mode buttons cleanly exit Song Arranger and pass straight through to stock.
             songOverlayOpen_ = false;
-            outCmds.push_back("b3_back");
+            outCmds.push_back("overlay_exit mode-button");
             swallow = false;
           }
         } else if (ch == kPadChannel) {
           int pad = padForMeasuredNote(note);
           if (pad == 12 && shift) {
             songOverlayOpen_ = false;
-            outCmds.push_back("b3_back");
+            outCmds.push_back("overlay_exit shift-pad12");
+          } else if (pad == 16 && shift) {
+            songOverlayOpen_ = false;
+            outCmds.push_back("overlay_exit shift-pad16");
+            swallow = false;
           } else if (pad >= 1 && pad <= 16) {
             outCmds.push_back("select_track " + std::to_string(pad));
           }

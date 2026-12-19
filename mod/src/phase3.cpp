@@ -1007,19 +1007,14 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
       reason = kPageReason;
       if (cmd.getBool("followUnit", false)) {
         if (page == "song") {
-          if (!songOverlayOpen_) {
-            ++songOverlayMirrorGen_;
-            lastOverlayMirrorHash_.clear();
-          }
-          songOverlayOpen_ = true;
-          songOverlayError_.clear();
-          mpcPage_ = "song";
+          enterSongOverlayUnlocked();
           writeSongOverlayStateUnlocked();
           applied = true;
           reason = "song overlay opened for Follow unit";
         } else if (songOverlayOpen_) {
-          songOverlayOpen_ = false;
+          exitSongOverlayUnlocked();
           writeSongOverlayStateUnlocked();
+          writeHelperTriggerForPhase3("overlay_exit follow");
         }
       }
       // 0.3.24 partial page following: only measured SAMPLE (6) /

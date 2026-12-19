@@ -3291,7 +3291,7 @@ int main() {
       uint8_t sUp[3] = {0x80, 49, 0};
       CHECK(!oh.feedOverlayControl(sDown, 3, cmds) && cmds.empty(), "overlay: shift alone passes through");
       CHECK(oh.feedOverlayControl(p12, 3, cmds) && oh.songOverlayOpen() &&
-                cmds.size() == 1 && cmds[0] == "overlay_open",
+                cmds.size() == 1 && cmds[0] == "overlay_open shift-pad12",
             "overlay: SHIFT+PAD 12 opens overlay and swallows");
       oh.feedOverlayControl(sUp, 3, cmds);
 
@@ -3310,8 +3310,20 @@ int main() {
       CHECK(oh.feedOverlayControl(minusBtn, 3, cmds) && cmds[0] == "track_nav -1", "overlay: minus navigates tracks");
       CHECK(oh.feedOverlayControl(pad6, 3, cmds) && cmds[0] == "select_track 6", "overlay: PAD 6 selects track 6");
       CHECK(oh.feedOverlayControl(muteBtn, 3, cmds) && cmds[0] == "mute_cell", "overlay: MUTE toggles cell mute");
-      CHECK(oh.feedOverlayControl(b3, 3, cmds) && !oh.songOverlayOpen() && cmds[0] == "b3_back",
+      CHECK(oh.feedOverlayControl(b3, 3, cmds) && !oh.songOverlayOpen() && cmds[0] == "overlay_exit b3",
             "overlay: B3 closes overlay and restores pass-through");
+      // SHIFT+PAD16 exits and passes stock Load/Save shortcut through.
+      oh.feedOverlayControl(sDown, 3, cmds);
+      oh.feedOverlayControl(p12, 3, cmds);
+      uint8_t p16[3] = {0x99, 53, 100};
+      CHECK(!oh.feedOverlayControl(p16, 3, cmds) && !oh.songOverlayOpen() &&
+                cmds.size() == 1 && cmds[0] == "overlay_exit shift-pad16",
+            "overlay: SHIFT+PAD16 exits and passes through");
+      // Closed overlay SHIFT+PAD16 still emits force-clear exit, passes through.
+      CHECK(!oh.feedOverlayControl(p16, 3, cmds) && !oh.songOverlayOpen() &&
+                cmds.size() == 1 && cmds[0] == "overlay_exit shift-pad16",
+            "overlay: closed SHIFT+PAD16 force-clears suppression and passes through");
+      oh.feedOverlayControl(sUp, 3, cmds);
 
       wingman::overlay::SongOverlayState ost;
       ost.open = true;

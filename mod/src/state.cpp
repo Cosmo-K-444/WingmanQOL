@@ -1431,6 +1431,22 @@ std::string StateModel::buildSongOverlayMirrorBatch(uint64_t since,
   return out;
 }
 
+void StateModel::enterSongOverlayUnlocked() {
+  if (!songOverlayOpen_) {
+    ++songOverlayMirrorGen_;
+    lastOverlayMirrorHash_.clear();
+  }
+  songOverlayOpen_ = true;
+  songOverlayError_.clear();
+  mpcPage_ = "song";
+}
+
+void StateModel::exitSongOverlayUnlocked() {
+  // Mirror stock resume is implicit: server stops synthetic Song frame
+  // and leases upstream Remote Screen again once overlayOpen is false.
+  songOverlayOpen_ = false;
+}
+
 bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
   std::istringstream is(cmdLine);
   std::string cmd;
@@ -1453,23 +1469,17 @@ bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
   };
 
   if (cmd == "overlay_open") {
-    if (!songOverlayOpen_) {
-      ++songOverlayMirrorGen_;
-      lastOverlayMirrorHash_.clear();
-    }
-    songOverlayOpen_ = true;
-    songOverlayError_.clear();
-    mpcPage_ = "song";
+    enterSongOverlayUnlocked();
     return true;
   }
   if (cmd.rfind("overlay_error ", 0) == 0) {
-    songOverlayOpen_ = false;
+    exitSongOverlayUnlocked();
     songOverlayError_ = cmd.substr(14);
     if (songOverlayError_.empty()) songOverlayError_ = "display overlay failed";
     return true;
   }
-  if (cmd == "b3_back") {
-    songOverlayOpen_ = false;
+  if (cmd == "overlay_exit" || cmd == "b3_back") {
+    exitSongOverlayUnlocked();
     return true;
   }
   if (cmd == "b1_toggle_view") {

@@ -65,7 +65,8 @@ struct DisplayBlitResult {
 // (or WINGMAN_DRM_PATH / WINGMAN_FB_PATH). Fails closed without freezing buttons.
 bool blitRgbaToFb0(const uint8_t* rgba);
 bool blitRgbaToDisplay(const uint8_t* rgba, DisplayBlitResult* outResult = nullptr);
-void restoreStockDisplay();
+void restoreStockDisplay(const char* reason = "exit");
+void noteSuppressedIoctl(unsigned int nr);
 
 // Lock-free state queries used by helper_shim ioctl hook while overlay owns scanout.
 bool isOverlayDisplayActive();

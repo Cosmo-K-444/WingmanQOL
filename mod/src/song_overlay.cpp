@@ -681,7 +681,8 @@ std::string utcTimestamp() {
   return buf;
 }
 
-void writeDisplayStatus(const DisplayBlitResult& res) {
+void writeDisplayStatus(const DisplayBlitResult& res,
+                        const std::string& extra = "") {
   std::ostringstream os;
   os << "time=" << utcTimestamp() << "\n"
      << "ok=" << (res.ok ? "yes" : "no") << "\n"
@@ -689,7 +690,8 @@ void writeDisplayStatus(const DisplayBlitResult& res) {
      << "errno=" << res.errNo << "\n"
      << "error=" << res.error << "\n"
      << "stockLcdVisible=" << (res.stockLcdVisible ? "yes" : "no") << "\n"
-     << "buttonsWorking=" << (res.buttonsWorking ? "yes" : "no") << "\n";
+     << "buttonsWorking=" << (res.buttonsWorking ? "yes" : "no") << "\n"
+     << extra;
   const std::string body = os.str();
 
   const char* statusEnv = std::getenv("WINGMAN_DISPLAY_STATUS_PATH");
@@ -799,6 +801,10 @@ DrmSession g_drm;
 std::atomic<bool> g_overlayActive{false};
 std::atomic<int> g_overlayMasterFd{-1};
 std::atomic<uint32_t> g_latestStockFbId{0};
+std::atomic<uint64_t> g_suppressedSetCrtc{0};
+std::atomic<uint64_t> g_suppressedPageFlip{0};
+std::atomic<uint64_t> g_suppressedDirtyFb{0};
+std::atomic<uint64_t> g_suppressedAtomic{0};
 
 void releaseDrmDumbResources(DrmSession& s) {
   if (s.mapped && s.size > 0) {
@@ -1252,17 +1258,48 @@ bool blitRgbaToFb0(const uint8_t* rgba) {
   return blitRgbaToDisplay(rgba, nullptr);
 }
 
-void restoreStockDisplay() {
-  // Disarm ioctl suppression first so our restore call and subsequent stock frames pass cleanly.
-  g_overlayActive.store(false, std::memory_order_release);
+void restoreStockDisplay(const char* reason) {
+  // Single exit path: disarm suppression first, restore freshest stock
+  // frame, then publish exit status. Idempotent when already closed so
+  // SHIFT+PAD16 can force-clear stale suppression.
+  const bool wasActive = g_overlayActive.exchange(false, std::memory_order_acq_rel);
   uint32_t fbToRestore = g_latestStockFbId.load(std::memory_order_acquire);
   if (fbToRestore == 0) fbToRestore = g_drm.stockFbId;
+  int restoreRc = 0;
+  int restoreErr = 0;
   if (g_drm.fd >= 0 && fbToRestore != 0 && g_drm.setCrtc) {
-    g_drm.setCrtc(g_drm.fd, g_drm.crtcId, fbToRestore, 0, 0,
-                  &g_drm.connId, 1, &g_drm.mode);
+    restoreRc = g_drm.setCrtc(g_drm.fd, g_drm.crtcId, fbToRestore, 0, 0,
+                              &g_drm.connId, 1, &g_drm.mode);
+    restoreErr = errno;
   }
   g_overlayMasterFd.store(-1, std::memory_order_release);
   releaseDrmDumbResources(g_drm);
+  g_latestStockFbId.store(0, std::memory_order_release);
+
+  DisplayBlitResult res;
+  res.ok = (restoreRc == 0);
+  res.tried = "/dev/dri/card0";
+  res.errNo = restoreRc == 0 ? 0 : restoreErr;
+  res.error = restoreRc == 0 ? "" : std::strerror(restoreErr);
+  res.stockLcdVisible = true;
+  res.buttonsWorking = true;
+  std::ostringstream extra;
+  extra << "overlayExitReason=" << (reason && *reason ? reason : "exit") << "\n"
+        << "overlayWasActive=" << (wasActive ? "yes" : "no") << "\n"
+        << "suppression=off\n"
+        << "restoredFbId=" << fbToRestore << "\n"
+        << "suppressedSetCrtc=" << g_suppressedSetCrtc.exchange(0) << "\n"
+        << "suppressedPageFlip=" << g_suppressedPageFlip.exchange(0) << "\n"
+        << "suppressedDirtyFb=" << g_suppressedDirtyFb.exchange(0) << "\n"
+        << "suppressedAtomic=" << g_suppressedAtomic.exchange(0) << "\n";
+  writeDisplayStatus(res, extra.str());
+}
+
+void noteSuppressedIoctl(unsigned int nr) {
+  if (nr == 0xA2) ++g_suppressedSetCrtc;
+  else if (nr == 0xB0) ++g_suppressedPageFlip;
+  else if (nr == 0xB1) ++g_suppressedDirtyFb;
+  else if (nr == 0xBC) ++g_suppressedAtomic;
 }
 
 bool isOverlayDisplayActive() {

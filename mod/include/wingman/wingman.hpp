@@ -17,7 +17,7 @@
 
 namespace wingman {
 
-inline const char* kModVersion = "0.3.43";
+inline const char* kModVersion = "0.3.44";
 inline const char* kTargetFirmware = "1.4.0.8";
 inline const char* kModFolderName = "WingmanQOL";
 inline const char* kSidecarExtension = ".wmqol";
@@ -825,6 +825,8 @@ class StateModel {
   bool loadProjectFromFileUnlocked(const std::string& path);
   void writeSongOverlayStateUnlocked() const;
   bool applyOverlayCommandUnlocked(const std::string& cmdLine);
+  void enterSongOverlayUnlocked();
+  void exitSongOverlayUnlocked();
   // Copy live bars/mutes into the current sequence entry (F17/F18).
   void syncCurrentSequenceUnlocked();
   // Switch to a sequence entry: bars + mutes recall (F17/F18).

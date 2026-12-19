@@ -272,6 +272,12 @@ void checkTrigger() {
         // press that follows is identifiable in the capture log.
         plainLog("capture-marker " + words[3] +
                  " (press/release the physical control once now)");
+      } else if (words[0] == "surface" && words.size() >= 3 &&
+                 words[2] == "overlay_exit") {
+        std::string reason = words.size() >= 4 ? words[3] : "follow";
+        h.setSongOverlayOpen(false);
+        wingman::overlay::restoreStockDisplay(reason.c_str());
+        plainLog("overlay exit reason=" + reason + " suppression=off");
       } else if (words[0] == "surface" && words.size() >= 5 &&
                  words[2] == "pad") {
         auto r = h.queuePad(atoi(words[3].c_str()),
@@ -1182,25 +1188,30 @@ bool handleOverlayRx(const uint8_t* data, size_t len) {
       overlayNowOpen = helper().songOverlayOpen();
       justOpened = (!wasOpen && overlayNowOpen);
     }
-    if (wasOpen && !overlayNowOpen) {
-      wingman::overlay::restoreStockDisplay();
+    std::string exitReason;
+    for (const auto& c : cmds) {
+      if (c.rfind("overlay_exit ", 0) == 0) exitReason = c.substr(13);
+      else if (c == "overlay_exit") exitReason = "exit";
+    }
+    if (!exitReason.empty() || (wasOpen && !overlayNowOpen)) {
+      if (exitReason.empty()) exitReason = "exit";
+      wingman::overlay::restoreStockDisplay(exitReason.c_str());
+      plainLog("overlay exit reason=" + exitReason + " suppression=off");
     }
     if (overlayNowOpen) {
       std::string dispErr;
       if (!refreshOverlayDisplay(&dispErr)) {
-        // Fail safe: never swallow buttons or retry endlessly if display failed.
+        // Fail safe: clear suppression, never swallow buttons, no retry loop.
         {
           std::lock_guard<std::mutex> lock(g_powerMu);
           helper().setSongOverlayOpen(false);
         }
+        wingman::overlay::restoreStockDisplay("display-error");
+        plainLog("overlay exit reason=display-error suppression=off");
         swallow = false;
         overlayNowOpen = false;
-        if (justOpened) {
-          cmds.push_back("overlay_error " + dispErr);
-        } else {
-          cmds.push_back("overlay_error " + dispErr);
-          cmds.push_back("b3_back");
-        }
+        cmds.push_back("overlay_error " + dispErr);
+        if (!justOpened) cmds.push_back("overlay_exit display-error");
       }
     }
     if (!cmds.empty()) {
@@ -1587,7 +1598,8 @@ int ioctl(int fd, unsigned long request, ...) {
       fd == wingman::overlay::overlayMasterFd()) {
     unsigned int type = static_cast<unsigned int>((request >> 8) & 0xffu);
     unsigned int nr = static_cast<unsigned int>(request & 0xffu);
-    if (type == 'd') {
+    if (type == 'd' && (nr == 0xA2 || nr == 0xB0 || nr == 0xB1 || nr == 0xBC)) {
+      wingman::overlay::noteSuppressedIoctl(nr);
       if (nr == 0xA2) {  // DRM_IOCTL_MODE_SETCRTC
         if (arg != 0) {
           // struct drm_mode_crtc: fb_id is uint32_t at offset 16 (LP64).
