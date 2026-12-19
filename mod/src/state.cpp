@@ -1453,6 +1453,10 @@ bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
   };
 
   if (cmd == "overlay_open") {
+    if (!songOverlayOpen_) {
+      ++songOverlayMirrorGen_;
+      lastOverlayMirrorHash_.clear();
+    }
     songOverlayOpen_ = true;
     songOverlayError_.clear();
     mpcPage_ = "song";

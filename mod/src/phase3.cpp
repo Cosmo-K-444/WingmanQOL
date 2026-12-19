@@ -1007,6 +1007,10 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
       reason = kPageReason;
       if (cmd.getBool("followUnit", false)) {
         if (page == "song") {
+          if (!songOverlayOpen_) {
+            ++songOverlayMirrorGen_;
+            lastOverlayMirrorHash_.clear();
+          }
           songOverlayOpen_ = true;
           songOverlayError_.clear();
           mpcPage_ = "song";
