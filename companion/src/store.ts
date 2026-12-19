@@ -6,7 +6,7 @@ import {
   type QuantizeState, type SongStep, type Track, type TrackViewState,
   type TunerState, type UnitState,
 } from './types';
-import { downloadFileBytes, fetchState, openEvents, sendCommand } from './api';
+import { downloadFileBytes, fetchRawState, fetchState, openEvents, sendCommand } from './api';
 import { previewMetronomeSchedule, auditionSample } from './audio';
 
 export type Mode = 'disconnected' | 'connected';
@@ -14,7 +14,7 @@ export type Mode = 'disconnected' | 'connected';
 /** This companion build. Shown right of "Companion" in the
  * header and compared with the unit mod version: a mismatch
  * means this tab is stale and must be hard-reloaded. */
-export const COMPANION_VERSION = '0.3.48';
+export const COMPANION_VERSION = '0.3.49';
 
 /** Last command verdict, shown in the result banner. */
 export interface LastResult extends CommandResult { at: number; }
@@ -389,6 +389,12 @@ export const useStore = create<Store>((set, get) => ({
         ? { ...s.state, companionPage: s.state.songOverlayOpen ? 'song' : s.state.mpcPage }
         : s.state,
     }));
+    if (get().mode === 'connected') {
+      void get().command(
+        { type: 'set_follow_unit', followUnit: autoFollowMpc },
+        (s) => s,
+      );
+    }
   },
   // True held SHIFT (0.3.19): down/up/heartbeat lease to the
   // helper. While held, taps go as themselves; stock applies
@@ -1588,21 +1594,26 @@ export const useStore = create<Store>((set, get) => ({
     set({ status: `Connecting to ${unitUrl}…` });
     try {
       const s = await fetchState(unitUrl);
+      const followOn = get().autoFollowMpc;
+      const initialPage = followOn
+        ? (s.songOverlayOpen ? 'song' : s.mpcPage)
+        : s.companionPage;
       ws?.close();
       ws = openEvents(unitUrl,
         (raw) => { get().applyState(raw); set({ lastSeenAt: Date.now() }); },
         () => { if (get().mode === 'connected') set({ status: 'Event stream closed — polling for unit' }); });
       set({
-        state: { ...s, unit: { ...s.unit, connected: true } },
+        state: { ...s, companionPage: initialPage, unit: { ...s.unit, connected: true } },
         mode: 'connected', status: `Connected to ${unitUrl}`, lastResult: null,
         lastSeenAt: Date.now(),
         selectedTrack: s.tracks.some((t) => t.id === s.selection.track) ? s.selection.track : 1,
         selectedPad: s.selection.pad,
       });
+      void sendCommand(unitUrl, { type: 'set_follow_unit', followUnit: followOn }).catch(() => {});
       if (pollTimer) window.clearInterval(pollTimer);
       pollTimer = window.setInterval(() => {
         if (get().mode !== 'connected') return;
-        fetchState(get().unitUrl)
+        fetchRawState(get().unitUrl)
           .then((fresh) => { get().applyState(fresh); set({ lastSeenAt: Date.now() }); })
           .catch(() => {
             // A failed poll means disconnected, never "Unit connected".

@@ -17,7 +17,7 @@
 
 namespace wingman {
 
-inline const char* kModVersion = "0.3.48";
+inline const char* kModVersion = "0.3.49";
 inline const char* kTargetFirmware = "1.4.0.8";
 inline const char* kModFolderName = "WingmanQOL";
 inline const char* kSidecarExtension = ".wmqol";
@@ -723,6 +723,7 @@ class StateModel {
   std::string companionPage_ = "tracks";
   std::string mpcPage_ = "tracks";
   std::string stockPage_ = "tracks";
+  bool followUnit_ = true;
   std::vector<SequenceState> sequences_;
   std::vector<SongStep> song_;
   int nextSequenceId_ = 5;
@@ -827,7 +828,7 @@ class StateModel {
   void writeSongOverlayStateUnlocked() const;
   bool applyOverlayCommandUnlocked(const std::string& cmdLine);
   void enterSongOverlayUnlocked();
-  void exitSongOverlayUnlocked();
+  void exitSongOverlayUnlocked(const std::string& exitArg = "");
   // Copy live bars/mutes into the current sequence entry (F17/F18).
   void syncCurrentSequenceUnlocked();
   // Switch to a sequence entry: bars + mutes recall (F17/F18).

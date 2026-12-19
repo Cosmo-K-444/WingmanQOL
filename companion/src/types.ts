@@ -816,10 +816,14 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
     songLoopEnabled: bool(rec(s.song).loopEnabled, fallback?.songLoopEnabled ?? true),
     songBraceStartBar: Math.max(0, Math.round(num(rec(s.song).braceStartBar, fallback?.songBraceStartBar ?? 0))),
     songBraceLengthBars: Math.max(0, Math.round(num(rec(s.song).braceLengthBars, fallback?.songBraceLengthBars ?? 0))),
-    songOverlayOpen: bool(rec(s.song).overlayOpen, fallback?.songOverlayOpen ?? false),
-    songOverlayError: typeof rec(s.song).overlayError === 'string'
-      ? String(rec(s.song).overlayError)
-      : (fallback?.songOverlayError ?? ''),
+    songOverlayOpen: typeof s.songOverlayOpen === 'boolean'
+      ? s.songOverlayOpen
+      : bool(rec(s.song).overlayOpen, fallback?.songOverlayOpen ?? false),
+    songOverlayError: typeof s.songOverlayError === 'string'
+      ? s.songOverlayError
+      : (typeof rec(s.song).overlayError === 'string'
+        ? String(rec(s.song).overlayError)
+        : (fallback?.songOverlayError ?? '')),
     sidecarSyncStatus: (() => {
       const v = s.sidecarSyncStatus ?? rec(s.song).sidecarSyncStatus;
       return v === 'ok' || v === 'mismatch' || v === 'missing_fingerprint' || v === 'damaged'

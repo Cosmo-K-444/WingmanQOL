@@ -2,10 +2,14 @@ import { normalizeState, type CommandResult, type UnitState } from './types';
 
 const trim = (u: string) => u.replace(/\/+$/, '');
 
-export async function fetchState(base: string, fallback?: UnitState): Promise<UnitState> {
+export async function fetchRawState(base: string): Promise<unknown> {
   const r = await fetch(`${trim(base)}/api/state`);
   if (!r.ok) throw new Error(`State request failed (${r.status})`);
-  return normalizeState(await r.json(), fallback);
+  return await r.json();
+}
+
+export async function fetchState(base: string, fallback?: UnitState): Promise<UnitState> {
+  return normalizeState(await fetchRawState(base), fallback);
 }
 
 /**

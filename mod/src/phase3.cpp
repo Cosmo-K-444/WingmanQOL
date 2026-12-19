@@ -290,6 +290,7 @@ Json StateModel::pageToJsonUnlocked() const {
   page.set("mpcLabel", Json::makeString(companionPageLabel(currentPage)));
   page.set("currentLabel", Json::makeString(companionPageLabel(currentPage)));
   page.set("stockLabel", Json::makeString(companionPageLabel(stockPage_)));
+  page.set("followUnit", Json::makeBool(followUnit_));
   Json pages = Json::makeArray();
   for (const std::string& p : companionPages()) {
     Json entry = Json::makeObject();
@@ -990,6 +991,18 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
     hasResult = true;
     return true;
   }
+  if (name == "set_follow_unit") {
+    followUnit_ = cmd.getBool("followUnit", followUnit_);
+    if (followUnit_) {
+      companionPage_ = songOverlayOpen_ ? "song" : mpcPage_;
+    }
+    modelUpdated = true;
+    applied = true;
+    reason = followUnit_ ? "follow unit enabled" : "follow unit disabled";
+    result = pageToJsonUnlocked();
+    hasResult = true;
+    return true;
+  }
   if (name == "set_companion_page" || name == "set_mpc_page" ||
       name == "set_page") {
     std::string page = cmd.getString("page", "");
@@ -1003,17 +1016,20 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
       return true;
     }
     if (origin == "mpc" || origin == "unit") {
-      // A page change reported from the unit: companion follows.
+      // A page change reported from the unit: companion follows when Follow is on.
       // While Song overlay is open this is the normal stock page
       // underneath the overlay, so current page stays Song.
       stockPage_ = page;
       mpcPage_ = songOverlayOpen_ ? "song" : page;
-      if (!songOverlayOpen_) companionPage_ = page;
+      if (followUnit_) {
+        companionPage_ = songOverlayOpen_ ? "song" : page;
+      }
       reason = kPageInputReason;
     } else if (origin == "companion") {
+      if (cmd.has("followUnit")) followUnit_ = cmd.getBool("followUnit", followUnit_);
       companionPage_ = page;
       reason = kPageReason;
-      if (cmd.getBool("followUnit", false)) {
+      if (followUnit_) {
         if (page == "song") {
           enterSongOverlayUnlocked();
           writeSongOverlayStateUnlocked();

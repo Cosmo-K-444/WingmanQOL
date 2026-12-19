@@ -669,6 +669,10 @@ bool StateModel::syncFromHelperFiles() {
             mpcPage_ = currentPage;
             changed = true;
           }
+          if (followUnit_ && companionPage_ != currentPage) {
+            companionPage_ = currentPage;
+            changed = true;
+          }
         }
       }
       // Stale/missing screen state: keep the last known mode,
@@ -761,6 +765,7 @@ bool StateModel::syncFromHelperFiles() {
           if (mpcPage_ != "song") {
             if (isCompanionPage(mpcPage_)) stockPage_ = mpcPage_;
             mpcPage_ = "song";
+            if (followUnit_) companionPage_ = "song";
             changed = true;
           }
         }
@@ -1446,13 +1451,25 @@ void StateModel::enterSongOverlayUnlocked() {
   songOverlayOpen_ = true;
   songOverlayError_.clear();
   mpcPage_ = "song";
+  if (followUnit_) companionPage_ = "song";
 }
 
-void StateModel::exitSongOverlayUnlocked() {
+void StateModel::exitSongOverlayUnlocked(const std::string& exitArg) {
   // Mirror stock resume is implicit: server stops synthetic Song frame
   // and leases upstream Remote Screen again once overlayOpen is false.
   songOverlayOpen_ = false;
-  mpcPage_ = isCompanionPage(stockPage_) ? stockPage_ : "tracks";
+  std::string targetPage;
+  if (exitArg == "shift-pad16") {
+    targetPage = "file";
+    stockPage_ = "file";
+  } else if (isCompanionPage(exitArg)) {
+    targetPage = exitArg;
+    stockPage_ = exitArg;
+  } else {
+    targetPage = isCompanionPage(stockPage_) ? stockPage_ : "tracks";
+  }
+  mpcPage_ = targetPage;
+  if (followUnit_) companionPage_ = targetPage;
 }
 
 bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
@@ -1487,7 +1504,9 @@ bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
     return true;
   }
   if (cmd == "overlay_exit" || cmd == "b3_back") {
-    exitSongOverlayUnlocked();
+    std::string exitArg;
+    is >> exitArg;
+    exitSongOverlayUnlocked(exitArg);
     return true;
   }
   if (cmd == "b1_toggle_view") {

@@ -1074,17 +1074,33 @@ class Helper {
             outCmds.push_back("transport_play");
           else if (note == measuredButtonNote("stop"))
             outCmds.push_back("transport_stop");
-          else if (note == measuredButtonNote("sample") ||
-                   note == measuredButtonNote("seq") ||
-                   note == measuredButtonNote("pad_fx") ||
-                   note == measuredButtonNote("knob_fx") ||
-                   note == measuredButtonNote("chop") ||
-                   note == measuredButtonNote("sample_select") ||
-                   note == measuredButtonNote("sample_record") ||
-                   note == measuredButtonNote("seq_record")) {
-            // Mode buttons cleanly exit Song Arranger and pass straight through to stock.
+          else if (note == measuredButtonNote("sample")) {
             songOverlayOpen_ = false;
-            outCmds.push_back("overlay_exit mode-button");
+            outCmds.push_back("overlay_exit sample");
+            swallow = false;
+          } else if (note == measuredButtonNote("seq")) {
+            songOverlayOpen_ = false;
+            outCmds.push_back("overlay_exit step-edit");
+            swallow = false;
+          } else if (note == measuredButtonNote("pad_fx")) {
+            songOverlayOpen_ = false;
+            outCmds.push_back("overlay_exit pad-fx");
+            swallow = false;
+          } else if (note == measuredButtonNote("chop")) {
+            songOverlayOpen_ = false;
+            outCmds.push_back("overlay_exit chop");
+            swallow = false;
+          } else if (note == measuredButtonNote("sample_select")) {
+            songOverlayOpen_ = false;
+            outCmds.push_back("overlay_exit sample-select");
+            swallow = false;
+          } else if (note == measuredButtonNote("sample_record")) {
+            songOverlayOpen_ = false;
+            outCmds.push_back("overlay_exit sample-record");
+            swallow = false;
+          } else if (note == measuredButtonNote("seq_record")) {
+            songOverlayOpen_ = false;
+            outCmds.push_back("overlay_exit seq-record");
             swallow = false;
           }
         } else if (ch == kPadChannel) {

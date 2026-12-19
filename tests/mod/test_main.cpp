@@ -854,15 +854,32 @@ int main() {
     s = state.toJson();
     CHECK(s.getString("currentPage") == "song" &&
               s.getString("mpcPage") == "song" &&
+              s.getString("companionPage") == "song" &&
+              s.find("page")->getString("companionLabel") == "Song" &&
               s.getString("stockPage") == "tracks" &&
               s.find("page")->getString("currentPage") == "song" &&
               s.find("page")->getString("stockPage") == "tracks",
-          "song overlay current page stays Song, stock Tracks separate");
+          "song overlay current and companion pages stay Song, stock Tracks separate");
+    // Follow OFF leaves companion manual; Follow ON while Song is open moves to Song.
+    runCmd(state, "{\"command\":\"set_follow_unit\",\"followUnit\":false}");
+    runCmd(state, "{\"command\":\"set_companion_page\",\"page\":\"mixer\",\"origin\":\"companion\"}");
+    runCmd(state, "{\"command\":\"set_mpc_page\",\"page\":\"sample\"}");
+    s = state.toJson();
+    CHECK(s.getString("companionPage") == "mixer" &&
+              s.getString("stockPage") == "sample" &&
+              s.getString("currentPage") == "song",
+          "follow off keeps companion manual while Song overlay stays open");
+    runCmd(state, "{\"command\":\"set_follow_unit\",\"followUnit\":true}");
+    s = state.toJson();
+    CHECK(s.getString("companionPage") == "song" &&
+              s.find("page")->getString("companionLabel") == "Song",
+          "turning follow on while Song overlay is open moves companion to Song");
     runCmd(state, "{\"command\":\"set_mpc_page\",\"page\":\"sample\"}");
     runCmd(state, "{\"command\":\"set_companion_page\",\"page\":\"sample\",\"followUnit\":true}");
     s = state.toJson();
     CHECK(s.getString("currentPage") == "sample" &&
               s.getString("mpcPage") == "sample" &&
+              s.getString("companionPage") == "sample" &&
               s.getString("stockPage") == "sample",
           "song overlay exit follows stock Sample page");
   }
@@ -3508,22 +3525,40 @@ int main() {
         }
       }
 
-      // Mode-button exit (SAMPLE / SEQ) closes overlay, emits exit reason, and passes through.
+      // Mode-button exits emit explicit target pages and pass through; KNOB FX stays in Song.
       {
+        auto openSong = [&]() {
+          oh.feedOverlayControl(sDown, 3, cmds);
+          oh.feedOverlayControl(p12, 3, cmds);
+          oh.feedOverlayControl(sUp, 3, cmds);
+        };
+        auto checkExit = [&](uint8_t note, const char* expectedCmd, const char* label) {
+          openSong();
+          uint8_t btn[3] = {0x90, note, 127};
+          CHECK(!oh.feedOverlayControl(btn, 3, cmds) && !oh.songOverlayOpen() &&
+                    cmds.size() == 1 && cmds[0] == expectedCmd,
+                label);
+        };
+        checkExit(6, "overlay_exit sample", "overlay: SAMPLE exits to sample and passes through");
+        checkExit(7, "overlay_exit step-edit", "overlay: SEQ exits to step-edit and passes through");
+        checkExit(1, "overlay_exit pad-fx", "overlay: PAD FX exits to pad-fx and passes through");
+        checkExit(75, "overlay_exit chop", "overlay: CHOP exits to chop and passes through");
+        checkExit(36, "overlay_exit sample-select", "overlay: SAMPLE SELECT exits to sample-select and passes through");
+        checkExit(73, "overlay_exit sample-record", "overlay: SAMPLE RECORD exits to sample-record and passes through");
+        checkExit(80, "overlay_exit seq-record", "overlay: SEQ RECORD exits to seq-record and passes through");
+
+        // KNOB FX is NOT a Song Arrange exit route (stays inside overlay).
+        openSong();
+        uint8_t knobFxBtn[3] = {0x90, 0, 127};
+        CHECK(oh.feedOverlayControl(knobFxBtn, 3, cmds) && oh.songOverlayOpen() &&
+                  cmds.empty(),
+              "overlay: KNOB FX does not exit Song Arrange");
+        // Exit cleanly via SHIFT+PAD12.
         oh.feedOverlayControl(sDown, 3, cmds);
-        oh.feedOverlayControl(p12, 3, cmds);
+        CHECK(oh.feedOverlayControl(p12, 3, cmds) && !oh.songOverlayOpen() &&
+                  cmds.size() == 1 && cmds[0] == "overlay_exit shift-pad12",
+              "overlay: SHIFT+PAD12 exits Song Arrange");
         oh.feedOverlayControl(sUp, 3, cmds);
-        uint8_t sampleBtn[3] = {0x90, 6, 127};
-        CHECK(!oh.feedOverlayControl(sampleBtn, 3, cmds) && !oh.songOverlayOpen() &&
-                  cmds.size() == 1 && cmds[0] == "overlay_exit mode-button",
-              "overlay: SAMPLE exits Song and passes button through");
-        oh.feedOverlayControl(sDown, 3, cmds);
-        oh.feedOverlayControl(p12, 3, cmds);
-        oh.feedOverlayControl(sUp, 3, cmds);
-        uint8_t seqBtn[3] = {0x90, 7, 127};
-        CHECK(!oh.feedOverlayControl(seqBtn, 3, cmds) && !oh.songOverlayOpen() &&
-                  cmds.size() == 1 && cmds[0] == "overlay_exit mode-button",
-              "overlay: SEQ exits Song and passes button through");
       }
 
       wingman::overlay::SongOverlayState ost;
