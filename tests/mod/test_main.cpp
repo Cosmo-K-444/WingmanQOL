@@ -3380,6 +3380,133 @@ int main() {
         CHECK(parseDrmDirtyFbId(reinterpret_cast<uint64_t>(&dirtyFb), fbId, error) &&
                   fbId == 46,
               "overlay: DIRTYFB parser records fb_id");
+
+        // 0.3.47: non-suppressing DRM FB_ID redirect tests.
+        // 1) Same-fb ATOMIC (fb44 -> overlay fb45) preserves flags/event/userData,
+        //    zeros FB_DAMAGE_CLIPS on copy, and leaves caller buffer untouched.
+        {
+          std::vector<uint32_t> rObjs{10};
+          std::vector<uint32_t> rCounts{3};
+          std::vector<uint32_t> rProps{8, 12, 9};  // 8=FB_ID, 12=FB_DAMAGE_CLIPS, 9=other
+          std::vector<uint64_t> rVals{44, 0x1234, 7};
+          DrmAtomicRequest aReq{};
+          aReq.flags = kDrmPageFlipEvent | kDrmAtomicNonblock;
+          aReq.userData = 0xCAFEBABEULL;
+          aReq.countObjs = 1;
+          aReq.objsPtr = reinterpret_cast<uint64_t>(rObjs.data());
+          aReq.countPropsPtr = reinterpret_cast<uint64_t>(rCounts.data());
+          aReq.propsPtr = reinterpret_cast<uint64_t>(rProps.data());
+          aReq.propValuesPtr = reinterpret_cast<uint64_t>(rVals.data());
+
+          int calls = 0;
+          uint32_t seenFb = 0;
+          uint64_t seenDamage = 999;
+          uint32_t seenFlags = 0;
+          uint64_t seenUserData = 0;
+          uint32_t outStockFb = 0, outFlags = 0;
+          bool fallbackUsed = false;
+          int redirErr = 0;
+          int rc = redirectDrmDisplayIoctl(
+              12, 0xC03864BCUL, reinterpret_cast<uint64_t>(&aReq), 45,
+              [](uint32_t p) { return p == 8 ? 1 : 0; },
+              [](uint32_t p) { return p == 12 ? 1 : 0; },
+              [&](int, unsigned long, uint64_t arg) {
+                ++calls;
+                const auto* sent = reinterpret_cast<const DrmAtomicRequest*>(arg);
+                const auto* sentVals = reinterpret_cast<const uint64_t*>(sent->propValuesPtr);
+                seenFb = static_cast<uint32_t>(sentVals[0]);
+                seenDamage = sentVals[1];
+                seenFlags = sent->flags;
+                seenUserData = sent->userData;
+                return 0;
+              },
+              &outStockFb, &outFlags, &fallbackUsed, &redirErr);
+          CHECK(rc == 0 && calls == 1 && !fallbackUsed && redirErr == 0,
+                "overlay: same-fb ATOMIC redirected in one real ioctl call");
+          CHECK(seenFb == 45 && seenDamage == 0 && outStockFb == 44,
+                "overlay: ATOMIC swaps FB_ID to overlay, zeros damage clips, records stock fb44");
+          CHECK(seenFlags == aReq.flags && (seenFlags & kDrmPageFlipEvent) != 0 &&
+                    seenUserData == 0xCAFEBABEULL && outFlags == aReq.flags,
+                "overlay: ATOMIC redirect preserves flags, event bit, and userData");
+          CHECK(rVals[0] == 44 && rVals[1] == 0x1234,
+                "overlay: ATOMIC redirect never mutates caller propValues");
+
+          // 2) TEST_ONLY ATOMIC passes through untouched.
+          DrmAtomicRequest tReq = aReq;
+          tReq.flags = kDrmAtomicTestOnly;
+          calls = 0;
+          rc = redirectDrmDisplayIoctl(
+              12, 0xC03864BCUL, reinterpret_cast<uint64_t>(&tReq), 45,
+              [](uint32_t p) { return p == 8 ? 1 : 0; },
+              [](uint32_t p) { return p == 12 ? 1 : 0; },
+              [&](int, unsigned long, uint64_t arg) {
+                ++calls;
+                seenFb = static_cast<uint32_t>(
+                    reinterpret_cast<const uint64_t*>(
+                        reinterpret_cast<const DrmAtomicRequest*>(arg)->propValuesPtr)[0]);
+                return 0;
+              });
+          CHECK(rc == 0 && calls == 1 && seenFb == 44,
+                "overlay: TEST_ONLY ATOMIC passes through unmodified");
+
+          // 3) Redirect error retries original unmodified request.
+          calls = 0;
+          std::vector<uint32_t> seenFbs;
+          rc = redirectDrmDisplayIoctl(
+              12, 0xC03864BCUL, reinterpret_cast<uint64_t>(&aReq), 45,
+              [](uint32_t p) { return p == 8 ? 1 : 0; },
+              [](uint32_t p) { return p == 12 ? 1 : 0; },
+              [&](int, unsigned long, uint64_t arg) {
+                ++calls;
+                const auto* sent = reinterpret_cast<const DrmAtomicRequest*>(arg);
+                seenFbs.push_back(static_cast<uint32_t>(
+                    reinterpret_cast<const uint64_t*>(sent->propValuesPtr)[0]));
+                if (calls == 1) { errno = EINVAL; return -1; }
+                return 0;
+              },
+              &outStockFb, &outFlags, &fallbackUsed, &redirErr);
+          CHECK(rc == 0 && calls == 2 && fallbackUsed && redirErr == EINVAL &&
+                    seenFbs.size() == 2 && seenFbs[0] == 45 && seenFbs[1] == 44,
+                "overlay: failed ATOMIC redirect falls back to unmodified stock fb44");
+
+          // 4) SETCRTC/PAGE_FLIP/DIRTYFB redirect swaps fb_id and restores caller struct.
+          uint32_t setCrtcBuf[8] = {0, 0, 0, 37, 44, 0, 0, 0};  // offset 16 = idx 4
+          uint32_t pfBuf[4] = {37, 44, 1, 0};                   // offset 4 = idx 1
+          uint32_t dirtyBuf[4] = {44, 0, 0, 0};                 // offset 0 = idx 0
+          auto checkLegacy = [&](unsigned long ioctlReq, uint32_t* buf, size_t idx, const char* label) {
+            uint32_t got = 0, stk = 0;
+            int r = redirectDrmDisplayIoctl(
+                12, ioctlReq, reinterpret_cast<uint64_t>(buf), 45,
+                nullptr, nullptr,
+                [&](int, unsigned long, uint64_t arg) {
+                  got = reinterpret_cast<const uint32_t*>(arg)[idx];
+                  return 0;
+                },
+                &stk);
+            CHECK(r == 0 && got == 45 && buf[idx] == 44 && stk == 44, label);
+          };
+          checkLegacy(0xC06864A2UL, setCrtcBuf, 4, "overlay: SETCRTC redirects and restores fb44");
+          checkLegacy(0xC01864B0UL, pfBuf, 1, "overlay: PAGE_FLIP redirects and restores fb44");
+          checkLegacy(0xC01864B1UL, dirtyBuf, 0, "overlay: DIRTYFB redirects and restores fb44");
+        }
+      }
+
+      // Mode-button exit (SAMPLE / SEQ) closes overlay, emits exit reason, and passes through.
+      {
+        oh.feedOverlayControl(sDown, 3, cmds);
+        oh.feedOverlayControl(p12, 3, cmds);
+        oh.feedOverlayControl(sUp, 3, cmds);
+        uint8_t sampleBtn[3] = {0x90, 6, 127};
+        CHECK(!oh.feedOverlayControl(sampleBtn, 3, cmds) && !oh.songOverlayOpen() &&
+                  cmds.size() == 1 && cmds[0] == "overlay_exit mode-button",
+              "overlay: SAMPLE exits Song and passes button through");
+        oh.feedOverlayControl(sDown, 3, cmds);
+        oh.feedOverlayControl(p12, 3, cmds);
+        oh.feedOverlayControl(sUp, 3, cmds);
+        uint8_t seqBtn[3] = {0x90, 7, 127};
+        CHECK(!oh.feedOverlayControl(seqBtn, 3, cmds) && !oh.songOverlayOpen() &&
+                  cmds.size() == 1 && cmds[0] == "overlay_exit mode-button",
+              "overlay: SEQ exits Song and passes button through");
       }
 
       wingman::overlay::SongOverlayState ost;

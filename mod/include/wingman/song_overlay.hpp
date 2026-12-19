@@ -105,11 +105,29 @@ bool shouldReplaySuppressedAtomic(uint64_t suppressedAtomic,
 // commits and completes before the overlay framebuffer is released.
 uint32_t atomicReplayFlags(uint32_t originalFlags);
 
-// State queries and suppressed-flip recording used by helper_shim ioctl hook
-// while overlay owns scanout. ATOMIC arrays are copied for exit replay.
+// Non-suppressing DRM FB_ID redirect: forwards every stock commit to realIoctl
+// so PAGE_FLIP_EVENT, OUT_FENCE_PTR, and stock display threads never stall.
+// Swaps only nonzero FB_ID values to overlayFbId (and zeros FB_DAMAGE_CLIPS on
+// ATOMIC copies for full overlay push), restoring/retrying unmodified on error.
+int redirectDrmDisplayIoctl(
+    int fd, unsigned long request, uint64_t arg, uint32_t overlayFbId,
+    const std::function<int(uint32_t)>& isFbIdProp,
+    const std::function<int(uint32_t)>& isDamageClipsProp,
+    const std::function<int(int, unsigned long, uint64_t)>& realIoctl,
+    uint32_t* stockFbIdOut = nullptr,
+    uint32_t* atomicFlagsOut = nullptr,
+    bool* fallbackUsedOut = nullptr,
+    int* redirectErrnoOut = nullptr);
+
+// State queries and non-suppressing redirect entry used by helper_shim ioctl
+// hook while overlay owns scanout.
 bool isOverlayDisplayActive();
 int overlayMasterFd();
+uint32_t overlayFbId();
 void recordStockFbId(uint32_t fbId);
 void recordSuppressedDisplayIoctl(int fd, unsigned int nr, uint64_t arg);
+int forwardDisplayIoctl(
+    int fd, unsigned long request, uint64_t arg,
+    int (*realIoctl)(int, unsigned long, unsigned long));
 
 }  // namespace wingman::overlay

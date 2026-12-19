@@ -809,6 +809,15 @@ std::atomic<uint64_t> g_suppressedSetCrtc{0};
 std::atomic<uint64_t> g_suppressedPageFlip{0};
 std::atomic<uint64_t> g_suppressedDirtyFb{0};
 std::atomic<uint64_t> g_suppressedAtomic{0};
+std::atomic<uint64_t> g_redirectedSetCrtc{0};
+std::atomic<uint64_t> g_redirectedPageFlip{0};
+std::atomic<uint64_t> g_redirectedDirtyFb{0};
+std::atomic<uint64_t> g_redirectedAtomic{0};
+std::atomic<uint64_t> g_redirectFallbackCount{0};
+std::atomic<int> g_lastRedirectErrno{0};
+std::atomic<uint32_t> g_lastAtomicFlags{0};
+std::atomic<bool> g_lastAtomicSeen{false};
+std::unordered_map<uint32_t, bool> g_damageClipsPropertyCache;
 
 enum class StockFbSource { None, Entry, SetCrtc, PageFlip, DirtyFb, Atomic, Recorded };
 std::atomic<int> g_latestStockFbSource{static_cast<int>(StockFbSource::None)};
@@ -940,20 +949,29 @@ static_assert(sizeof(WqDrmModeGetProperty) == 64, "drm_mode_get_property LP64 la
 static constexpr unsigned long kDrmIoctlModeGetProperty = 0xC04064AAUL;
 static constexpr unsigned long kDrmIoctlModeAtomic = 0xC03864BCUL;
 
-int lookupFbIdProperty(int fd, uint32_t propId) {
+int lookupPropertyIsName(int fd, uint32_t propId, const char* targetName,
+                         std::unordered_map<uint32_t, bool>& cache) {
   {
     std::lock_guard<std::mutex> lock(g_displayStateMutex);
-    auto it = g_fbIdPropertyCache.find(propId);
-    if (it != g_fbIdPropertyCache.end()) return it->second ? 1 : 0;
+    auto it = cache.find(propId);
+    if (it != cache.end()) return it->second ? 1 : 0;
   }
   WqDrmModeGetProperty prop{};
   prop.propId = propId;
   if (fd < 0 || ::ioctl(fd, kDrmIoctlModeGetProperty, &prop) != 0) return -1;
   prop.name[sizeof(prop.name) - 1] = '\0';
-  bool isFbId = std::strcmp(prop.name, "FB_ID") == 0;
+  bool match = std::strcmp(prop.name, targetName) == 0;
   std::lock_guard<std::mutex> lock(g_displayStateMutex);
-  g_fbIdPropertyCache[propId] = isFbId;
-  return isFbId ? 1 : 0;
+  cache[propId] = match;
+  return match ? 1 : 0;
+}
+
+int lookupFbIdProperty(int fd, uint32_t propId) {
+  return lookupPropertyIsName(fd, propId, "FB_ID", g_fbIdPropertyCache);
+}
+
+int lookupDamageClipsProperty(int fd, uint32_t propId) {
+  return lookupPropertyIsName(fd, propId, "FB_DAMAGE_CLIPS", g_damageClipsPropertyCache);
 }
 
 void recordStockFbIdWithSource(uint32_t fbId, StockFbSource source, uint64_t seq) {
@@ -972,6 +990,14 @@ void resetOverlayDisplayTracking(uint32_t entryFbId) {
   g_suppressedPageFlip.store(0);
   g_suppressedDirtyFb.store(0);
   g_suppressedAtomic.store(0);
+  g_redirectedSetCrtc.store(0);
+  g_redirectedPageFlip.store(0);
+  g_redirectedDirtyFb.store(0);
+  g_redirectedAtomic.store(0);
+  g_redirectFallbackCount.store(0);
+  g_lastRedirectErrno.store(0);
+  g_lastAtomicFlags.store(0);
+  g_lastAtomicSeen.store(false);
   g_displayFlipSeq.store(0);
   g_unrecordedFlipSeq.store(0);
   g_latestStockFbId.store(entryFbId);
@@ -1481,6 +1507,17 @@ void restoreStockDisplay(const char* reason) {
   const uint64_t suppressedPageFlip = g_suppressedPageFlip.exchange(0);
   const uint64_t suppressedDirtyFb = g_suppressedDirtyFb.exchange(0);
   const uint64_t suppressedAtomic = g_suppressedAtomic.exchange(0);
+  const uint64_t redirectedSetCrtc = g_redirectedSetCrtc.exchange(0);
+  const uint64_t redirectedPageFlip = g_redirectedPageFlip.exchange(0);
+  const uint64_t redirectedDirtyFb = g_redirectedDirtyFb.exchange(0);
+  const uint64_t redirectedAtomic = g_redirectedAtomic.exchange(0);
+  const uint64_t redirectFallbackCount = g_redirectFallbackCount.exchange(0);
+  const int lastRedirectErrno = g_lastRedirectErrno.exchange(0);
+  const uint32_t lastAtomicFlags = g_lastAtomicFlags.exchange(0);
+  const bool lastAtomicSeen = g_lastAtomicSeen.exchange(false);
+  const uint32_t overlayFbSnapshot = g_drm.fbId;
+  const uint32_t stockEntryFbSnapshot = g_drm.stockFbId;
+  const int masterFdSnapshot = g_drm.fd;
   const uint64_t unrecordedSeq = g_unrecordedFlipSeq.exchange(0);
   uint32_t latestFbId = g_latestStockFbId.load(std::memory_order_acquire);
   StockFbSource latestSource = static_cast<StockFbSource>(
@@ -1533,14 +1570,19 @@ void restoreStockDisplay(const char* reason) {
     restoredSource = "atomic-replay";
     return true;
   };
+  std::string setCrtcResult = "skipped";
+  int setCrtcErrno = 0;
   auto restoreBySetCrtc = [&]() -> bool {
     if (g_drm.fd < 0 || latestFbId == 0 || !g_drm.setCrtc) return false;
     if (g_drm.setCrtc(g_drm.fd, g_drm.crtcId, latestFbId, 0, 0,
                       &g_drm.connId, 1, &g_drm.mode) != 0) {
       restoreErr = errno;
+      setCrtcErrno = restoreErr;
+      setCrtcResult = "failed";
       restoreError = std::string("restore setCrtc failed: ") + std::strerror(restoreErr);
       return false;
     }
+    setCrtcResult = "ok";
     restoredFbId = latestFbId;
     restoredSource = stockFbSourceName(latestSource);
     return true;
@@ -1591,9 +1633,17 @@ void restoreStockDisplay(const char* reason) {
   res.stockLcdVisibleState = lcdVisible ? "yes" : (lcdUnknown ? "unknown" : "no");
   res.buttonsWorking = true;
   std::ostringstream extra;
+  const uint32_t reportedAtomicFlags =
+      savedAtomic.valid ? savedAtomic.req.flags : (lastAtomicSeen ? lastAtomicFlags : 0);
   extra << "overlayExitReason=" << (reason && *reason ? reason : "exit") << "\n"
         << "overlayWasActive=" << (wasActive ? "yes" : "no") << "\n"
         << "suppression=off\n"
+        << "redirectMode=fb-swap\n"
+        << "overlayFbId=" << overlayFbSnapshot << "\n"
+        << "stockEntryFbId=" << stockEntryFbSnapshot << "\n"
+        << "masterFd=" << masterFdSnapshot << "\n"
+        << "setCrtcResult=" << setCrtcResult << "\n"
+        << "setCrtcErrno=" << setCrtcErrno << "\n"
         << "restoredFbId=" << restoredFbId << "\n"
         << "restoredSource=" << restoredSource << "\n"
         << "latestStockFbId=" << latestFbId << "\n"
@@ -1603,14 +1653,20 @@ void restoreStockDisplay(const char* reason) {
                                   ? (savedAtomic.parseOk ? "ok" : savedAtomic.error)
                                   : (savedAtomic.error.empty() ? "none" : savedAtomic.error))
         << "\n"
-        << "atomicFlags=0x" << std::hex << savedAtomic.req.flags << std::dec << "\n"
+        << "atomicFlags=0x" << std::hex << reportedAtomicFlags << std::dec << "\n"
         << "atomicEventFlag="
-        << ((savedAtomic.req.flags & kDrmPageFlipEvent) ? "yes" : "no") << "\n"
+        << ((reportedAtomicFlags & kDrmPageFlipEvent) ? "yes" : "no") << "\n"
         << "atomicReplayFlags=0x" << std::hex
         << atomicReplayFlags(savedAtomic.req.flags) << std::dec << "\n"
         << "atomicReplay=" << atomicReplay << "\n"
         << "atomicReplayErrno=" << (atomicReplay == "failed" ? restoreErr : 0)
         << "\n"
+        << "redirectedSetCrtc=" << redirectedSetCrtc << "\n"
+        << "redirectedPageFlip=" << redirectedPageFlip << "\n"
+        << "redirectedDirtyFb=" << redirectedDirtyFb << "\n"
+        << "redirectedAtomic=" << redirectedAtomic << "\n"
+        << "redirectFallbackCount=" << redirectFallbackCount << "\n"
+        << "lastRedirectErrno=" << lastRedirectErrno << "\n"
         << "suppressedSetCrtc=" << suppressedSetCrtc << "\n"
         << "suppressedPageFlip=" << suppressedPageFlip << "\n"
         << "suppressedDirtyFb=" << suppressedDirtyFb << "\n"
@@ -1631,6 +1687,158 @@ bool isOverlayDisplayActive() {
 
 int overlayMasterFd() {
   return g_overlayMasterFd.load(std::memory_order_acquire);
+}
+
+uint32_t overlayFbId() {
+  return g_drm.fbId;
+}
+
+int redirectDrmDisplayIoctl(
+    int fd, unsigned long request, uint64_t arg, uint32_t overlayFbId,
+    const std::function<int(uint32_t)>& isFbIdProp,
+    const std::function<int(uint32_t)>& isDamageClipsProp,
+    const std::function<int(int, unsigned long, uint64_t)>& realIoctl,
+    uint32_t* stockFbIdOut,
+    uint32_t* atomicFlagsOut,
+    bool* fallbackUsedOut,
+    int* redirectErrnoOut) {
+  if (stockFbIdOut) *stockFbIdOut = 0;
+  if (atomicFlagsOut) *atomicFlagsOut = 0;
+  if (fallbackUsedOut) *fallbackUsedOut = false;
+  if (redirectErrnoOut) *redirectErrnoOut = 0;
+  if (!realIoctl) {
+    errno = EINVAL;
+    return -1;
+  }
+  const unsigned int nr = static_cast<unsigned int>(request & 0xffu);
+  if (overlayFbId == 0 || arg == 0) {
+    return realIoctl(fd, request, arg);
+  }
+
+  // SETCRTC (offset 16), PAGE_FLIP (offset 4), DIRTYFB (offset 0)
+  if (nr == 0xA2 || nr == 0xB0 || nr == 0xB1) {
+    const size_t off = (nr == 0xA2) ? 16 : (nr == 0xB0 ? 4 : 0);
+    auto* fbPtr = reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(arg) + off);
+    uint32_t origFb = 0;
+    std::memcpy(&origFb, fbPtr, sizeof(origFb));
+    if (stockFbIdOut && origFb != 0 && origFb != overlayFbId) *stockFbIdOut = origFb;
+    if (origFb == 0 || origFb == overlayFbId) {
+      return realIoctl(fd, request, arg);
+    }
+    std::memcpy(fbPtr, &overlayFbId, sizeof(overlayFbId));
+    int rc = realIoctl(fd, request, arg);
+    int savedErr = errno;
+    std::memcpy(fbPtr, &origFb, sizeof(origFb));
+    if (rc != 0) {
+      if (fallbackUsedOut) *fallbackUsedOut = true;
+      if (redirectErrnoOut) *redirectErrnoOut = savedErr;
+      return realIoctl(fd, request, arg);
+    }
+    return 0;
+  }
+
+  if (nr != 0xBC) {
+    return realIoctl(fd, request, arg);
+  }
+
+  DrmAtomicRequest origReq{};
+  if (!readProcessValue(arg, origReq)) {
+    return realIoctl(fd, request, arg);
+  }
+  if (atomicFlagsOut) *atomicFlagsOut = origReq.flags;
+  if ((origReq.flags & kDrmAtomicTestOnly) != 0) {
+    return realIoctl(fd, request, arg);
+  }
+
+  CopiedAtomic copied;
+  if (!copyAtomicRequest(origReq, copied)) {
+    return realIoctl(fd, request, arg);
+  }
+  std::vector<uint64_t> redirectedValues = copied.propValues;
+  bool anySwapped = false;
+  uint32_t foundStockFb = 0;
+  size_t at = 0;
+  for (uint32_t count : copied.countProps) {
+    for (uint32_t p = 0; p < count && at < copied.props.size(); ++p, ++at) {
+      uint32_t propId = copied.props[at];
+      int isFb = isFbIdProp ? isFbIdProp(propId) : 0;
+      if (isFb == 1) {
+        uint64_t val = redirectedValues[at];
+        if (val != 0 && val <= 0xffffffffULL) {
+          if (static_cast<uint32_t>(val) != overlayFbId) {
+            foundStockFb = static_cast<uint32_t>(val);
+            redirectedValues[at] = static_cast<uint64_t>(overlayFbId);
+            anySwapped = true;
+          }
+        }
+      } else if (isDamageClipsProp && isDamageClipsProp(propId) == 1) {
+        if (redirectedValues[at] != 0) {
+          redirectedValues[at] = 0;
+          anySwapped = true;
+        }
+      }
+    }
+  }
+  if (stockFbIdOut && foundStockFb != 0) *stockFbIdOut = foundStockFb;
+  if (!anySwapped) {
+    return realIoctl(fd, request, arg);
+  }
+
+  DrmAtomicRequest redirectedReq = origReq;
+  redirectedReq.objsPtr = reinterpret_cast<uint64_t>(copied.objs.data());
+  redirectedReq.countPropsPtr = reinterpret_cast<uint64_t>(copied.countProps.data());
+  redirectedReq.propsPtr = reinterpret_cast<uint64_t>(copied.props.data());
+  redirectedReq.propValuesPtr = reinterpret_cast<uint64_t>(redirectedValues.data());
+  // Original flags, userData, OUT_FENCE_PTR, IN_FENCE_FD, and PAGE_FLIP_EVENT
+  // are preserved verbatim so the kernel completes and signals stock normally.
+  int rc = realIoctl(fd, request, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&redirectedReq)));
+  int savedErr = errno;
+  if (rc != 0) {
+    if (fallbackUsedOut) *fallbackUsedOut = true;
+    if (redirectErrnoOut) *redirectErrnoOut = savedErr;
+    return realIoctl(fd, request, arg);
+  }
+  return 0;
+}
+
+int forwardDisplayIoctl(
+    int fd, unsigned long request, uint64_t arg,
+    int (*realIoctl)(int, unsigned long, unsigned long)) {
+  const unsigned int nr = static_cast<unsigned int>(request & 0xffu);
+  uint32_t stockFb = 0;
+  uint32_t atomicFlags = 0;
+  bool fallbackUsed = false;
+  int redirectErr = 0;
+  int rc = redirectDrmDisplayIoctl(
+      fd, request, arg, g_drm.fbId,
+      [&](uint32_t propId) { return lookupFbIdProperty(fd, propId); },
+      [&](uint32_t propId) { return lookupDamageClipsProperty(fd, propId); },
+      [&](int f, unsigned long req, uint64_t a) {
+        return realIoctl(f, req, static_cast<unsigned long>(a));
+      },
+      &stockFb, &atomicFlags, &fallbackUsed, &redirectErr);
+
+  const uint64_t seq = g_displayFlipSeq.fetch_add(1) + 1;
+  if (stockFb != 0) {
+    StockFbSource src = (nr == 0xA2) ? StockFbSource::SetCrtc
+                      : (nr == 0xB0) ? StockFbSource::PageFlip
+                      : (nr == 0xB1) ? StockFbSource::DirtyFb
+                      : StockFbSource::Atomic;
+    recordStockFbIdWithSource(stockFb, src, seq);
+  }
+  if (nr == 0xA2) ++g_redirectedSetCrtc;
+  else if (nr == 0xB0) ++g_redirectedPageFlip;
+  else if (nr == 0xB1) ++g_redirectedDirtyFb;
+  else if (nr == 0xBC) {
+    ++g_redirectedAtomic;
+    g_lastAtomicFlags.store(atomicFlags, std::memory_order_release);
+    g_lastAtomicSeen.store(true, std::memory_order_release);
+  }
+  if (fallbackUsed) {
+    ++g_redirectFallbackCount;
+    g_lastRedirectErrno.store(redirectErr, std::memory_order_release);
+  }
+  return rc;
 }
 
 void recordStockFbId(uint32_t fbId) {

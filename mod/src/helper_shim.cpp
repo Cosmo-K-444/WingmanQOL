@@ -1583,10 +1583,11 @@ int ppoll(struct pollfd* fds, nfds_t nfds, const struct timespec* tmo,
   }
 }
 
-// Suppress stock DRM scanout flips while Song Arranger overlay is active so
-// SHIFT release (white LED reset) and sample waveform animation never paint
-// over the overlay. Latest stock fb_id is recorded (including ATOMIC
-// FB_ID) for instant restore on exit; ATOMIC arrays are copied for replay.
+// Non-suppressing DRM FB_ID redirect while Song Arranger overlay is active:
+// every stock SETCRTC/PAGE_FLIP/DIRTYFB/ATOMIC commit executes in the kernel
+// so PAGE_FLIP_EVENT and OUT_FENCE_PTR complete normally and stock's display
+// thread never stalls. Only nonzero FB_ID is redirected to the overlay FB
+// (with unmodified fallback on error).
 int ioctl(int fd, unsigned long request, ...) {
   using IoctlFn = int (*)(int, unsigned long, unsigned long);
   va_list ap;
@@ -1594,18 +1595,21 @@ int ioctl(int fd, unsigned long request, ...) {
   unsigned long arg = va_arg(ap, unsigned long);
   va_end(ap);
 
+  auto real = realFn<IoctlFn>("ioctl");
   if (!g_inHook &&
       wingman::overlay::isOverlayDisplayActive() &&
       fd == wingman::overlay::overlayMasterFd()) {
     unsigned int type = static_cast<unsigned int>((request >> 8) & 0xffu);
     unsigned int nr = static_cast<unsigned int>(request & 0xffu);
     if (type == 'd' && (nr == 0xA2 || nr == 0xB0 || nr == 0xB1 || nr == 0xBC)) {
-      wingman::overlay::noteSuppressedIoctl(nr);
-      wingman::overlay::recordSuppressedDisplayIoctl(
-          fd, nr, static_cast<uint64_t>(arg));
-      return 0;
+      struct InHookGuard {
+        InHookGuard() { g_inHook = true; }
+        ~InHookGuard() { g_inHook = false; }
+      } guard;
+      return wingman::overlay::forwardDisplayIoctl(
+          fd, request, static_cast<uint64_t>(arg), real);
     }
   }
-  return realFn<IoctlFn>("ioctl")(fd, request, arg);
+  return real(fd, request, arg);
 }
 }  // extern "C"
