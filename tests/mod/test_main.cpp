@@ -848,6 +848,23 @@ int main() {
               companionPageLabel("tuner-key") == "Tuner/Key" &&
               isCompanionPage("step-edit") && !isCompanionPage("pads"),
           "page list/labels exact");
+    // Song overlay current page wins over normal stock page reports.
+    runCmd(state, "{\"command\":\"set_companion_page\",\"page\":\"song\",\"followUnit\":true}");
+    runCmd(state, "{\"command\":\"set_mpc_page\",\"page\":\"tracks\"}");
+    s = state.toJson();
+    CHECK(s.getString("currentPage") == "song" &&
+              s.getString("mpcPage") == "song" &&
+              s.getString("stockPage") == "tracks" &&
+              s.find("page")->getString("currentPage") == "song" &&
+              s.find("page")->getString("stockPage") == "tracks",
+          "song overlay current page stays Song, stock Tracks separate");
+    runCmd(state, "{\"command\":\"set_mpc_page\",\"page\":\"sample\"}");
+    runCmd(state, "{\"command\":\"set_companion_page\",\"page\":\"sample\",\"followUnit\":true}");
+    s = state.toJson();
+    CHECK(s.getString("currentPage") == "sample" &&
+              s.getString("mpcPage") == "sample" &&
+              s.getString("stockPage") == "sample",
+          "song overlay exit follows stock Sample page");
   }
 
   // ---- Phase 3 F05: quantize math (pure)

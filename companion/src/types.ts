@@ -290,6 +290,8 @@ export interface UnitState {
   metronome: MetronomeState;
   companionPage: PageId;
   mpcPage: PageId;
+  currentPage: PageId;
+  stockPage: PageId;
   mpcMode: string;
   mpcModeId: string;
   mpcOverlay: string;
@@ -690,6 +692,13 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
     mpcPage: isPageId(s.mpcPage) ? s.mpcPage
       : isPageId(rec(s.page).mpcPage) ? (rec(s.page).mpcPage as PageId)
       : fallback?.mpcPage ?? 'tracks',
+    currentPage: isPageId(s.currentPage) ? s.currentPage
+      : isPageId(rec(s.page).currentPage) ? (rec(s.page).currentPage as PageId)
+      : isPageId(s.mpcPage) ? s.mpcPage
+      : fallback?.currentPage ?? 'tracks',
+    stockPage: isPageId(s.stockPage) ? s.stockPage
+      : isPageId(rec(s.page).stockPage) ? (rec(s.page).stockPage as PageId)
+      : fallback?.stockPage ?? 'tracks',
     mpcMode: str(rec(s.page).mpcMode, fallback?.mpcMode ?? 'unknown'),
     mpcModeId: str(rec(s.page).mpcModeId, fallback?.mpcModeId ?? '0x0000'),
     mpcOverlay: str(rec(s.page).mpcOverlay, fallback?.mpcOverlay ?? 'unknown'),

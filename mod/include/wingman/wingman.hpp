@@ -17,7 +17,7 @@
 
 namespace wingman {
 
-inline const char* kModVersion = "0.3.47";
+inline const char* kModVersion = "0.3.48";
 inline const char* kTargetFirmware = "1.4.0.8";
 inline const char* kModFolderName = "WingmanQOL";
 inline const char* kSidecarExtension = ".wmqol";
@@ -722,6 +722,7 @@ class StateModel {
   // stays applied:false until the page dispatch/input hooks are pinned.
   std::string companionPage_ = "tracks";
   std::string mpcPage_ = "tracks";
+  std::string stockPage_ = "tracks";
   std::vector<SequenceState> sequences_;
   std::vector<SongStep> song_;
   int nextSequenceId_ = 5;

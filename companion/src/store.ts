@@ -14,7 +14,7 @@ export type Mode = 'disconnected' | 'connected';
 /** This companion build. Shown right of "Companion" in the
  * header and compared with the unit mod version: a mismatch
  * means this tab is stale and must be hard-reloaded. */
-export const COMPANION_VERSION = '0.3.47';
+export const COMPANION_VERSION = '0.3.48';
 
 /** Last command verdict, shown in the result banner. */
 export interface LastResult extends CommandResult { at: number; }
@@ -385,8 +385,8 @@ export const useStore = create<Store>((set, get) => ({
     catch { /* companion-only preference */ }
     set((s) => ({
       autoFollowMpc,
-      state: autoFollowMpc && s.state.mpcPage !== s.state.companionPage
-        ? { ...s.state, companionPage: s.state.mpcPage }
+      state: autoFollowMpc && (s.state.songOverlayOpen || s.state.mpcPage !== s.state.companionPage)
+        ? { ...s.state, companionPage: s.state.songOverlayOpen ? 'song' : s.state.mpcPage }
         : s.state,
     }));
   },
@@ -451,9 +451,9 @@ export const useStore = create<Store>((set, get) => ({
   applyState: (raw) => set((s) => {
     const state = normalizeState(raw, s.state);
     if (s.autoFollowMpc) {
-      if (state.songOverlayOpen && !s.state.songOverlayOpen) {
+      if (state.songOverlayOpen) {
         state.companionPage = 'song';
-      } else if (state.mpcPage !== s.state.mpcPage && state.companionPage !== state.mpcPage) {
+      } else if ((s.state.songOverlayOpen || state.mpcPage !== s.state.mpcPage) && state.companionPage !== state.mpcPage) {
         state.companionPage = state.mpcPage;
       }
     }
@@ -524,9 +524,9 @@ export const useStore = create<Store>((set, get) => ({
           let state = result.state !== undefined ? normalizeState(result.state, s.state) : s.state;
           if (onResult) state = onResult(result, structuredClone(state));
           if (s.autoFollowMpc) {
-            if (state.songOverlayOpen && !s.state.songOverlayOpen) {
+            if (state.songOverlayOpen) {
               state.companionPage = 'song';
-            } else if (state.mpcPage !== s.state.mpcPage && state.companionPage !== state.mpcPage) {
+            } else if ((s.state.songOverlayOpen || state.mpcPage !== s.state.mpcPage) && state.companionPage !== state.mpcPage) {
               state.companionPage = state.mpcPage;
             }
           }

@@ -279,12 +279,17 @@ std::vector<ClickEvent> buildMetronomeSchedule(double bpm, int bars,
 // ------------------------------------------------------------ JSON views
 Json StateModel::pageToJsonUnlocked() const {
   Json page = Json::makeObject();
+  const std::string currentPage = songOverlayOpen_ ? "song" : mpcPage_;
   page.set("companionPage", Json::makeString(companionPage_));
-  page.set("mpcPage", Json::makeString(mpcPage_));
-  page.set("page", Json::makeString(companionPage_));
+  page.set("mpcPage", Json::makeString(currentPage));
+  page.set("currentPage", Json::makeString(currentPage));
+  page.set("stockPage", Json::makeString(stockPage_));
+  page.set("page", Json::makeString(currentPage));
   page.set("companionLabel",
            Json::makeString(companionPageLabel(companionPage_)));
-  page.set("mpcLabel", Json::makeString(companionPageLabel(mpcPage_)));
+  page.set("mpcLabel", Json::makeString(companionPageLabel(currentPage)));
+  page.set("currentLabel", Json::makeString(companionPageLabel(currentPage)));
+  page.set("stockLabel", Json::makeString(companionPageLabel(stockPage_)));
   Json pages = Json::makeArray();
   for (const std::string& p : companionPages()) {
     Json entry = Json::makeObject();
@@ -999,8 +1004,11 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
     }
     if (origin == "mpc" || origin == "unit") {
       // A page change reported from the unit: companion follows.
-      mpcPage_ = page;
-      companionPage_ = page;
+      // While Song overlay is open this is the normal stock page
+      // underneath the overlay, so current page stays Song.
+      stockPage_ = page;
+      mpcPage_ = songOverlayOpen_ ? "song" : page;
+      if (!songOverlayOpen_) companionPage_ = page;
       reason = kPageInputReason;
     } else if (origin == "companion") {
       companionPage_ = page;

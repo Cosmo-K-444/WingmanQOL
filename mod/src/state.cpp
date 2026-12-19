@@ -509,7 +509,9 @@ Json StateModel::toJson() const {
   state.set("padBank",padBank);
   // Shared page state, top-level and nested (redesign item 1).
   state.set("companionPage", Json::makeString(companionPage_));
-  state.set("mpcPage", Json::makeString(mpcPage_));
+  state.set("mpcPage", Json::makeString(songOverlayOpen_ ? "song" : mpcPage_));
+  state.set("currentPage", Json::makeString(songOverlayOpen_ ? "song" : mpcPage_));
+  state.set("stockPage", Json::makeString(stockPage_));
   state.set("page", pageToJsonUnlocked());
   state.set("surface", surfaceToJsonUnlocked());
   state.set("sequences", sequencesToJsonUnlocked());
@@ -659,10 +661,12 @@ bool StateModel::syncFromHelperFiles() {
         if (detectedPopup_ != rawPopup) { detectedPopup_ = rawPopup; changed = true; }
         if (detectedPopupId_ != popupId) { detectedPopupId_ = popupId; changed = true; }
         if (!modePage.empty() && isCompanionPage(modePage) &&
-            modePage != lastHelperModePage_ && !songOverlayOpen_) {
+            modePage != lastHelperModePage_) {
           lastHelperModePage_ = modePage;
-          if (mpcPage_ != modePage) {
-            mpcPage_ = modePage;
+          if (stockPage_ != modePage) { stockPage_ = modePage; changed = true; }
+          const std::string currentPage = songOverlayOpen_ ? "song" : modePage;
+          if (mpcPage_ != currentPage) {
+            mpcPage_ = currentPage;
             changed = true;
           }
         }
@@ -755,6 +759,7 @@ bool StateModel::syncFromHelperFiles() {
         } else if (songComboSeq > lastSongComboSeq_) {
           lastSongComboSeq_ = songComboSeq;
           if (mpcPage_ != "song") {
+            if (isCompanionPage(mpcPage_)) stockPage_ = mpcPage_;
             mpcPage_ = "song";
             changed = true;
           }
@@ -1436,6 +1441,8 @@ void StateModel::enterSongOverlayUnlocked() {
     ++songOverlayMirrorGen_;
     lastOverlayMirrorHash_.clear();
   }
+  if (!songOverlayOpen_ && mpcPage_ != "song" && isCompanionPage(mpcPage_))
+    stockPage_ = mpcPage_;
   songOverlayOpen_ = true;
   songOverlayError_.clear();
   mpcPage_ = "song";
@@ -1445,6 +1452,7 @@ void StateModel::exitSongOverlayUnlocked() {
   // Mirror stock resume is implicit: server stops synthetic Song frame
   // and leases upstream Remote Screen again once overlayOpen is false.
   songOverlayOpen_ = false;
+  mpcPage_ = isCompanionPage(stockPage_) ? stockPage_ : "tracks";
 }
 
 bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
