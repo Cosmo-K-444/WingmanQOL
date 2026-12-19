@@ -1461,11 +1461,21 @@ bool parseDrmDirtyFbId(uint64_t arg, uint32_t& fbId, std::string& error) {
   return true;
 }
 
+bool shouldReplaySuppressedAtomic(uint64_t suppressedAtomic,
+                                  bool savedAtomicValid) {
+  return suppressedAtomic > 0 && savedAtomicValid;
+}
+
+uint32_t atomicReplayFlags(uint32_t originalFlags) {
+  return originalFlags &
+         ~(kDrmPageFlipAsync | kDrmAtomicTestOnly | kDrmAtomicNonblock);
+}
+
 void restoreStockDisplay(const char* reason) {
-  // Single exit path: disarm suppression first, restore the newest stock
-  // frame (replaying a suppressed ATOMIC commit when its FB_ID could not be
-  // parsed), then publish honest exit status. Idempotent when already closed
-  // so SHIFT+PAD16 can force-clear stale suppression.
+  // Single exit path: disarm suppression first, replay the latest suppressed
+  // ATOMIC commit with its original flip-event flag, then publish honest
+  // exit status. Idempotent when already closed so SHIFT+PAD16 can
+  // force-clear stale suppression.
   const bool wasActive = g_overlayActive.exchange(false, std::memory_order_acq_rel);
   const uint64_t suppressedSetCrtc = g_suppressedSetCrtc.exchange(0);
   const uint64_t suppressedPageFlip = g_suppressedPageFlip.exchange(0);
@@ -1487,8 +1497,7 @@ void restoreStockDisplay(const char* reason) {
     g_savedAtomic = CopiedAtomic{};
   }
 
-  const bool atomicNeedsReplay =
-      savedAtomic.valid && savedAtomic.seq > latestSeq && !savedAtomic.parseOk;
+  const bool atomicNeedsReplay = suppressedAtomic > 0;
   const bool unrecordedNewerThanLatest = unrecordedSeq > latestSeq;
   uint32_t restoredFbId = 0;
   std::string restoredSource = "none";
@@ -1508,9 +1517,11 @@ void restoreStockDisplay(const char* reason) {
     req.countPropsPtr = reinterpret_cast<uint64_t>(savedAtomic.countProps.data());
     req.propsPtr = reinterpret_cast<uint64_t>(savedAtomic.props.data());
     req.propValuesPtr = reinterpret_cast<uint64_t>(savedAtomic.propValues.data());
-    // Do not generate a page-flip event stock never received, do not run a
-    // test-only commit, and complete synchronously before releasing overlay FB.
-    req.flags &= ~(0x01u | 0x02u | 0x0100u | 0x0200u);
+    // Preserve original flags/userData, especially PAGE_FLIP_EVENT: the
+    // suppressed commit's done signal is what stock is waiting for. Clear
+    // only test-only/async/nonblock so replay really commits and completes
+    // before the overlay framebuffer is released below.
+    req.flags = atomicReplayFlags(req.flags);
     if (::ioctl(g_drm.fd, kDrmIoctlModeAtomic, &req) != 0) {
       restoreErr = errno;
       atomicReplay = "failed";
@@ -1536,20 +1547,24 @@ void restoreStockDisplay(const char* reason) {
   };
 
   if (atomicNeedsReplay) {
-    lcdVisible = replayAtomic();
+    // Replay even when FB_ID parsed and equals the entry frame (same-fb
+    // in-place update): setCrtc alone shows a snapshot but never delivers
+    // the flip event stock waits for, leaving the LCD frozen.
+    lcdVisible = shouldReplaySuppressedAtomic(suppressedAtomic, savedAtomic.valid) &&
+                 replayAtomic();
     if (!lcdVisible) {
-      // Last-resort old frame keeps a picture on screen, but do not claim it
-      // is the current stock page: the suppressed ATOMIC update was newer.
+      if (atomicReplay == "not-needed") atomicReplay = "no-saved-atomic";
+      // Last-resort frame keeps a picture on screen, but do not claim the
+      // LCD is live: the suppressed ATOMIC event was not delivered.
       (void)restoreBySetCrtc();
       lcdUnknown = true;
-      if (restoreError.empty()) restoreError = "atomic fb not recorded and replay unavailable";
+      if (restoreError.empty())
+        restoreError = "suppressed atomic replay unavailable";
     }
   } else if (restoreBySetCrtc()) {
     lcdVisible = !unrecordedNewerThanLatest;
     lcdUnknown = unrecordedNewerThanLatest;
     if (lcdUnknown) restoreError = "suppressed display update fb not recorded";
-  } else if (savedAtomic.valid && replayAtomic()) {
-    lcdVisible = true;
   } else if (!wasActive && suppressedAtomic == 0 && suppressedDirtyFb == 0 &&
              g_drm.fd < 0) {
     // Idempotent closed-overlay force-clear with no display session.
@@ -1588,7 +1603,14 @@ void restoreStockDisplay(const char* reason) {
                                   ? (savedAtomic.parseOk ? "ok" : savedAtomic.error)
                                   : (savedAtomic.error.empty() ? "none" : savedAtomic.error))
         << "\n"
+        << "atomicFlags=0x" << std::hex << savedAtomic.req.flags << std::dec << "\n"
+        << "atomicEventFlag="
+        << ((savedAtomic.req.flags & kDrmPageFlipEvent) ? "yes" : "no") << "\n"
+        << "atomicReplayFlags=0x" << std::hex
+        << atomicReplayFlags(savedAtomic.req.flags) << std::dec << "\n"
         << "atomicReplay=" << atomicReplay << "\n"
+        << "atomicReplayErrno=" << (atomicReplay == "failed" ? restoreErr : 0)
+        << "\n"
         << "suppressedSetCrtc=" << suppressedSetCrtc << "\n"
         << "suppressedPageFlip=" << suppressedPageFlip << "\n"
         << "suppressedDirtyFb=" << suppressedDirtyFb << "\n"

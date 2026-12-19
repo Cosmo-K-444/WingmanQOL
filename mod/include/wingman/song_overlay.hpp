@@ -90,6 +90,21 @@ bool parseDrmAtomicFbId(const DrmAtomicRequest& req,
                         uint32_t& fbId, std::string& error);
 bool parseDrmDirtyFbId(uint64_t arg, uint32_t& fbId, std::string& error);
 
+// DRM atomic/page-flip flag bits used on exit replay.
+inline constexpr uint32_t kDrmPageFlipEvent = 0x01;
+inline constexpr uint32_t kDrmPageFlipAsync = 0x02;
+inline constexpr uint32_t kDrmAtomicTestOnly = 0x0100;
+inline constexpr uint32_t kDrmAtomicNonblock = 0x0200;
+
+// Any suppressed ATOMIC must be replayed on exit, even when FB_ID parsed
+// and equals the entry frame: stock may be waiting for its flip event.
+bool shouldReplaySuppressedAtomic(uint64_t suppressedAtomic,
+                                  bool savedAtomicValid);
+// Preserve the original flip-event bit (and all other bits, including
+// allow-modeset); clear only test-only/async/nonblock so replay really
+// commits and completes before the overlay framebuffer is released.
+uint32_t atomicReplayFlags(uint32_t originalFlags);
+
 // State queries and suppressed-flip recording used by helper_shim ioctl hook
 // while overlay owns scanout. ATOMIC arrays are copied for exit replay.
 bool isOverlayDisplayActive();

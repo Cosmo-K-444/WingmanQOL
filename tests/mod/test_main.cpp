@@ -3357,6 +3357,25 @@ int main() {
         CHECK(!parseDrmAtomicFbId(bad, [](uint32_t) { return true; },
                                   fbId, error) && error == "atomic_read_props_failed",
               "overlay: ATOMIC parser rejects bad props pointer");
+        // Same-fb parse-ok case (fb44 entry, fb44 ATOMIC): replay is still
+        // required so the flip event stock waits for is delivered.
+        CHECK(shouldReplaySuppressedAtomic(1, true),
+              "overlay: suppressed ATOMIC replays even when FB_ID parsed");
+        CHECK(!shouldReplaySuppressedAtomic(0, true),
+              "overlay: no suppressed ATOMIC means no replay");
+        CHECK(!shouldReplaySuppressedAtomic(1, false),
+              "overlay: unsaved ATOMIC cannot replay, status stays unknown");
+        const uint32_t origFlags = kDrmPageFlipEvent | kDrmPageFlipAsync |
+                                   kDrmAtomicTestOnly | kDrmAtomicNonblock |
+                                   0x0400;  // allow-modeset
+        const uint32_t replayFlags = atomicReplayFlags(origFlags);
+        CHECK((replayFlags & kDrmPageFlipEvent) != 0,
+              "overlay: ATOMIC replay preserves flip-event flag");
+        CHECK((replayFlags & (kDrmPageFlipAsync | kDrmAtomicTestOnly |
+                              kDrmAtomicNonblock)) == 0,
+              "overlay: ATOMIC replay clears async test-only nonblock");
+        CHECK((replayFlags & 0x0400) != 0,
+              "overlay: ATOMIC replay preserves allow-modeset flag");
         uint32_t dirtyFb = 46;
         CHECK(parseDrmDirtyFbId(reinterpret_cast<uint64_t>(&dirtyFb), fbId, error) &&
                   fbId == 46,
