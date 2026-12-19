@@ -922,6 +922,21 @@ std::string Service::route(const std::string& method, const std::string& path,
       try { since = std::stoull(query.at("since")); } catch (...) { since = 0; }
     }
     mirror_.touchViewer(viewer);
+    if (state_.songOverlayOpen()) {
+      uint64_t generation = 0;
+      std::string batch = state_.buildSongOverlayMirrorBatch(since, &generation);
+      std::string headers =
+          "X-Wingman-Mirror-Generation: " + std::to_string(generation) +
+          "\r\nX-Wingman-Mirror-State: connected"
+          "\r\nX-Wingman-Mirror-Last-End-Reason: "
+          "\r\nX-Wingman-Mirror-Reconnect-Delay-Ms: 0"
+          "\r\nX-Wingman-Mirror-Next-Attempt-In-Ms: 0"
+          "\r\nX-Wingman-Mirror-Live: true"
+          "\r\nX-Wingman-Mirror-Stale: false"
+          "\r\nX-Wingman-Mirror-Frame-Age-Ms: 0\r\n";
+      return httpResponse(200, "application/octet-stream", batch, headers,
+                          static_cast<long>(batch.size()));
+    }
     uint64_t generation = 0;
     std::string batch = mirror_.relayBatch(since, &generation);
     Json status = mirror_.statusJson();

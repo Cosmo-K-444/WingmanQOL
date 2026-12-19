@@ -17,7 +17,7 @@
 
 namespace wingman {
 
-inline const char* kModVersion = "0.3.37";
+inline const char* kModVersion = "0.3.42";
 inline const char* kTargetFirmware = "1.4.0.8";
 inline const char* kModFolderName = "WingmanQOL";
 inline const char* kSidecarExtension = ".wmqol";
@@ -612,6 +612,8 @@ class StateModel {
   // (mod-side toggle) — stock dispatch stays applied:false with a
   // precise unpinned reason until its hook is pinned with evidence.
   Json applyCommand(const Json& command, Logger* logger = nullptr);
+  bool songOverlayOpen() const;
+  std::string buildSongOverlayMirrorBatch(uint64_t since, uint64_t* generationOut) const;
   void setBadge(bool on) { badge_ = on; }
   bool badge() const { return badge_; }
   void setConnected(bool c) { connected_ = c; }
@@ -689,6 +691,8 @@ class StateModel {
   int songPlayheadBar_ = 0;     // Current placed/playing bar (0-based, bar-snapped)
   double songPlayheadPos_ = 0.0; // Continuous bar+beat position during playback
   bool songOverlayOpen_ = false;
+  mutable uint64_t songOverlayMirrorGen_ = 1000000;
+  mutable std::string lastOverlayMirrorHash_;
   std::string songOverlayError_;
   std::string songOverlayView_ = "arrange";  // arrange | list | edit
   int songOverlayBarsAcross_ = 16;

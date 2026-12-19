@@ -52,9 +52,11 @@ bool parseOverlayState(const std::string& text, SongOverlayState& out);
 
 struct DisplayBlitResult {
   bool ok = false;
+  bool reused = false;
   int errNo = 0;
   std::string tried;
   std::string error;
+  std::string diag;
   bool stockLcdVisible = true;
   bool buttonsWorking = true;
 };
@@ -63,5 +65,11 @@ struct DisplayBlitResult {
 // (or WINGMAN_DRM_PATH / WINGMAN_FB_PATH). Fails closed without freezing buttons.
 bool blitRgbaToFb0(const uint8_t* rgba);
 bool blitRgbaToDisplay(const uint8_t* rgba, DisplayBlitResult* outResult = nullptr);
+void restoreStockDisplay();
+
+// Lock-free state queries used by helper_shim ioctl hook while overlay owns scanout.
+bool isOverlayDisplayActive();
+int overlayMasterFd();
+void recordStockFbId(uint32_t fbId);
 
 }  // namespace wingman::overlay

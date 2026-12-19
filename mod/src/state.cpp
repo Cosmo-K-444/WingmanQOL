@@ -659,7 +659,7 @@ bool StateModel::syncFromHelperFiles() {
         if (detectedPopup_ != rawPopup) { detectedPopup_ = rawPopup; changed = true; }
         if (detectedPopupId_ != popupId) { detectedPopupId_ = popupId; changed = true; }
         if (!modePage.empty() && isCompanionPage(modePage) &&
-            modePage != lastHelperModePage_) {
+            modePage != lastHelperModePage_ && !songOverlayOpen_) {
           lastHelperModePage_ = modePage;
           if (mpcPage_ != modePage) {
             mpcPage_ = modePage;
@@ -1322,6 +1322,113 @@ void StateModel::writeSongOverlayStateUnlocked() const {
   const char* env = std::getenv("WINGMAN_SONG_OVERLAY_STATE_PATH");
   std::string outPath = (env && *env) ? env : "/tmp/wingman-song-overlay-state";
   writeFileAtomic(outPath, wingman::overlay::serializeOverlayState(ost));
+}
+
+bool StateModel::songOverlayOpen() const {
+  std::lock_guard<std::mutex> lk(mutex_);
+  return songOverlayOpen_;
+}
+
+std::string StateModel::buildSongOverlayMirrorBatch(uint64_t since,
+                                                    uint64_t* generationOut) const {
+  wingman::overlay::SongOverlayState ost;
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (!songOverlayOpen_) {
+      if (generationOut) *generationOut = songOverlayMirrorGen_;
+      return "";
+    }
+    ost.open = songOverlayOpen_;
+    ost.viewMode = songOverlayView_;
+    ost.selectedTrack = std::max(1, std::min(16, songOverlaySelectedTrack_));
+    ost.scrollTrack = std::max(0, std::min(8, ost.selectedTrack - 1));
+    ost.barsAcross = songOverlayBarsAcross_;
+    ost.loopEnabled = songLoopEnabled_;
+    ost.playheadPos = songPlayheadPos_;
+    ost.totalBars = computeSongTotalBarsUnlocked();
+    ost.editField = songOverlayEditField_;
+    ost.selectedStepIdx = 0;
+
+    int braceStartStep = 0;
+    int braceSteps = 1;
+    int offset = 0;
+    for (size_t i = 0; i < song_.size(); ++i) {
+      const SongStep& st = song_[i];
+      const SequenceState* q = findSequence(st.sequence);
+      wingman::overlay::OverlayStep os;
+      os.id = st.id;
+      os.sequence = st.sequence;
+      os.bars = q ? q->bars : 4;
+      os.repeats = st.repeats;
+      os.tempoBpm = st.tempoBpm;
+      os.name = q ? q->name : ("Seq " + std::to_string(st.sequence));
+      os.cellMutes = st.cellMutes;
+      if (st.id == songSelectedStepId_) ost.selectedStepIdx = static_cast<int>(i);
+      if (offset <= songBraceStartBar_) braceStartStep = static_cast<int>(i);
+      int stepBars = os.bars * os.repeats;
+      if (songBraceLengthBars_ > 0 &&
+          offset + stepBars > songBraceStartBar_ &&
+          offset < songBraceStartBar_ + songBraceLengthBars_) {
+        braceSteps = std::max(1, static_cast<int>(i) - braceStartStep + 1);
+      }
+      offset += stepBars;
+      ost.steps.push_back(std::move(os));
+    }
+    if (songBraceLengthBars_ <= 0 && !song_.empty()) {
+      braceSteps = static_cast<int>(song_.size()) - braceStartStep;
+    }
+    ost.braceStartStep = braceStartStep;
+    ost.braceSteps = std::max(1, braceSteps);
+
+    for (int tid = 1; tid <= 16; ++tid) {
+      wingman::overlay::OverlayTrack tr;
+      tr.id = tid;
+      const TrackState* t = findTrack(tid);
+      if (t) {
+        tr.name = t->name;
+        tr.mute = t->mute;
+        tr.solo = t->solo;
+        tr.hasNotes = !t->notes.empty() || tid <= 8;
+      } else {
+        tr.name = "Track " + std::to_string(tid);
+        tr.hasNotes = false;
+      }
+      ost.tracks.push_back(std::move(tr));
+    }
+    std::string serialized = wingman::overlay::serializeOverlayState(ost);
+    if (serialized != lastOverlayMirrorHash_) {
+      lastOverlayMirrorHash_ = std::move(serialized);
+      ++songOverlayMirrorGen_;
+    }
+    if (generationOut) *generationOut = songOverlayMirrorGen_;
+    if (since == songOverlayMirrorGen_) return "";
+  }
+
+  const size_t pxCount = static_cast<size_t>(wingman::overlay::kWidth) *
+                         static_cast<size_t>(wingman::overlay::kHeight);
+  std::vector<uint8_t> rgba(pxCount * 4u, 0);
+  wingman::overlay::renderSongOverlayRgba(ost, rgba.data());
+
+  uint64_t gen = generationOut ? *generationOut : songOverlayMirrorGen_;
+  std::string out;
+  out.reserve(16 + pxCount * 4u);
+  out += "WQMF";
+  for (int i = 0; i < 8; ++i) out.push_back(static_cast<char>((gen >> (i * 8)) & 0xff));
+  uint16_t w = static_cast<uint16_t>(wingman::overlay::kWidth);
+  uint16_t h = static_cast<uint16_t>(wingman::overlay::kHeight);
+  out.push_back(static_cast<char>(w & 0xff));
+  out.push_back(static_cast<char>((w >> 8) & 0xff));
+  out.push_back(static_cast<char>(h & 0xff));
+  out.push_back(static_cast<char>((h >> 8) & 0xff));
+  uint32_t seq = static_cast<uint32_t>(gen & 0xffffffffu);
+  for (int i = 0; i < 4; ++i) out.push_back(static_cast<char>((seq >> (i * 8)) & 0xff));
+  for (size_t i = 0; i < pxCount; ++i) {
+    out.push_back(static_cast<char>(rgba[i * 4 + 2])); // B
+    out.push_back(static_cast<char>(rgba[i * 4 + 1])); // G
+    out.push_back(static_cast<char>(rgba[i * 4 + 0])); // R
+    out.push_back(static_cast<char>(255));             // A
+  }
+  return out;
 }
 
 bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
@@ -3069,7 +3176,7 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
     }
   }
 
-  if (logger)
+  if (logger && !(ok && name == "get_pad_bank"))
     logger->info("command " + name + " ok=" + (ok ? "true" : "false") +
                  " applied=" + (applied ? "true" : "false") +
                  (error.empty() ? "" : " error=" + error));

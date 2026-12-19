@@ -1165,17 +1165,25 @@ bool refreshOverlayDisplay(std::string* errOut = nullptr) {
 
 bool handleOverlayRx(const uint8_t* data, size_t len) {
   if (g_inHook || !data || len == 0) return false;
+  struct InHookGuard {
+    InHookGuard() { g_inHook = true; }
+    ~InHookGuard() { g_inHook = false; }
+  } hookGuard;
   try {
     std::vector<std::string> cmds;
     bool swallow = false;
     bool overlayNowOpen = false;
     bool justOpened = false;
+    bool wasOpen = false;
     {
       std::lock_guard<std::mutex> lock(g_powerMu);
-      bool wasOpen = helper().songOverlayOpen();
+      wasOpen = helper().songOverlayOpen();
       swallow = helper().feedOverlayControl(data, len, cmds);
       overlayNowOpen = helper().songOverlayOpen();
       justOpened = (!wasOpen && overlayNowOpen);
+    }
+    if (wasOpen && !overlayNowOpen) {
+      wingman::overlay::restoreStockDisplay();
     }
     if (overlayNowOpen) {
       std::string dispErr;
@@ -1562,5 +1570,47 @@ int ppoll(struct pollfd* fds, nfds_t nfds, const struct timespec* tmo,
     if (rc != 0) return rc;
     if (deadline >= 0 && nowMs() >= deadline) return 0;
   }
+}
+
+// Suppress stock DRM scanout flips while Song Arranger overlay is active so
+// SHIFT release (white LED reset) and sample waveform animation never paint
+// over the overlay. Latest stock fb_id is recorded for instant restore on exit.
+int ioctl(int fd, unsigned long request, ...) {
+  using IoctlFn = int (*)(int, unsigned long, unsigned long);
+  va_list ap;
+  va_start(ap, request);
+  unsigned long arg = va_arg(ap, unsigned long);
+  va_end(ap);
+
+  if (!g_inHook &&
+      wingman::overlay::isOverlayDisplayActive() &&
+      fd == wingman::overlay::overlayMasterFd()) {
+    unsigned int type = static_cast<unsigned int>((request >> 8) & 0xffu);
+    unsigned int nr = static_cast<unsigned int>(request & 0xffu);
+    if (type == 'd') {
+      if (nr == 0xA2) {  // DRM_IOCTL_MODE_SETCRTC
+        if (arg != 0) {
+          // struct drm_mode_crtc: fb_id is uint32_t at offset 16 (LP64).
+          uint32_t fbId = 0;
+          memcpy(&fbId, reinterpret_cast<const uint8_t*>(arg) + 16, sizeof(fbId));
+          wingman::overlay::recordStockFbId(fbId);
+        }
+        return 0;
+      }
+      if (nr == 0xB0) {  // DRM_IOCTL_MODE_PAGE_FLIP
+        if (arg != 0) {
+          // struct drm_mode_crtc_page_flip: fb_id is uint32_t at offset 4.
+          uint32_t fbId = 0;
+          memcpy(&fbId, reinterpret_cast<const uint8_t*>(arg) + 4, sizeof(fbId));
+          wingman::overlay::recordStockFbId(fbId);
+        }
+        return 0;
+      }
+      if (nr == 0xB1 || nr == 0xBC) {  // DIRTYFB | ATOMIC
+        return 0;
+      }
+    }
+  }
+  return realFn<IoctlFn>("ioctl")(fd, request, arg);
 }
 }  // extern "C"

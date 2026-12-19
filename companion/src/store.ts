@@ -14,7 +14,7 @@ export type Mode = 'disconnected' | 'connected';
 /** This companion build. Shown right of "Companion" in the
  * header and compared with the unit mod version: a mismatch
  * means this tab is stale and must be hard-reloaded. */
-export const COMPANION_VERSION = '0.3.37';
+export const COMPANION_VERSION = '0.3.42';
 
 /** Last command verdict, shown in the result banner. */
 export interface LastResult extends CommandResult { at: number; }
@@ -450,8 +450,12 @@ export const useStore = create<Store>((set, get) => ({
   // not report (chop settings, tuner) keep their local values.
   applyState: (raw) => set((s) => {
     const state = normalizeState(raw, s.state);
-    if (s.autoFollowMpc && state.mpcPage !== s.state.mpcPage && state.companionPage !== state.mpcPage) {
-      state.companionPage = state.mpcPage;
+    if (s.autoFollowMpc) {
+      if (state.songOverlayOpen && !s.state.songOverlayOpen) {
+        state.companionPage = 'song';
+      } else if (state.mpcPage !== s.state.mpcPage && state.companionPage !== state.mpcPage) {
+        state.companionPage = state.mpcPage;
+      }
     }
     if (state.loadedProjectPath !== s.state.loadedProjectPath) {
       sidecarHistoryHydrated = false;
@@ -519,8 +523,12 @@ export const useStore = create<Store>((set, get) => ({
           // the local model values (see normalizeState).
           let state = result.state !== undefined ? normalizeState(result.state, s.state) : s.state;
           if (onResult) state = onResult(result, structuredClone(state));
-          if (s.autoFollowMpc && state.mpcPage !== s.state.mpcPage && state.companionPage !== state.mpcPage) {
-            state.companionPage = state.mpcPage;
+          if (s.autoFollowMpc) {
+            if (state.songOverlayOpen && !s.state.songOverlayOpen) {
+              state.companionPage = 'song';
+            } else if (state.mpcPage !== s.state.mpcPage && state.companionPage !== state.mpcPage) {
+              state.companionPage = state.mpcPage;
+            }
           }
           const hasSelection = Boolean(result.state && typeof result.state === 'object'
             && 'selection' in (result.state as object));

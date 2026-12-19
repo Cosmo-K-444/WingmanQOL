@@ -181,6 +181,7 @@ wm_log() {
   _dir=$1; shift
   mkdir -p "$_dir/logs" 2>/dev/null
   printf '%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S' 2>/dev/null)" "$*" >> "$_dir/logs/supervisor.log"
+  command -v sync >/dev/null 2>&1 && sync "$_dir/logs/supervisor.log" 2>/dev/null || sync 2>/dev/null || true
 }
 
 

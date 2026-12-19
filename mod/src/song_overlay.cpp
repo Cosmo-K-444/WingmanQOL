@@ -1,15 +1,18 @@
 #include "wingman/song_overlay.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <dirent.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <fstream>
 #include <linux/fb.h>
+#include <mutex>
 #include <sstream>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -96,7 +99,169 @@ uint16_t glyphBits(char ch) {
   }
 }
 
-void drawText(uint8_t* buf, int x, int y, const std::string& s, Rgba c, int scale = 1) {
+void blendPx(uint8_t* buf, int x, int y, Rgba c, uint8_t alpha) {
+  if (x < 0 || x >= kWidth || y < 0 || y >= kHeight || alpha == 0) return;
+  if (alpha == 255) { setPx(buf, x, y, c); return; }
+  size_t off = static_cast<size_t>((y * kWidth + x) * 4);
+  uint32_t a = alpha;
+  uint32_t inv = 255u - a;
+  buf[off + 0] = static_cast<uint8_t>((buf[off + 0] * inv + c.r * a) / 255u);
+  buf[off + 1] = static_cast<uint8_t>((buf[off + 1] * inv + c.g * a) / 255u);
+  buf[off + 2] = static_cast<uint8_t>((buf[off + 2] * inv + c.b * a) / 255u);
+  buf[off + 3] = 255;
+}
+
+void appendFileSync(const std::string& path, const std::string& text) {
+  int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+  if (fd < 0) return;
+  ssize_t n = ::write(fd, text.data(), text.size());
+  (void)n;
+  ::fsync(fd);
+  ::close(fd);
+}
+
+void writeFileTruncSync(const std::string& path, const std::string& text) {
+  int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (fd < 0) return;
+  ssize_t n = ::write(fd, text.data(), text.size());
+  (void)n;
+  ::fsync(fd);
+  ::close(fd);
+}
+
+void logFontInitOnce(const std::string& status) {
+  const char* probeEnv = std::getenv("WINGMAN_DISPLAY_PROBE_PATH");
+  std::string msg = "--- font-init ---\n" + status + "\n";
+  if (probeEnv && *probeEnv) {
+    appendFileSync(probeEnv, msg);
+  } else if (const char* modDir = std::getenv("WINGMAN_MOD_DIR"); modDir && *modDir) {
+    appendFileSync(std::string(modDir) + "/display-probe.txt", msg);
+  }
+}
+
+// Runtime FreeType2 loader for stock LiberationSans fonts (/usr/share/fonts/ttf).
+struct StockFontEngine {
+  std::mutex mu;
+  bool initAttempted = false;
+  bool available = false;
+  void* lib = nullptr;
+  void* ftLib = nullptr;
+  void* faceRegular = nullptr;
+  void* faceBold = nullptr;
+
+  using FtInitFn = int (*)(void**);
+  using FtVersionFn = void (*)(void*, int*, int*, int*);
+  using FtNewFaceFn = int (*)(void*, const char*, long, void**);
+  using FtSetPixelSizesFn = int (*)(void*, unsigned int, unsigned int);
+  using FtLoadCharFn = int (*)(void*, unsigned long, int);
+
+  FtSetPixelSizesFn setPixelSizes = nullptr;
+  FtLoadCharFn loadChar = nullptr;
+
+  bool ensureInitLocked() {
+    if (initAttempted) return available;
+    initAttempted = true;
+    lib = ::dlopen("libfreetype.so.6", RTLD_LAZY);
+    if (!lib) {
+      logFontInitOnce("ft_init=fail(dlopen)");
+      return false;
+    }
+    auto ftInit = reinterpret_cast<FtInitFn>(::dlsym(lib, "FT_Init_FreeType"));
+    auto ftVer = reinterpret_cast<FtVersionFn>(::dlsym(lib, "FT_Library_Version"));
+    auto ftNewFace = reinterpret_cast<FtNewFaceFn>(::dlsym(lib, "FT_New_Face"));
+    setPixelSizes = reinterpret_cast<FtSetPixelSizesFn>(::dlsym(lib, "FT_Set_Pixel_Sizes"));
+    loadChar = reinterpret_cast<FtLoadCharFn>(::dlsym(lib, "FT_Load_Char"));
+    if (!ftInit || !ftNewFace || !setPixelSizes || !loadChar) {
+      logFontInitOnce("ft_init=fail(symbols)");
+      return false;
+    }
+    if (ftInit(&ftLib) != 0 || !ftLib) {
+      logFontInitOnce("ft_init=fail(FT_Init_FreeType)");
+      return false;
+    }
+    int maj = 0, min = 0, pat = 0;
+    if (ftVer) {
+      ftVer(ftLib, &maj, &min, &pat);
+      if (maj != 2) {
+        logFontInitOnce("ft_init=fail(version=" + std::to_string(maj) + ")");
+        return false;
+      }
+    }
+    if (ftNewFace(ftLib, "/usr/share/fonts/ttf/LiberationSans-Regular.ttf", 0, &faceRegular) != 0) {
+      faceRegular = nullptr;
+      logFontInitOnce("ft_init=fail(regular_ttf)");
+      return false;
+    }
+    if (ftNewFace(ftLib, "/usr/share/fonts/ttf/LiberationSans-Bold.ttf", 0, &faceBold) != 0) {
+      faceBold = faceRegular;
+    }
+    available = true;
+    logFontInitOnce("ft_init=ok version=" + std::to_string(maj) + "." +
+                    std::to_string(min) + "." + std::to_string(pat));
+    return true;
+  }
+
+  void* faceForLocked(bool bold) {
+    if (!ensureInitLocked()) return nullptr;
+    return (bold && faceBold) ? faceBold : faceRegular;
+  }
+};
+
+StockFontEngine g_font;
+
+// FreeType 2 LP64 ABI offsets (frozen in libfreetype.so.6)
+static constexpr size_t kFtFaceGlyphOffset = 152;
+static constexpr size_t kFtSlotAdvXOffset = 128;
+static constexpr size_t kFtSlotBitmapOffset = 152;
+static constexpr size_t kFtSlotBitmapLeftOffset = 192;
+static constexpr size_t kFtSlotBitmapTopOffset = 196;
+
+struct FtBitmapView {
+  unsigned int rows;
+  unsigned int width;
+  int pitch;
+  unsigned int pad;
+  const uint8_t* buffer;
+};
+
+void drawText(uint8_t* buf, int x, int y, const std::string& s, Rgba c, int scale = 1, bool bold = false) {
+  {
+    std::lock_guard<std::mutex> lk(g_font.mu);
+    void* face = g_font.faceForLocked(bold || scale >= 2);
+    if (face) {
+      unsigned int pxSize = (scale >= 2) ? 14u : 9u;
+      g_font.setPixelSizes(face, 0, pxSize);
+      int penX = x;
+      int baselineY = y + ((scale >= 2) ? 11 : 7);
+      for (unsigned char ch : s) {
+        // FT_LOAD_RENDER = 4
+        if (g_font.loadChar(face, static_cast<unsigned long>(ch), 4) != 0) continue;
+        const uint8_t* slot = *reinterpret_cast<const uint8_t* const*>(
+            static_cast<const uint8_t*>(face) + kFtFaceGlyphOffset);
+        if (!slot) continue;
+        const auto* bm = reinterpret_cast<const FtBitmapView*>(slot + kFtSlotBitmapOffset);
+        int bLeft = *reinterpret_cast<const int*>(slot + kFtSlotBitmapLeftOffset);
+        int bTop = *reinterpret_cast<const int*>(slot + kFtSlotBitmapTopOffset);
+        long advX = *reinterpret_cast<const long*>(slot + kFtSlotAdvXOffset);
+        int absPitch = bm->pitch < 0 ? -bm->pitch : bm->pitch;
+        if (bm->buffer && bm->width > 0 && bm->rows > 0 &&
+            bm->width <= 64 && bm->rows <= 64 && absPitch <= 256) {
+          for (unsigned int r = 0; r < bm->rows; ++r) {
+            const uint8_t* rowPtr = bm->buffer + static_cast<size_t>(r) * static_cast<size_t>(absPitch);
+            for (unsigned int col = 0; col < bm->width; ++col) {
+              blendPx(buf, penX + bLeft + static_cast<int>(col),
+                      baselineY - bTop + static_cast<int>(r), c, rowPtr[col]);
+            }
+          }
+        }
+        long step = advX >> 6;
+        if (step >= -32 && step <= 64) penX += static_cast<int>(step);
+      }
+      return;
+    }
+  }
+
+  // Fallback bitmap glyphs when libfreetype.so.6 or LiberationSans TTF is unavailable.
   int cx = x;
   for (char ch : s) {
     uint16_t bits = glyphBits(ch);
@@ -112,8 +277,27 @@ void drawText(uint8_t* buf, int x, int y, const std::string& s, Rgba c, int scal
   }
 }
 
-int textWidth(const std::string& s, int scale = 1) {
+int textWidth(const std::string& s, int scale = 1, bool bold = false) {
   if (s.empty()) return 0;
+  {
+    std::lock_guard<std::mutex> lk(g_font.mu);
+    void* face = g_font.faceForLocked(bold || scale >= 2);
+    if (face) {
+      unsigned int pxSize = (scale >= 2) ? 14u : 9u;
+      g_font.setPixelSizes(face, 0, pxSize);
+      int w = 0;
+      for (unsigned char ch : s) {
+        if (g_font.loadChar(face, static_cast<unsigned long>(ch), 0) != 0) continue;
+        const uint8_t* slot = *reinterpret_cast<const uint8_t* const*>(
+            static_cast<const uint8_t*>(face) + kFtFaceGlyphOffset);
+        if (!slot) continue;
+        long advX = *reinterpret_cast<const long*>(slot + kFtSlotAdvXOffset);
+        long step = advX >> 6;
+        if (step >= 0 && step <= 64) w += static_cast<int>(step);
+      }
+      return w;
+    }
+  }
   return static_cast<int>(s.size()) * 4 * scale - scale;
 }
 
@@ -510,20 +694,15 @@ void writeDisplayStatus(const DisplayBlitResult& res) {
 
   const char* statusEnv = std::getenv("WINGMAN_DISPLAY_STATUS_PATH");
   std::string statusPath = (statusEnv && *statusEnv) ? statusEnv : "/tmp/wingman-display-status";
-  if (std::ofstream ofs(statusPath, std::ios::trunc); ofs.is_open()) {
-    ofs << body;
-  }
+  writeFileTruncSync(statusPath, body);
 
   const char* probeEnv = std::getenv("WINGMAN_DISPLAY_PROBE_PATH");
+  std::string probeEntry = "--- overlay-attempt ---\n" + body;
+  if (!res.diag.empty()) probeEntry += "--- overlay-diagnostic ---\n" + res.diag;
   if (probeEnv && *probeEnv) {
-    if (std::ofstream pfs(probeEnv, std::ios::app); pfs.is_open()) {
-      pfs << "--- overlay-attempt ---\n" << body;
-    }
+    appendFileSync(probeEnv, probeEntry);
   } else if (const char* modDir = std::getenv("WINGMAN_MOD_DIR"); modDir && *modDir) {
-    std::string p = std::string(modDir) + "/display-probe.txt";
-    if (std::ofstream pfs(p, std::ios::app); pfs.is_open()) {
-      pfs << "--- overlay-attempt ---\n" << body;
-    }
+    appendFileSync(std::string(modDir) + "/display-probe.txt", probeEntry);
   }
 }
 
@@ -571,55 +750,229 @@ struct WqDrmEncoder {
   uint32_t encoder_id, encoder_type, crtc_id, possible_crtcs, possible_clones;
 };
 
+struct WqDrmCrtc {
+  uint32_t crtc_id, buffer_id;
+  uint32_t x, y, width, height;
+  int mode_valid;
+  WqDrmModeInfo mode;
+  int gamma_size;
+};
+struct WqDrmFb {
+  uint32_t fb_id, width, height, pitch, bpp, depth, handle;
+};
+
 using DrmGetResFn = WqDrmRes* (*)(int);
 using DrmFreeResFn = void (*)(WqDrmRes*);
 using DrmGetConnFn = WqDrmConnector* (*)(int, uint32_t);
 using DrmFreeConnFn = void (*)(WqDrmConnector*);
 using DrmGetEncFn = WqDrmEncoder* (*)(int, uint32_t);
 using DrmFreeEncFn = void (*)(WqDrmEncoder*);
+using DrmGetCrtcFn = WqDrmCrtc* (*)(int, uint32_t);
+using DrmFreeCrtcFn = void (*)(WqDrmCrtc*);
+using DrmGetFbFn = WqDrmFb* (*)(int, uint32_t);
+using DrmFreeFbFn = void (*)(WqDrmFb*);
+using DrmIsMasterFn = int (*)(int);
 using DrmAddFbFn = int (*)(int, uint32_t, uint32_t, uint8_t, uint8_t, uint32_t, uint32_t, uint32_t*);
 using DrmRmFbFn = int (*)(int, uint32_t);
 using DrmSetCrtcFn = int (*)(int, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t*, int, WqDrmModeInfo*);
 
+struct DrmSession {
+  int fd = -1;
+  bool ownsFd = false;
+  void* lib = nullptr;
+  DrmRmFbFn rmFb = nullptr;
+  DrmSetCrtcFn setCrtc = nullptr;
+  uint32_t connId = 0;
+  uint32_t crtcId = 0;
+  WqDrmModeInfo mode{};
+  uint32_t stockFbId = 0;
+  uint32_t dumbHandle = 0;
+  uint32_t fbId = 0;
+  uint32_t width = 0;
+  uint32_t height = 0;
+  uint32_t pitch = 0;
+  uint64_t size = 0;
+  uint8_t* mapped = nullptr;
+};
+
+DrmSession g_drm;
+std::atomic<bool> g_overlayActive{false};
+std::atomic<int> g_overlayMasterFd{-1};
+std::atomic<uint32_t> g_latestStockFbId{0};
+
+void releaseDrmDumbResources(DrmSession& s) {
+  if (s.mapped && s.size > 0) {
+    ::munmap(s.mapped, s.size);
+    s.mapped = nullptr;
+  }
+  if (s.fd >= 0 && s.fbId != 0 && s.rmFb) {
+    s.rmFb(s.fd, s.fbId);
+    s.fbId = 0;
+  }
+  if (s.fd >= 0 && s.dumbHandle != 0) {
+    WqDrmModeDestroyDumb dreq{s.dumbHandle};
+    ::ioctl(s.fd, kDrmIoctlDestroyDumb, &dreq);
+    s.dumbHandle = 0;
+  }
+  if (s.ownsFd && s.fd >= 0) {
+    ::close(s.fd);
+  }
+  s.fd = -1;
+  s.ownsFd = false;
+  if (s.lib) {
+    ::dlclose(s.lib);
+    s.lib = nullptr;
+  }
+  s.rmFb = nullptr;
+  s.setCrtc = nullptr;
+  s.stockFbId = 0;
+  s.width = 0;
+  s.height = 0;
+  s.pitch = 0;
+  s.size = 0;
+}
+
 bool tryBlitDrm(const uint8_t* rgba, const char* drmPath, DisplayBlitResult& res) {
   res.tried = drmPath;
-  int fd = ::open(drmPath, O_RDWR | O_CLOEXEC);
-  if (fd < 0) {
-    res.errNo = errno;
-    res.error = std::string("open failed: ") + std::strerror(errno);
-    return false;
+  std::ostringstream d;
+  d << "pid=" << ::getpid() << "\n";
+  {
+    std::string comm = "unknown";
+    if (std::ifstream cfs("/proc/self/comm"); cfs.is_open()) {
+      std::getline(cfs, comm);
+    }
+    d << "comm=" << comm << "\n";
   }
+
+  // Reuse existing persistent session if still valid.
+  if (g_drm.fd >= 0 && g_drm.mapped && g_drm.fbId != 0 && g_drm.setCrtc) {
+    const int dstW = static_cast<int>(g_drm.width);
+    const int dstH = static_cast<int>(g_drm.height);
+    for (int y = 0; y < dstH; ++y) {
+      int sy = (y * kHeight) / dstH;
+      uint8_t* row = g_drm.mapped + static_cast<size_t>(y) * g_drm.pitch;
+      for (int x = 0; x < dstW; ++x) {
+        int sx = (x * kWidth) / dstW;
+        const uint8_t* sp = rgba + (sy * kWidth + sx) * 4;
+        row[x * 4 + 0] = sp[2]; // B
+        row[x * 4 + 1] = sp[1]; // G
+        row[x * 4 + 2] = sp[0]; // R
+        row[x * 4 + 3] = 255;
+      }
+    }
+    int sc = g_drm.setCrtc(g_drm.fd, g_drm.crtcId, g_drm.fbId, 0, 0, &g_drm.connId, 1, &g_drm.mode);
+    int scErr = errno;
+    if (sc == 0) {
+      g_overlayMasterFd.store(g_drm.fd, std::memory_order_release);
+      g_overlayActive.store(true, std::memory_order_release);
+      d << "reused_session=1 fd=" << g_drm.fd << " fbId=" << g_drm.fbId << "\n";
+      res.diag = d.str();
+      res.ok = true;
+      res.reused = true;
+      res.errNo = 0;
+      res.error.clear();
+      res.stockLcdVisible = false;
+      return true;
+    }
+    d << "reused_session_set_crtc=fail(" << scErr << ":" << std::strerror(scErr) << ")\n";
+    releaseDrmDumbResources(g_drm);
+  }
+
+  std::vector<int> selfDriFds;
+  if (DIR* dp = ::opendir("/proc/self/fd")) {
+    struct dirent* ent = nullptr;
+    while ((ent = ::readdir(dp)) != nullptr) {
+      if (ent->d_name[0] == '.') continue;
+      std::string lp = std::string("/proc/self/fd/") + ent->d_name;
+      char target[256] = {};
+      ssize_t n = ::readlink(lp.c_str(), target, sizeof(target) - 1);
+      if (n > 0) {
+        target[n] = '\0';
+        if (std::strncmp(target, "/dev/dri/", 9) == 0) {
+          int sfd = std::atoi(ent->d_name);
+          selfDriFds.push_back(sfd);
+          d << "self_dri_fd=" << sfd << " -> " << target << "\n";
+        }
+      }
+    }
+    ::closedir(dp);
+  }
+  if (selfDriFds.empty()) d << "self_dri_fds=none\n";
+
   void* lib = ::dlopen("libdrm.so.2", RTLD_LAZY);
   if (!lib) {
     const char* dlerr = ::dlerror();
     res.errNo = 0;
     res.error = std::string("dlopen libdrm.so.2 failed: ") + (dlerr ? dlerr : "unknown");
-    ::close(fd);
+    d << "step_dlopen=fail(" << (dlerr ? dlerr : "unknown") << ")\n";
+    res.diag = d.str();
     return false;
   }
+  d << "step_dlopen=ok\n";
+
+  auto isMaster = reinterpret_cast<DrmIsMasterFn>(::dlsym(lib, "drmIsMaster"));
+  int fd = -1;
+  bool ownsFd = false;
+  if (isMaster) {
+    for (int sfd : selfDriFds) {
+      int m = isMaster(sfd);
+      d << "drmIsMaster_self_fd_" << sfd << "=" << m << "\n";
+      if (m == 1 && fd < 0) {
+        fd = sfd;
+        ownsFd = false;
+      }
+    }
+  } else {
+    d << "drmIsMaster=missing\n";
+  }
+
+  if (fd < 0) {
+    fd = ::open(drmPath, O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+      res.errNo = errno;
+      res.error = std::string("open failed: ") + std::strerror(errno);
+      d << "step_open=fail(" << errno << ":" << std::strerror(errno) << ")\n";
+      res.diag = d.str();
+      ::dlclose(lib);
+      return false;
+    }
+    ownsFd = true;
+    d << "step_open=ok fd=" << fd << "\n";
+  } else {
+    d << "used_self_master_fd=1 fd=" << fd << "\n";
+  }
+
   auto getRes = reinterpret_cast<DrmGetResFn>(::dlsym(lib, "drmModeGetResources"));
   auto freeRes = reinterpret_cast<DrmFreeResFn>(::dlsym(lib, "drmModeFreeResources"));
   auto getConn = reinterpret_cast<DrmGetConnFn>(::dlsym(lib, "drmModeGetConnector"));
   auto freeConn = reinterpret_cast<DrmFreeConnFn>(::dlsym(lib, "drmModeFreeConnector"));
   auto getEnc = reinterpret_cast<DrmGetEncFn>(::dlsym(lib, "drmModeGetEncoder"));
   auto freeEnc = reinterpret_cast<DrmFreeEncFn>(::dlsym(lib, "drmModeFreeEncoder"));
+  auto getCrtc = reinterpret_cast<DrmGetCrtcFn>(::dlsym(lib, "drmModeGetCrtc"));
+  auto freeCrtc = reinterpret_cast<DrmFreeCrtcFn>(::dlsym(lib, "drmModeFreeCrtc"));
   auto addFb = reinterpret_cast<DrmAddFbFn>(::dlsym(lib, "drmModeAddFB"));
   auto rmFb = reinterpret_cast<DrmRmFbFn>(::dlsym(lib, "drmModeRmFB"));
   auto setCrtc = reinterpret_cast<DrmSetCrtcFn>(::dlsym(lib, "drmModeSetCrtc"));
   if (!getRes || !freeRes || !getConn || !freeConn || !getEnc || !freeEnc || !addFb || !rmFb || !setCrtc) {
     res.error = "libdrm.so.2 missing required drmMode symbols";
+    d << "step_symbols=fail\n";
+    res.diag = d.str();
     ::dlclose(lib);
-    ::close(fd);
+    if (ownsFd) ::close(fd);
     return false;
   }
   WqDrmRes* dr = getRes(fd);
   if (!dr) {
     res.errNo = errno;
     res.error = std::string("drmModeGetResources failed: ") + std::strerror(errno);
+    d << "step_get_res=fail(" << errno << ":" << std::strerror(errno) << ")\n";
+    res.diag = d.str();
     ::dlclose(lib);
-    ::close(fd);
+    if (ownsFd) ::close(fd);
     return false;
   }
+  d << "step_get_res=ok crtcs=" << dr->count_crtcs << " connectors=" << dr->count_connectors << "\n";
+
   WqDrmConnector* chosen = nullptr;
   for (int i = 0; i < dr->count_connectors; ++i) {
     WqDrmConnector* c = getConn(fd, dr->connectors[i]);
@@ -631,9 +984,11 @@ bool tryBlitDrm(const uint8_t* rgba, const char* drmPath, DisplayBlitResult& res
   }
   if (!chosen) {
     res.error = "no connected DRM connector with modes";
+    d << "step_connector=fail\n";
+    res.diag = d.str();
     freeRes(dr);
     ::dlclose(lib);
-    ::close(fd);
+    if (ownsFd) ::close(fd);
     return false;
   }
   uint32_t crtcId = 0;
@@ -649,12 +1004,26 @@ bool tryBlitDrm(const uint8_t* rgba, const char* drmPath, DisplayBlitResult& res
   freeConn(chosen);
   freeRes(dr);
 
+  d << "step_connector=ok connId=" << connId << " crtcId=" << crtcId
+    << " mode=" << mode.hdisplay << "x" << mode.vdisplay << "\n";
+
   if (crtcId == 0 || mode.hdisplay == 0 || mode.vdisplay == 0) {
     res.error = "invalid DRM CRTC or display mode";
+    res.diag = d.str();
     ::dlclose(lib);
-    ::close(fd);
+    if (ownsFd) ::close(fd);
     return false;
   }
+
+  uint32_t stockFbId = 0;
+  if (getCrtc && freeCrtc) {
+    if (WqDrmCrtc* curCrtc = getCrtc(fd, crtcId)) {
+      stockFbId = curCrtc->buffer_id;
+      d << "step_get_crtc=ok stock_fb_id=" << stockFbId << "\n";
+      freeCrtc(curCrtc);
+    }
+  }
+
   WqDrmModeCreateDumb creq{};
   creq.width = mode.hdisplay;
   creq.height = mode.vdisplay;
@@ -662,43 +1031,59 @@ bool tryBlitDrm(const uint8_t* rgba, const char* drmPath, DisplayBlitResult& res
   if (::ioctl(fd, kDrmIoctlCreateDumb, &creq) < 0) {
     res.errNo = errno;
     res.error = std::string("DRM_IOCTL_MODE_CREATE_DUMB failed: ") + std::strerror(errno);
+    d << "step_create_dumb=fail(" << errno << ":" << std::strerror(errno) << ")\n";
+    res.diag = d.str();
     ::dlclose(lib);
-    ::close(fd);
+    if (ownsFd) ::close(fd);
     return false;
   }
+  d << "step_create_dumb=ok pitch=" << creq.pitch << " size=" << creq.size << "\n";
+
   uint32_t fbId = 0;
   if (addFb(fd, creq.width, creq.height, 24, 32, creq.pitch, creq.handle, &fbId) != 0) {
     res.errNo = errno;
     res.error = std::string("drmModeAddFB failed: ") + std::strerror(errno);
+    d << "step_add_fb=fail(" << errno << ":" << std::strerror(errno) << ")\n";
+    res.diag = d.str();
     WqDrmModeDestroyDumb dreq{creq.handle};
     ::ioctl(fd, kDrmIoctlDestroyDumb, &dreq);
     ::dlclose(lib);
-    ::close(fd);
+    if (ownsFd) ::close(fd);
     return false;
   }
+  d << "step_add_fb=ok fbId=" << fbId << "\n";
+
   WqDrmModeMapDumb mreq{};
   mreq.handle = creq.handle;
   if (::ioctl(fd, kDrmIoctlMapDumb, &mreq) < 0) {
     res.errNo = errno;
     res.error = std::string("DRM_IOCTL_MODE_MAP_DUMB failed: ") + std::strerror(errno);
+    d << "step_map_dumb=fail(" << errno << ":" << std::strerror(errno) << ")\n";
+    res.diag = d.str();
     rmFb(fd, fbId);
     WqDrmModeDestroyDumb dreq{creq.handle};
     ::ioctl(fd, kDrmIoctlDestroyDumb, &dreq);
     ::dlclose(lib);
-    ::close(fd);
+    if (ownsFd) ::close(fd);
     return false;
   }
+  d << "step_map_dumb=ok\n";
+
   void* mem = ::mmap(nullptr, creq.size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, static_cast<off_t>(mreq.offset));
   if (mem == MAP_FAILED) {
     res.errNo = errno;
     res.error = std::string("DRM dumb mmap failed: ") + std::strerror(errno);
+    d << "step_mmap=fail(" << errno << ":" << std::strerror(errno) << ")\n";
+    res.diag = d.str();
     rmFb(fd, fbId);
     WqDrmModeDestroyDumb dreq{creq.handle};
     ::ioctl(fd, kDrmIoctlDestroyDumb, &dreq);
     ::dlclose(lib);
-    ::close(fd);
+    if (ownsFd) ::close(fd);
     return false;
   }
+  d << "step_mmap=ok\n";
+
   uint8_t* dst = static_cast<uint8_t*>(mem);
   const int dstW = static_cast<int>(creq.width);
   const int dstH = static_cast<int>(creq.height);
@@ -716,17 +1101,46 @@ bool tryBlitDrm(const uint8_t* rgba, const char* drmPath, DisplayBlitResult& res
   }
   int sc = setCrtc(fd, crtcId, fbId, 0, 0, &connId, 1, &mode);
   int scErr = errno;
-  ::munmap(mem, creq.size);
-  rmFb(fd, fbId);
-  WqDrmModeDestroyDumb dreq{creq.handle};
-  ::ioctl(fd, kDrmIoctlDestroyDumb, &dreq);
-  ::dlclose(lib);
-  ::close(fd);
   if (sc != 0) {
+    ::munmap(mem, creq.size);
+    rmFb(fd, fbId);
+    WqDrmModeDestroyDumb dreq{creq.handle};
+    ::ioctl(fd, kDrmIoctlDestroyDumb, &dreq);
+    ::dlclose(lib);
+    if (ownsFd) ::close(fd);
     res.errNo = scErr;
     res.error = std::string("drmModeSetCrtc failed: ") + std::strerror(scErr);
+    d << "step_set_crtc=fail(" << scErr << ":" << std::strerror(scErr) << ")\n";
+    res.diag = d.str();
     return false;
   }
+
+  // Keep dumb FB alive in g_drm so scanout remains valid until restoreStockDisplay().
+  g_drm.fd = fd;
+  g_drm.ownsFd = ownsFd;
+  g_drm.lib = lib;
+  g_drm.rmFb = rmFb;
+  g_drm.setCrtc = setCrtc;
+  g_drm.connId = connId;
+  g_drm.crtcId = crtcId;
+  g_drm.mode = mode;
+  g_drm.stockFbId = stockFbId;
+  g_drm.dumbHandle = creq.handle;
+  g_drm.fbId = fbId;
+  g_drm.width = creq.width;
+  g_drm.height = creq.height;
+  g_drm.pitch = creq.pitch;
+  g_drm.size = creq.size;
+  g_drm.mapped = dst;
+
+  g_overlayMasterFd.store(fd, std::memory_order_release);
+  if (stockFbId != 0 && stockFbId != fbId) {
+    g_latestStockFbId.store(stockFbId, std::memory_order_release);
+  }
+  g_overlayActive.store(true, std::memory_order_release);
+
+  d << "step_set_crtc=ok\n";
+  res.diag = d.str();
   res.ok = true;
   res.errNo = 0;
   res.error.clear();
@@ -811,7 +1225,8 @@ bool blitRgbaToDisplay(const uint8_t* rgba, DisplayBlitResult* outResult) {
   const char* drmEnv = std::getenv("WINGMAN_DRM_PATH");
   const char* drmPath = (drmEnv && *drmEnv) ? drmEnv : "/dev/dri/card0";
   if (tryBlitDrm(rgba, drmPath, res)) {
-    writeDisplayStatus(res);
+    // Only write/fsync display-probe.txt on initial session open, not every reused button press.
+    if (!res.reused) writeDisplayStatus(res);
     if (outResult) *outResult = res;
     return true;
   }
@@ -835,6 +1250,33 @@ bool blitRgbaToDisplay(const uint8_t* rgba, DisplayBlitResult* outResult) {
 
 bool blitRgbaToFb0(const uint8_t* rgba) {
   return blitRgbaToDisplay(rgba, nullptr);
+}
+
+void restoreStockDisplay() {
+  // Disarm ioctl suppression first so our restore call and subsequent stock frames pass cleanly.
+  g_overlayActive.store(false, std::memory_order_release);
+  uint32_t fbToRestore = g_latestStockFbId.load(std::memory_order_acquire);
+  if (fbToRestore == 0) fbToRestore = g_drm.stockFbId;
+  if (g_drm.fd >= 0 && fbToRestore != 0 && g_drm.setCrtc) {
+    g_drm.setCrtc(g_drm.fd, g_drm.crtcId, fbToRestore, 0, 0,
+                  &g_drm.connId, 1, &g_drm.mode);
+  }
+  g_overlayMasterFd.store(-1, std::memory_order_release);
+  releaseDrmDumbResources(g_drm);
+}
+
+bool isOverlayDisplayActive() {
+  return g_overlayActive.load(std::memory_order_acquire);
+}
+
+int overlayMasterFd() {
+  return g_overlayMasterFd.load(std::memory_order_acquire);
+}
+
+void recordStockFbId(uint32_t fbId) {
+  if (fbId != 0 && fbId != g_drm.fbId) {
+    g_latestStockFbId.store(fbId, std::memory_order_release);
+  }
 }
 
 }  // namespace wingman::overlay

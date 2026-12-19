@@ -1030,6 +1030,8 @@ class Helper {
         int note = static_cast<int>(e.data1);
         if (ch == 0 && note == kShiftNote) {
           surface_.shiftHeldSurface = pressed;
+          // Never swallow SHIFT release so stock exits SHIFT LED mode back to white.
+          if (!pressed) swallow = false;
           continue;
         }
         if (!songOverlayOpen_) {
@@ -1066,6 +1068,19 @@ class Helper {
             outCmds.push_back("transport_play");
           else if (note == measuredButtonNote("stop"))
             outCmds.push_back("transport_stop");
+          else if (note == measuredButtonNote("sample") ||
+                   note == measuredButtonNote("seq") ||
+                   note == measuredButtonNote("pad_fx") ||
+                   note == measuredButtonNote("knob_fx") ||
+                   note == measuredButtonNote("chop") ||
+                   note == measuredButtonNote("sample_select") ||
+                   note == measuredButtonNote("sample_record") ||
+                   note == measuredButtonNote("seq_record")) {
+            // Mode buttons cleanly exit Song Arranger and pass straight through to stock.
+            songOverlayOpen_ = false;
+            outCmds.push_back("b3_back");
+            swallow = false;
+          }
         } else if (ch == kPadChannel) {
           int pad = padForMeasuredNote(note);
           if (pad == 12 && shift) {
