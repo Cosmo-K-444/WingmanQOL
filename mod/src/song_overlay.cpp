@@ -16,6 +16,8 @@
 #include <sstream>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/uio.h>
+#include <unordered_map>
 #include <unistd.h>
 
 namespace wingman::overlay {
@@ -689,7 +691,9 @@ void writeDisplayStatus(const DisplayBlitResult& res,
      << "tried=" << res.tried << "\n"
      << "errno=" << res.errNo << "\n"
      << "error=" << res.error << "\n"
-     << "stockLcdVisible=" << (res.stockLcdVisible ? "yes" : "no") << "\n"
+     << "stockLcdVisible=" << (!res.stockLcdVisibleState.empty()
+                                   ? res.stockLcdVisibleState
+                                   : (res.stockLcdVisible ? "yes" : "no")) << "\n"
      << "buttonsWorking=" << (res.buttonsWorking ? "yes" : "no") << "\n"
      << extra;
   const std::string body = os.str();
@@ -806,6 +810,176 @@ std::atomic<uint64_t> g_suppressedPageFlip{0};
 std::atomic<uint64_t> g_suppressedDirtyFb{0};
 std::atomic<uint64_t> g_suppressedAtomic{0};
 
+enum class StockFbSource { None, Entry, SetCrtc, PageFlip, DirtyFb, Atomic, Recorded };
+std::atomic<int> g_latestStockFbSource{static_cast<int>(StockFbSource::None)};
+std::atomic<uint64_t> g_displayFlipSeq{0};
+std::atomic<uint64_t> g_latestStockFbSeq{0};
+std::atomic<uint64_t> g_unrecordedFlipSeq{0};
+
+const char* stockFbSourceName(StockFbSource source) {
+  switch (source) {
+    case StockFbSource::Entry: return "entry";
+    case StockFbSource::SetCrtc: return "setcrtc";
+    case StockFbSource::PageFlip: return "pageflip";
+    case StockFbSource::DirtyFb: return "dirtyfb";
+    case StockFbSource::Atomic: return "atomic";
+    case StockFbSource::Recorded: return "recorded";
+    case StockFbSource::None: return "none";
+  }
+  return "none";
+}
+
+bool readProcessMemory(uint64_t address, void* out, size_t bytes) {
+  if (address == 0 || !out || bytes == 0) return false;
+  iovec local{out, bytes};
+  iovec remote{reinterpret_cast<void*>(static_cast<uintptr_t>(address)), bytes};
+  ssize_t n = ::process_vm_readv(::getpid(), &local, 1, &remote, 1, 0);
+  return n == static_cast<ssize_t>(bytes);
+}
+template <typename T>
+bool readProcessValue(uint64_t address, T& out) {
+  return readProcessMemory(address, &out, sizeof(out));
+}
+template <typename T>
+bool readProcessArray(uint64_t address, std::vector<T>& out, size_t count) {
+  out.assign(count, T{});
+  return count == 0 || readProcessMemory(address, out.data(), count * sizeof(T));
+}
+
+struct CopiedAtomic {
+  bool valid = false;
+  DrmAtomicRequest req{};
+  std::vector<uint32_t> objs;
+  std::vector<uint32_t> countProps;
+  std::vector<uint32_t> props;
+  std::vector<uint64_t> propValues;
+  bool parseOk = false;
+  uint32_t fbId = 0;
+  std::string error;
+  uint64_t seq = 0;
+};
+
+bool copyAtomicRequest(const DrmAtomicRequest& req, CopiedAtomic& out) {
+  out = CopiedAtomic{};
+  out.req = req;
+  if (req.countObjs == 0 || req.countObjs > 256) {
+    out.error = "atomic_bad_count_objs";
+    return false;
+  }
+  if (!readProcessArray(req.objsPtr, out.objs, req.countObjs) ||
+      !readProcessArray(req.countPropsPtr, out.countProps, req.countObjs)) {
+    out.error = "atomic_read_objects_failed";
+    return false;
+  }
+  uint64_t totalProps = 0;
+  for (uint32_t count : out.countProps) {
+    if (count > 256) {
+      out.error = "atomic_bad_count_props";
+      return false;
+    }
+    totalProps += count;
+    if (totalProps > 4096) {
+      out.error = "atomic_too_many_props";
+      return false;
+    }
+  }
+  if (!readProcessArray(req.propsPtr, out.props, static_cast<size_t>(totalProps)) ||
+      !readProcessArray(req.propValuesPtr, out.propValues, static_cast<size_t>(totalProps))) {
+    out.error = "atomic_read_props_failed";
+    return false;
+  }
+  out.valid = true;
+  return true;
+}
+
+// Returns 1 for FB_ID, 0 for another property, -1 for lookup failure.
+using FbIdPropertyLookup = std::function<int(uint32_t)>;
+bool findAtomicFbId(const CopiedAtomic& atomic, const FbIdPropertyLookup& lookup,
+                    uint32_t& fbId, std::string& error) {
+  fbId = 0;
+  error.clear();
+  if (!atomic.valid) {
+    error = atomic.error.empty() ? "atomic_copy_invalid" : atomic.error;
+    return false;
+  }
+  size_t at = 0;
+  for (uint32_t count : atomic.countProps) {
+    for (uint32_t i = 0; i < count; ++i, ++at) {
+      int isFbId = lookup(atomic.props[at]);
+      if (isFbId < 0) {
+        error = "atomic_property_lookup_failed";
+        return false;
+      }
+      if (isFbId > 0 && atomic.propValues[at] != 0 &&
+          atomic.propValues[at] <= 0xffffffffULL) {
+        fbId = static_cast<uint32_t>(atomic.propValues[at]);  // newest plane wins
+      }
+    }
+  }
+  if (fbId == 0) {
+    error = "atomic_fb_id_missing";
+    return false;
+  }
+  return true;
+}
+
+std::mutex g_displayStateMutex;
+CopiedAtomic g_savedAtomic;
+std::unordered_map<uint32_t, bool> g_fbIdPropertyCache;
+
+struct WqDrmModeGetProperty {
+  uint64_t valuesPtr = 0;
+  uint64_t enumBlobPtr = 0;
+  uint32_t propId = 0;
+  uint32_t flags = 0;
+  char name[32] = {};
+  uint32_t countValues = 0;
+  uint32_t countEnumBlobs = 0;
+};
+static_assert(sizeof(WqDrmModeGetProperty) == 64, "drm_mode_get_property LP64 layout");
+static constexpr unsigned long kDrmIoctlModeGetProperty = 0xC04064AAUL;
+static constexpr unsigned long kDrmIoctlModeAtomic = 0xC03864BCUL;
+
+int lookupFbIdProperty(int fd, uint32_t propId) {
+  {
+    std::lock_guard<std::mutex> lock(g_displayStateMutex);
+    auto it = g_fbIdPropertyCache.find(propId);
+    if (it != g_fbIdPropertyCache.end()) return it->second ? 1 : 0;
+  }
+  WqDrmModeGetProperty prop{};
+  prop.propId = propId;
+  if (fd < 0 || ::ioctl(fd, kDrmIoctlModeGetProperty, &prop) != 0) return -1;
+  prop.name[sizeof(prop.name) - 1] = '\0';
+  bool isFbId = std::strcmp(prop.name, "FB_ID") == 0;
+  std::lock_guard<std::mutex> lock(g_displayStateMutex);
+  g_fbIdPropertyCache[propId] = isFbId;
+  return isFbId ? 1 : 0;
+}
+
+void recordStockFbIdWithSource(uint32_t fbId, StockFbSource source, uint64_t seq) {
+  if (fbId == 0 || fbId == g_drm.fbId) return;
+  g_latestStockFbId.store(fbId, std::memory_order_release);
+  g_latestStockFbSource.store(static_cast<int>(source), std::memory_order_release);
+  g_latestStockFbSeq.store(seq, std::memory_order_release);
+}
+
+void resetOverlayDisplayTracking(uint32_t entryFbId) {
+  {
+    std::lock_guard<std::mutex> lock(g_displayStateMutex);
+    g_savedAtomic = CopiedAtomic{};
+  }
+  g_suppressedSetCrtc.store(0);
+  g_suppressedPageFlip.store(0);
+  g_suppressedDirtyFb.store(0);
+  g_suppressedAtomic.store(0);
+  g_displayFlipSeq.store(0);
+  g_unrecordedFlipSeq.store(0);
+  g_latestStockFbId.store(entryFbId);
+  g_latestStockFbSource.store(static_cast<int>(entryFbId ? StockFbSource::Entry
+                                                           : StockFbSource::None));
+  g_latestStockFbSeq.store(0);
+}
+
 void releaseDrmDumbResources(DrmSession& s) {
   if (s.mapped && s.size > 0) {
     ::munmap(s.mapped, s.size);
@@ -869,6 +1043,9 @@ bool tryBlitDrm(const uint8_t* rgba, const char* drmPath, DisplayBlitResult& res
     int sc = g_drm.setCrtc(g_drm.fd, g_drm.crtcId, g_drm.fbId, 0, 0, &g_drm.connId, 1, &g_drm.mode);
     int scErr = errno;
     if (sc == 0) {
+      if (!g_overlayActive.load(std::memory_order_acquire)) {
+        resetOverlayDisplayTracking(g_drm.stockFbId);
+      }
       g_overlayMasterFd.store(g_drm.fd, std::memory_order_release);
       g_overlayActive.store(true, std::memory_order_release);
       d << "reused_session=1 fd=" << g_drm.fd << " fbId=" << g_drm.fbId << "\n";
@@ -1139,10 +1316,8 @@ bool tryBlitDrm(const uint8_t* rgba, const char* drmPath, DisplayBlitResult& res
   g_drm.size = creq.size;
   g_drm.mapped = dst;
 
+  resetOverlayDisplayTracking(stockFbId != fbId ? stockFbId : 0);
   g_overlayMasterFd.store(fd, std::memory_order_release);
-  if (stockFbId != 0 && stockFbId != fbId) {
-    g_latestStockFbId.store(stockFbId, std::memory_order_release);
-  }
   g_overlayActive.store(true, std::memory_order_release);
 
   d << "step_set_crtc=ok\n";
@@ -1258,40 +1433,166 @@ bool blitRgbaToFb0(const uint8_t* rgba) {
   return blitRgbaToDisplay(rgba, nullptr);
 }
 
-void restoreStockDisplay(const char* reason) {
-  // Single exit path: disarm suppression first, restore freshest stock
-  // frame, then publish exit status. Idempotent when already closed so
-  // SHIFT+PAD16 can force-clear stale suppression.
-  const bool wasActive = g_overlayActive.exchange(false, std::memory_order_acq_rel);
-  uint32_t fbToRestore = g_latestStockFbId.load(std::memory_order_acquire);
-  if (fbToRestore == 0) fbToRestore = g_drm.stockFbId;
-  int restoreRc = 0;
-  int restoreErr = 0;
-  if (g_drm.fd >= 0 && fbToRestore != 0 && g_drm.setCrtc) {
-    restoreRc = g_drm.setCrtc(g_drm.fd, g_drm.crtcId, fbToRestore, 0, 0,
-                              &g_drm.connId, 1, &g_drm.mode);
-    restoreErr = errno;
+bool parseDrmAtomicFbId(const DrmAtomicRequest& req,
+                        const std::function<bool(uint32_t)>& isFbIdProperty,
+                        uint32_t& fbId, std::string& error) {
+  CopiedAtomic copied;
+  if (!copyAtomicRequest(req, copied)) {
+    fbId = 0;
+    error = copied.error;
+    return false;
   }
+  return findAtomicFbId(copied,
+                        [&](uint32_t propId) { return isFbIdProperty(propId) ? 1 : 0; },
+                        fbId, error);
+}
+
+bool parseDrmDirtyFbId(uint64_t arg, uint32_t& fbId, std::string& error) {
+  fbId = 0;
+  error.clear();
+  if (!readProcessValue(arg, fbId)) {
+    error = "dirtyfb_read_failed";
+    return false;
+  }
+  if (fbId == 0) {
+    error = "dirtyfb_fb_id_missing";
+    return false;
+  }
+  return true;
+}
+
+void restoreStockDisplay(const char* reason) {
+  // Single exit path: disarm suppression first, restore the newest stock
+  // frame (replaying a suppressed ATOMIC commit when its FB_ID could not be
+  // parsed), then publish honest exit status. Idempotent when already closed
+  // so SHIFT+PAD16 can force-clear stale suppression.
+  const bool wasActive = g_overlayActive.exchange(false, std::memory_order_acq_rel);
+  const uint64_t suppressedSetCrtc = g_suppressedSetCrtc.exchange(0);
+  const uint64_t suppressedPageFlip = g_suppressedPageFlip.exchange(0);
+  const uint64_t suppressedDirtyFb = g_suppressedDirtyFb.exchange(0);
+  const uint64_t suppressedAtomic = g_suppressedAtomic.exchange(0);
+  const uint64_t unrecordedSeq = g_unrecordedFlipSeq.exchange(0);
+  uint32_t latestFbId = g_latestStockFbId.load(std::memory_order_acquire);
+  StockFbSource latestSource = static_cast<StockFbSource>(
+      g_latestStockFbSource.load(std::memory_order_acquire));
+  const uint64_t latestSeq = g_latestStockFbSeq.load(std::memory_order_acquire);
+  if (latestFbId == 0) {
+    latestFbId = g_drm.stockFbId;
+    latestSource = latestFbId ? StockFbSource::Entry : StockFbSource::None;
+  }
+  CopiedAtomic savedAtomic;
+  {
+    std::lock_guard<std::mutex> lock(g_displayStateMutex);
+    savedAtomic = std::move(g_savedAtomic);
+    g_savedAtomic = CopiedAtomic{};
+  }
+
+  const bool atomicNeedsReplay =
+      savedAtomic.valid && savedAtomic.seq > latestSeq && !savedAtomic.parseOk;
+  const bool unrecordedNewerThanLatest = unrecordedSeq > latestSeq;
+  uint32_t restoredFbId = 0;
+  std::string restoredSource = "none";
+  std::string atomicReplay = "not-needed";
+  std::string restoreError;
+  int restoreErr = 0;
+  bool lcdVisible = false;
+  bool lcdUnknown = false;
+
+  auto replayAtomic = [&]() -> bool {
+    if (!savedAtomic.valid || g_drm.fd < 0) {
+      atomicReplay = savedAtomic.valid ? "no-fd" : "no-saved-atomic";
+      return false;
+    }
+    DrmAtomicRequest req = savedAtomic.req;
+    req.objsPtr = reinterpret_cast<uint64_t>(savedAtomic.objs.data());
+    req.countPropsPtr = reinterpret_cast<uint64_t>(savedAtomic.countProps.data());
+    req.propsPtr = reinterpret_cast<uint64_t>(savedAtomic.props.data());
+    req.propValuesPtr = reinterpret_cast<uint64_t>(savedAtomic.propValues.data());
+    // Do not generate a page-flip event stock never received, do not run a
+    // test-only commit, and complete synchronously before releasing overlay FB.
+    req.flags &= ~(0x01u | 0x02u | 0x0100u | 0x0200u);
+    if (::ioctl(g_drm.fd, kDrmIoctlModeAtomic, &req) != 0) {
+      restoreErr = errno;
+      atomicReplay = "failed";
+      restoreError = std::string("atomic replay failed: ") + std::strerror(restoreErr);
+      return false;
+    }
+    atomicReplay = "ok";
+    restoredFbId = savedAtomic.fbId;
+    restoredSource = "atomic-replay";
+    return true;
+  };
+  auto restoreBySetCrtc = [&]() -> bool {
+    if (g_drm.fd < 0 || latestFbId == 0 || !g_drm.setCrtc) return false;
+    if (g_drm.setCrtc(g_drm.fd, g_drm.crtcId, latestFbId, 0, 0,
+                      &g_drm.connId, 1, &g_drm.mode) != 0) {
+      restoreErr = errno;
+      restoreError = std::string("restore setCrtc failed: ") + std::strerror(restoreErr);
+      return false;
+    }
+    restoredFbId = latestFbId;
+    restoredSource = stockFbSourceName(latestSource);
+    return true;
+  };
+
+  if (atomicNeedsReplay) {
+    lcdVisible = replayAtomic();
+    if (!lcdVisible) {
+      // Last-resort old frame keeps a picture on screen, but do not claim it
+      // is the current stock page: the suppressed ATOMIC update was newer.
+      (void)restoreBySetCrtc();
+      lcdUnknown = true;
+      if (restoreError.empty()) restoreError = "atomic fb not recorded and replay unavailable";
+    }
+  } else if (restoreBySetCrtc()) {
+    lcdVisible = !unrecordedNewerThanLatest;
+    lcdUnknown = unrecordedNewerThanLatest;
+    if (lcdUnknown) restoreError = "suppressed display update fb not recorded";
+  } else if (savedAtomic.valid && replayAtomic()) {
+    lcdVisible = true;
+  } else if (!wasActive && suppressedAtomic == 0 && suppressedDirtyFb == 0 &&
+             g_drm.fd < 0) {
+    // Idempotent closed-overlay force-clear with no display session.
+    lcdVisible = true;
+    restoredSource = "none";
+  } else {
+    lcdUnknown = unrecordedNewerThanLatest || suppressedAtomic > 0;
+    if (restoreError.empty()) restoreError = "stock display restore unavailable";
+  }
+
   g_overlayMasterFd.store(-1, std::memory_order_release);
   releaseDrmDumbResources(g_drm);
   g_latestStockFbId.store(0, std::memory_order_release);
+  g_latestStockFbSource.store(static_cast<int>(StockFbSource::None));
+  g_latestStockFbSeq.store(0);
+  g_displayFlipSeq.store(0);
 
   DisplayBlitResult res;
-  res.ok = (restoreRc == 0);
+  res.ok = lcdVisible;
   res.tried = "/dev/dri/card0";
-  res.errNo = restoreRc == 0 ? 0 : restoreErr;
-  res.error = restoreRc == 0 ? "" : std::strerror(restoreErr);
-  res.stockLcdVisible = true;
+  res.errNo = lcdVisible ? 0 : restoreErr;
+  res.error = lcdVisible ? "" : restoreError;
+  res.stockLcdVisible = lcdVisible;
+  res.stockLcdVisibleState = lcdVisible ? "yes" : (lcdUnknown ? "unknown" : "no");
   res.buttonsWorking = true;
   std::ostringstream extra;
   extra << "overlayExitReason=" << (reason && *reason ? reason : "exit") << "\n"
         << "overlayWasActive=" << (wasActive ? "yes" : "no") << "\n"
         << "suppression=off\n"
-        << "restoredFbId=" << fbToRestore << "\n"
-        << "suppressedSetCrtc=" << g_suppressedSetCrtc.exchange(0) << "\n"
-        << "suppressedPageFlip=" << g_suppressedPageFlip.exchange(0) << "\n"
-        << "suppressedDirtyFb=" << g_suppressedDirtyFb.exchange(0) << "\n"
-        << "suppressedAtomic=" << g_suppressedAtomic.exchange(0) << "\n";
+        << "restoredFbId=" << restoredFbId << "\n"
+        << "restoredSource=" << restoredSource << "\n"
+        << "latestStockFbId=" << latestFbId << "\n"
+        << "latestStockFbSource=" << stockFbSourceName(latestSource) << "\n"
+        << "atomicFbId=" << savedAtomic.fbId << "\n"
+        << "atomicParse=" << (savedAtomic.valid
+                                  ? (savedAtomic.parseOk ? "ok" : savedAtomic.error)
+                                  : (savedAtomic.error.empty() ? "none" : savedAtomic.error))
+        << "\n"
+        << "atomicReplay=" << atomicReplay << "\n"
+        << "suppressedSetCrtc=" << suppressedSetCrtc << "\n"
+        << "suppressedPageFlip=" << suppressedPageFlip << "\n"
+        << "suppressedDirtyFb=" << suppressedDirtyFb << "\n"
+        << "suppressedAtomic=" << suppressedAtomic << "\n";
   writeDisplayStatus(res, extra.str());
 }
 
@@ -1311,9 +1612,58 @@ int overlayMasterFd() {
 }
 
 void recordStockFbId(uint32_t fbId) {
-  if (fbId != 0 && fbId != g_drm.fbId) {
-    g_latestStockFbId.store(fbId, std::memory_order_release);
+  recordStockFbIdWithSource(fbId, StockFbSource::Recorded,
+                            g_displayFlipSeq.fetch_add(1) + 1);
+}
+
+void recordSuppressedDisplayIoctl(int fd, unsigned int nr, uint64_t arg) {
+  const uint64_t seq = g_displayFlipSeq.fetch_add(1) + 1;
+  if (nr == 0xA2 || nr == 0xB0) {  // SETCRTC | PAGE_FLIP
+    uint32_t fbId = 0;
+    const uint64_t fbAddress = arg + (nr == 0xA2 ? 16 : 4);
+    if (readProcessValue(fbAddress, fbId) && fbId != 0) {
+      recordStockFbIdWithSource(
+          fbId, nr == 0xA2 ? StockFbSource::SetCrtc : StockFbSource::PageFlip, seq);
+    } else {
+      g_unrecordedFlipSeq.store(seq);
+    }
+    return;
   }
+  if (nr == 0xB1) {  // DIRTYFB
+    uint32_t fbId = 0;
+    std::string error;
+    if (parseDrmDirtyFbId(arg, fbId, error)) {
+      recordStockFbIdWithSource(fbId, StockFbSource::DirtyFb, seq);
+    } else {
+      g_unrecordedFlipSeq.store(seq);
+    }
+    return;
+  }
+  if (nr != 0xBC) return;  // ATOMIC
+
+  DrmAtomicRequest req{};
+  CopiedAtomic copied;
+  copied.seq = seq;
+  if (!readProcessValue(arg, req)) {
+    copied.error = "atomic_read_request_failed";
+  } else if (copyAtomicRequest(req, copied)) {
+    copied.seq = seq;
+    std::string error;
+    copied.parseOk = findAtomicFbId(
+        copied, [&](uint32_t propId) { return lookupFbIdProperty(fd, propId); },
+        copied.fbId, error);
+    copied.error = error;
+    if (copied.parseOk) {
+      recordStockFbIdWithSource(copied.fbId, StockFbSource::Atomic, seq);
+    } else {
+      g_unrecordedFlipSeq.store(seq);
+    }
+  } else {
+    copied.seq = seq;
+    g_unrecordedFlipSeq.store(seq);
+  }
+  std::lock_guard<std::mutex> lock(g_displayStateMutex);
+  g_savedAtomic = std::move(copied);
 }
 
 }  // namespace wingman::overlay

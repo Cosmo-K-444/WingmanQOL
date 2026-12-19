@@ -1585,7 +1585,8 @@ int ppoll(struct pollfd* fds, nfds_t nfds, const struct timespec* tmo,
 
 // Suppress stock DRM scanout flips while Song Arranger overlay is active so
 // SHIFT release (white LED reset) and sample waveform animation never paint
-// over the overlay. Latest stock fb_id is recorded for instant restore on exit.
+// over the overlay. Latest stock fb_id is recorded (including ATOMIC
+// FB_ID) for instant restore on exit; ATOMIC arrays are copied for replay.
 int ioctl(int fd, unsigned long request, ...) {
   using IoctlFn = int (*)(int, unsigned long, unsigned long);
   va_list ap;
@@ -1600,27 +1601,9 @@ int ioctl(int fd, unsigned long request, ...) {
     unsigned int nr = static_cast<unsigned int>(request & 0xffu);
     if (type == 'd' && (nr == 0xA2 || nr == 0xB0 || nr == 0xB1 || nr == 0xBC)) {
       wingman::overlay::noteSuppressedIoctl(nr);
-      if (nr == 0xA2) {  // DRM_IOCTL_MODE_SETCRTC
-        if (arg != 0) {
-          // struct drm_mode_crtc: fb_id is uint32_t at offset 16 (LP64).
-          uint32_t fbId = 0;
-          memcpy(&fbId, reinterpret_cast<const uint8_t*>(arg) + 16, sizeof(fbId));
-          wingman::overlay::recordStockFbId(fbId);
-        }
-        return 0;
-      }
-      if (nr == 0xB0) {  // DRM_IOCTL_MODE_PAGE_FLIP
-        if (arg != 0) {
-          // struct drm_mode_crtc_page_flip: fb_id is uint32_t at offset 4.
-          uint32_t fbId = 0;
-          memcpy(&fbId, reinterpret_cast<const uint8_t*>(arg) + 4, sizeof(fbId));
-          wingman::overlay::recordStockFbId(fbId);
-        }
-        return 0;
-      }
-      if (nr == 0xB1 || nr == 0xBC) {  // DIRTYFB | ATOMIC
-        return 0;
-      }
+      wingman::overlay::recordSuppressedDisplayIoctl(
+          fd, nr, static_cast<uint64_t>(arg));
+      return 0;
     }
   }
   return realFn<IoctlFn>("ioctl")(fd, request, arg);

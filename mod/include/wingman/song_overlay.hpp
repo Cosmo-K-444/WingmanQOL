@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -58,6 +59,7 @@ struct DisplayBlitResult {
   std::string error;
   std::string diag;
   bool stockLcdVisible = true;
+  std::string stockLcdVisibleState;  // yes | no | unknown; empty derives from bool
   bool buttonsWorking = true;
 };
 
@@ -68,9 +70,31 @@ bool blitRgbaToDisplay(const uint8_t* rgba, DisplayBlitResult* outResult = nullp
 void restoreStockDisplay(const char* reason = "exit");
 void noteSuppressedIoctl(unsigned int nr);
 
-// Lock-free state queries used by helper_shim ioctl hook while overlay owns scanout.
+// Linux struct drm_mode_atomic (LP64). Pointers are process addresses.
+struct DrmAtomicRequest {
+  uint32_t flags = 0;
+  uint32_t countObjs = 0;
+  uint64_t objsPtr = 0;
+  uint64_t countPropsPtr = 0;
+  uint64_t propsPtr = 0;
+  uint64_t propValuesPtr = 0;
+  uint64_t reserved = 0;
+  uint64_t userData = 0;
+};
+static_assert(sizeof(DrmAtomicRequest) == 56, "drm_mode_atomic LP64 layout");
+
+// Safely copy/read a suppressed ATOMIC request and find a nonzero FB_ID
+// property value. isFbIdProperty resolves a DRM property ID by name.
+bool parseDrmAtomicFbId(const DrmAtomicRequest& req,
+                        const std::function<bool(uint32_t)>& isFbIdProperty,
+                        uint32_t& fbId, std::string& error);
+bool parseDrmDirtyFbId(uint64_t arg, uint32_t& fbId, std::string& error);
+
+// State queries and suppressed-flip recording used by helper_shim ioctl hook
+// while overlay owns scanout. ATOMIC arrays are copied for exit replay.
 bool isOverlayDisplayActive();
 int overlayMasterFd();
 void recordStockFbId(uint32_t fbId);
+void recordSuppressedDisplayIoctl(int fd, unsigned int nr, uint64_t arg);
 
 }  // namespace wingman::overlay

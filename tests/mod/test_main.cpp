@@ -3325,6 +3325,44 @@ int main() {
             "overlay: closed SHIFT+PAD16 force-clears suppression and passes through");
       oh.feedOverlayControl(sUp, 3, cmds);
 
+      // ATOMIC FB_ID parser: newest nonzero plane FB_ID wins; missing and
+      // malformed requests fail plainly for replay/status-honesty fallback.
+      {
+        using namespace wingman::overlay;
+        std::vector<uint32_t> objs{10, 11};
+        std::vector<uint32_t> countProps{2, 2};
+        std::vector<uint32_t> props{7, 8, 8, 9};
+        std::vector<uint64_t> values{1, 44, 45, 0};
+        DrmAtomicRequest req{};
+        req.countObjs = 2;
+        req.objsPtr = reinterpret_cast<uint64_t>(objs.data());
+        req.countPropsPtr = reinterpret_cast<uint64_t>(countProps.data());
+        req.propsPtr = reinterpret_cast<uint64_t>(props.data());
+        req.propValuesPtr = reinterpret_cast<uint64_t>(values.data());
+        uint32_t fbId = 0;
+        std::string error;
+        CHECK(parseDrmAtomicFbId(req, [](uint32_t prop) { return prop == 8; },
+                                 fbId, error) && fbId == 45,
+              "overlay: ATOMIC parser records newest FB_ID");
+        CHECK(!parseDrmAtomicFbId(req, [](uint32_t) { return false; },
+                                  fbId, error) && error == "atomic_fb_id_missing",
+              "overlay: ATOMIC parser reports missing FB_ID");
+        DrmAtomicRequest bad = req;
+        bad.countObjs = 999;
+        CHECK(!parseDrmAtomicFbId(bad, [](uint32_t) { return true; },
+                                  fbId, error) && error == "atomic_bad_count_objs",
+              "overlay: ATOMIC parser rejects bad object count");
+        bad = req;
+        bad.propsPtr = 0;
+        CHECK(!parseDrmAtomicFbId(bad, [](uint32_t) { return true; },
+                                  fbId, error) && error == "atomic_read_props_failed",
+              "overlay: ATOMIC parser rejects bad props pointer");
+        uint32_t dirtyFb = 46;
+        CHECK(parseDrmDirtyFbId(reinterpret_cast<uint64_t>(&dirtyFb), fbId, error) &&
+                  fbId == 46,
+              "overlay: DIRTYFB parser records fb_id");
+      }
+
       wingman::overlay::SongOverlayState ost;
       ost.open = true;
       ost.selectedTrack = 2;
