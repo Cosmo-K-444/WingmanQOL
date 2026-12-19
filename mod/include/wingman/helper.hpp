@@ -503,21 +503,26 @@ inline std::vector<SurfaceEvent> parseSurfaceEvents(
   if (len % 32 == 0) {
     bool records = true;
     for (size_t off = 0; off < len; off += 32) {
-      if (data[off] != 0x00 || data[off + 1] != 0x03 ||
-          data[off + 16] < 0x80 || data[off + 17] >= 0x80 ||
-          data[off + 18] >= 0x80)
+      uint8_t plen = data[off + 1];
+      if (data[off] != 0x00 || data[off + 2] != 0x00 || data[off + 3] != 0x00 ||
+          plen == 0 || plen > 16) {
         records = false;
+        break;
+      }
     }
     if (records) {
-      // A record may carry two messages (measured pad release:
-      // a9 note 00 89 note 00); parse triples until padding.
-      for (size_t off = 0; off < len; off += 32)
-        for (size_t i = off + 16; i + 2 < off + 32; i += 3) {
+      // Framed 32-byte records: bytes [off+0 .. off+15] are header/timestamp
+      // and must never be scanned as MIDI. Parse only [off+16 .. off+16+plen).
+      for (size_t off = 0; off < len; off += 32) {
+        size_t plen = static_cast<size_t>(data[off + 1]);
+        size_t end = off + 16 + plen;
+        for (size_t i = off + 16; i + 2 < end; i += 3) {
           if (data[i] < 0x80 || data[i] >= 0xF0 ||
               data[i + 1] >= 0x80 || data[i + 2] >= 0x80)
             break;
           out.push_back({data[i], data[i + 1], data[i + 2]});
         }
+      }
       return out;
     }
   }

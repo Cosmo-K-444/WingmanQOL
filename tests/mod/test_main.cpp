@@ -3559,6 +3559,61 @@ int main() {
                   cmds.size() == 1 && cmds[0] == "overlay_exit shift-pad12",
               "overlay: SHIFT+PAD12 exits Song Arrange");
         oh.feedOverlayControl(sUp, 3, cmds);
+
+        // Regression (0.3.50): captured 32-byte 00 06 record (line 659) contains
+        // bytes 90 31 63 in its timestamp header; must NOT latch fake SHIFT down.
+        {
+          uint8_t line659[32] = {
+              0x00, 0x06, 0x00, 0x00, 0x36, 0xcc, 0x90, 0x31,
+              0x63, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+              0xa9, 0x24, 0x00, 0xa9, 0x2a, 0x00, 0x00, 0x00,
+              0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+          auto evs = wingman::helper::parseSurfaceEvents(line659, sizeof(line659));
+          CHECK(evs.size() == 2 &&
+                    evs[0].status == 0xa9 && evs[0].data1 == 0x24 && evs[0].data2 == 0x00 &&
+                    evs[1].status == 0xa9 && evs[1].data1 == 0x2a && evs[1].data2 == 0x00,
+                "parseSurfaceEvents: 00 06 record ignores timestamp bytes 90 31 63");
+
+          oh.feedSurfaceRx(line659, sizeof(line659), 99831);
+          CHECK(!oh.surface().shiftHeldSurface,
+                "overlay: line 659 timestamp 90 31 63 does not latch shiftHeldSurface");
+
+          // Plain PAD 12 (line 1348) after line 659 must NOT open Song Arrange.
+          uint8_t line1348[32] = {
+              0x00, 0x03, 0x00, 0x00, 0x96, 0x7b, 0x00, 0x32,
+              0x86, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+              0x99, 0x2b, 0x38, 0x00, 0x00, 0x00, 0x00, 0x00,
+              0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+          CHECK(!oh.feedOverlayControl(line1348, sizeof(line1348), cmds) &&
+                    !oh.songOverlayOpen() && cmds.empty(),
+                "overlay: plain PAD 12 after line 659 passes through normally");
+
+          // Real SHIFT + PAD 12 (lines 26..31) still opens Song Arrange and clears SHIFT.
+          uint8_t line26[32] = {
+              0x00, 0x03, 0x00, 0x00, 0x2d, 0xc1, 0x92, 0x18,
+              0x27, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+              0x90, 0x31, 0x7f, 0x00, 0x00, 0x00, 0x00, 0x00,
+              0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+          uint8_t line29[32] = {
+              0x00, 0x03, 0x00, 0x00, 0xe1, 0x50, 0xb7, 0x33,
+              0x27, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+              0x99, 0x2b, 0x34, 0x00, 0x00, 0x00, 0x00, 0x00,
+              0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+          uint8_t line31[32] = {
+              0x00, 0x03, 0x00, 0x00, 0x49, 0x3c, 0xfe, 0x0e,
+              0x28, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+              0x80, 0x31, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+              0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+          oh.feedOverlayControl(line26, sizeof(line26), cmds);
+          CHECK(oh.feedOverlayControl(line29, sizeof(line29), cmds) &&
+                    oh.songOverlayOpen() && cmds.size() == 1 &&
+                    cmds[0] == "overlay_open shift-pad12",
+                "overlay: real SHIFT+PAD12 (lines 26+29) still opens Song Arrange");
+          CHECK(!oh.feedOverlayControl(line31, sizeof(line31), cmds) &&
+                    !oh.surface().shiftHeldSurface,
+                "overlay: SHIFT release (line 31) clears shiftHeldSurface and passes through");
+          oh.setSongOverlayOpen(false);
+        }
       }
 
       wingman::overlay::SongOverlayState ost;
