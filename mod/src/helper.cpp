@@ -43,7 +43,10 @@ Config configFromEnv() {
   c.popupRead = envFlag("WINGMAN_HELPER_POPUP_READ");
   std::string evPath = envStr("WINGMAN_POWER_EVDEV_PATH");
   c.powerEvdevPath = evPath.empty() ? "/dev/input/event0" : evPath;
-  c.powerEvdevMatch = envStr("WINGMAN_POWER_EVDEV_MATCH");
+  const char* evMatchEnv = std::getenv("WINGMAN_POWER_EVDEV_MATCH");
+  c.powerEvdevMatch = (evMatchEnv && *evMatchEnv)
+                          ? std::string(evMatchEnv)
+                          : std::string(kMeasuredPowerEvdevMatch);
   return c;
 }
 }  // namespace wingman::helper

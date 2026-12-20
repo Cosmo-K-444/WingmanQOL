@@ -297,6 +297,7 @@ void checkTrigger() {
         {
           std::lock_guard<std::mutex> lock(g_powerMu);
           h.setSongOverlayOpen(false);
+          h.setPowerShutdownPromptPending(false);
           ++g_overlaySessionGen;
         }
         {
@@ -1420,6 +1421,7 @@ void triggerPowerOverlayExit(const wingman::helper::EvdevEventRecord& ev) {
     wasOpen = helper().songOverlayOpen();
     if (!wasOpen) return;
     helper().setSongOverlayOpen(false);
+    helper().setPowerShutdownPromptPending(true);
     ++g_overlaySessionGen;
   }
   appendOverlayCommands({"overlay_exit power"});

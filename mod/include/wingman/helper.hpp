@@ -167,7 +167,7 @@ struct Config {
   bool askOnce = false;          // WINGMAN_HELPER_ASK_ONCE=1
   bool popupRead = false;        // WINGMAN_HELPER_POPUP_READ=1
   std::string powerEvdevPath = "/dev/input/event0";
-  std::string powerEvdevMatch;
+  std::string powerEvdevMatch = "1:116:1";
 };
 
 struct EvdevEventRecord {
@@ -193,9 +193,14 @@ inline const char* evdevValueName(int32_t value) {
   return "other";
 }
 
+inline constexpr const char* kMeasuredPowerEvdevMatch = "1:116:1";
+
 inline PowerEvdevMatch parsePowerEvdevMatch(const std::string& spec) {
   PowerEvdevMatch m;
-  if (spec.empty()) return m;
+  if (spec.empty() || spec == "off" || spec == "none" ||
+      spec == "disabled" || spec == "0") {
+    return m;
+  }
   size_t c1 = spec.find(':');
   if (c1 == std::string::npos || c1 == 0) return m;
   size_t c2 = spec.find(':', c1 + 1);
@@ -1122,6 +1127,8 @@ class Helper {
 
   bool songOverlayOpen() const { return songOverlayOpen_; }
   void setSongOverlayOpen(bool v) { songOverlayOpen_ = v; }
+  bool powerShutdownPromptPending() const { return powerShutdownPromptPending_; }
+  void setPowerShutdownPromptPending(bool v) { powerShutdownPromptPending_ = v; }
 
   // Locked Piece 3 on-device Song Arrange overlay controls.
   // Returns true when the bytes should be swallowed from stock
@@ -1145,6 +1152,44 @@ class Helper {
           continue;
         }
         if (!songOverlayOpen_) {
+          if (powerShutdownPromptPending_) {
+            swallow = false;
+            if (ch == 0) {
+              if (note == measuredButtonNote("b1")) {
+                // Reopen Song Arrange on B1 release (with or without SHIFT) so
+                // stock gets both press and release to cancel shutdown first.
+                if (!pressed) {
+                  powerShutdownPromptPending_ = false;
+                  songOverlayOpen_ = true;
+                  outCmds.push_back("overlay_open power-cancel-b1");
+                }
+                continue;
+              }
+              if (pressed &&
+                  (note == measuredButtonNote("b3") ||
+                   note == measuredButtonNote("sample") ||
+                   note == measuredButtonNote("seq") ||
+                   note == measuredButtonNote("pad_fx") ||
+                   note == measuredButtonNote("chop") ||
+                   note == measuredButtonNote("sample_select") ||
+                   note == measuredButtonNote("sample_record") ||
+                   note == measuredButtonNote("seq_record"))) {
+                powerShutdownPromptPending_ = false;
+              }
+            } else if (ch == kPadChannel && pressed && shift) {
+              int pad = padForMeasuredNote(note);
+              if (pad == 12) {
+                powerShutdownPromptPending_ = false;
+                continue;
+              }
+              if (pad == 16) {
+                powerShutdownPromptPending_ = false;
+                outCmds.push_back("overlay_exit shift-pad16");
+                continue;
+              }
+            }
+            continue;
+          }
           if (ch == kPadChannel && pressed && shift &&
               padForMeasuredNote(note) == 12) {
             songOverlayOpen_ = true;
@@ -1249,6 +1294,7 @@ class Helper {
 
  private:
   bool songOverlayOpen_ = false;
+  bool powerShutdownPromptPending_ = false;
   struct Held { uint8_t status; int note; int64_t releaseDueMs; };
   Config cfg_;
   std::vector<uint8_t> queue_;

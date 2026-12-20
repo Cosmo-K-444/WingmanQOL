@@ -3682,40 +3682,121 @@ int main() {
         oh.setSongOverlayOpen(false);
       }
 
-      // Scope C Item 2: evdev capture formatting and strict measured-value matching.
+      // Scope C Item 2 (0.3.52): measured power evdev 1:116:1 and B1 No reopen flow.
       {
-        CHECK(!wingman::helper::parsePowerEvdevMatch("").valid,
-              "scope-c: empty power evdev match stays capture-only");
-        CHECK(!wingman::helper::parsePowerEvdevMatch("1:116").valid &&
+        wingman::helper::Config defaultCfg;
+        CHECK(defaultCfg.powerEvdevMatch == "1:116:1",
+              "scope-c-0352: default power evdev match is measured 1:116:1");
+        CHECK(!wingman::helper::parsePowerEvdevMatch("").valid &&
+                  !wingman::helper::parsePowerEvdevMatch("off").valid &&
+                  !wingman::helper::parsePowerEvdevMatch("none").valid &&
+                  !wingman::helper::parsePowerEvdevMatch("disabled").valid &&
+                  !wingman::helper::parsePowerEvdevMatch("1:116").valid &&
                   !wingman::helper::parsePowerEvdevMatch("a:b:c").valid &&
                   !wingman::helper::parsePowerEvdevMatch("1:116:1:0").valid,
-              "scope-c: malformed power evdev match fails closed");
-        auto unconfigured = wingman::helper::parsePowerEvdevMatch("");
-        CHECK(!wingman::helper::evdevMatchesPowerExit(unconfigured, 1, 116, 1),
-              "scope-c: unconfigured match never guesses KEY_POWER 116");
+              "scope-c-0352: empty/disabled/malformed power evdev match fails closed");
 
-        auto m = wingman::helper::parsePowerEvdevMatch("1:200:1");
-        CHECK(m.valid && m.type == 1 && m.code == 200 && m.value == 1,
-              "scope-c: explicit type:code:value parses cleanly");
-        CHECK(wingman::helper::evdevMatchesPowerExit(m, 1, 200, 1) &&
-                  !wingman::helper::evdevMatchesPowerExit(m, 1, 200, 0) &&
-                  !wingman::helper::evdevMatchesPowerExit(m, 1, 201, 1) &&
-                  !wingman::helper::evdevMatchesPowerExit(m, 0, 200, 1),
-              "scope-c: power exit requires exact type, code, and value match");
+        auto measured = wingman::helper::parsePowerEvdevMatch(defaultCfg.powerEvdevMatch);
+        CHECK(measured.valid && measured.type == 1 && measured.code == 116 &&
+                  measured.value == 1,
+              "scope-c-0352: measured 1:116:1 parses cleanly");
+        CHECK(wingman::helper::evdevMatchesPowerExit(measured, 1, 116, 1) &&
+                  !wingman::helper::evdevMatchesPowerExit(measured, 1, 116, 0) &&
+                  !wingman::helper::evdevMatchesPowerExit(measured, 1, 116, 2) &&
+                  !wingman::helper::evdevMatchesPowerExit(measured, 1, 117, 1) &&
+                  !wingman::helper::evdevMatchesPowerExit(measured, 0, 116, 1),
+              "scope-c-0352: power exit matches press 1:116:1 only, ignores release/repeat");
         CHECK(std::string(wingman::helper::evdevValueName(0)) == "release" &&
                   std::string(wingman::helper::evdevValueName(1)) == "press" &&
                   std::string(wingman::helper::evdevValueName(2)) == "repeat" &&
                   std::string(wingman::helper::evdevValueName(9)) == "other",
               "scope-c: evdev value names match press/release/repeat/other");
-        wingman::helper::EvdevEventRecord rec{123, 456, 1, 200, 1};
+        wingman::helper::EvdevEventRecord rec{123, 456, 1, 116, 1};
         std::string line = wingman::helper::formatEvdevCaptureLine("ro", 7, rec, true);
         CHECK(line.find("src=ro") != std::string::npos &&
                   line.find("ev_sec=123") != std::string::npos &&
                   line.find("ev_usec=456") != std::string::npos &&
-                  line.find("type=1 code=200 value=1 kind=press overlay=1") != std::string::npos,
+                  line.find("type=1 code=116 value=1 kind=press overlay=1") != std::string::npos,
               "scope-c: evdev capture line includes timestamp, type, code, value, kind, overlay");
 
-        // Service model: overlay_exit power returns to stock page underneath Song Arrange.
+        // B1 No (plain and SHIFT+B1) reopens Song Arrange on release, passing bytes to stock.
+        wingman::helper::Helper ph(defaultCfg);
+        std::vector<std::string> cmds;
+        uint8_t b1Down[3] = {0x90, 12, 127};
+        uint8_t b1Up[3] = {0x80, 12, 0};
+        uint8_t b3Down[3] = {0x90, 14, 127};
+        uint8_t sDown[3] = {0x90, 49, 127};
+        uint8_t sUp[3] = {0x80, 49, 0};
+        uint8_t p12Down[3] = {0x99, 43, 100};
+        uint8_t p16Down[3] = {0x99, 53, 100};
+        uint8_t knobFxDown[3] = {0x90, 0, 127};
+
+        ph.setPowerShutdownPromptPending(true);
+        CHECK(!ph.feedOverlayControl(b1Down, 3, cmds) &&
+                  ph.powerShutdownPromptPending() && !ph.songOverlayOpen() &&
+                  cmds.empty(),
+              "scope-c-0352: B1 press passes through and keeps reopen pending");
+        CHECK(!ph.feedOverlayControl(b1Up, 3, cmds) &&
+                  !ph.powerShutdownPromptPending() && ph.songOverlayOpen() &&
+                  cmds.size() == 1 && cmds[0] == "overlay_open power-cancel-b1",
+              "scope-c-0352: B1 release passes through and reopens Song Arrange");
+
+        // SHIFT+B1 behaves identically to B1 No.
+        ph.setSongOverlayOpen(false);
+        ph.setPowerShutdownPromptPending(true);
+        ph.feedOverlayControl(sDown, 3, cmds);
+        CHECK(!ph.feedOverlayControl(b1Down, 3, cmds) &&
+                  ph.powerShutdownPromptPending() && !ph.songOverlayOpen(),
+              "scope-c-0352: SHIFT+B1 press passes through and keeps reopen pending");
+        CHECK(!ph.feedOverlayControl(b1Up, 3, cmds) &&
+                  !ph.powerShutdownPromptPending() && ph.songOverlayOpen() &&
+                  cmds.size() == 1 && cmds[0] == "overlay_open power-cancel-b1",
+              "scope-c-0352: SHIFT+B1 release passes through and reopens Song Arrange");
+        ph.feedOverlayControl(sUp, 3, cmds);
+
+        // KNOB FX does NOT clear pending reopen.
+        ph.setSongOverlayOpen(false);
+        ph.setPowerShutdownPromptPending(true);
+        CHECK(!ph.feedOverlayControl(knobFxDown, 3, cmds) &&
+                  ph.powerShutdownPromptPending(),
+              "scope-c-0352: KNOB FX does not clear shutdown-prompt pending");
+
+        // B3 Yes and every mode exit button clear pending reopen so later B1 does not reopen.
+        auto checkClearsPending = [&](uint8_t note, const char* label) {
+          ph.setSongOverlayOpen(false);
+          ph.setPowerShutdownPromptPending(true);
+          uint8_t btn[3] = {0x90, note, 127};
+          CHECK(!ph.feedOverlayControl(btn, 3, cmds) &&
+                    !ph.powerShutdownPromptPending() && !ph.songOverlayOpen(),
+                label);
+          CHECK(!ph.feedOverlayControl(b1Up, 3, cmds) && !ph.songOverlayOpen(),
+                "scope-c-0352: later B1 release stays closed after pending cleared");
+        };
+        checkClearsPending(14, "scope-c-0352: B3 Yes clears pending reopen");
+        checkClearsPending(6, "scope-c-0352: SAMPLE clears pending reopen");
+        checkClearsPending(7, "scope-c-0352: SEQ clears pending reopen");
+        checkClearsPending(1, "scope-c-0352: PAD FX clears pending reopen");
+        checkClearsPending(75, "scope-c-0352: CHOP clears pending reopen");
+        checkClearsPending(36, "scope-c-0352: SAMPLE SELECT clears pending reopen");
+        checkClearsPending(73, "scope-c-0352: SAMPLE RECORD clears pending reopen");
+        checkClearsPending(80, "scope-c-0352: SEQ RECORD clears pending reopen");
+
+        // SHIFT+PAD12 clears pending without reopening; SHIFT+PAD16 clears pending and emits exit.
+        ph.setSongOverlayOpen(false);
+        ph.setPowerShutdownPromptPending(true);
+        ph.feedOverlayControl(sDown, 3, cmds);
+        CHECK(!ph.feedOverlayControl(p12Down, 3, cmds) &&
+                  !ph.powerShutdownPromptPending() && !ph.songOverlayOpen(),
+              "scope-c-0352: SHIFT+PAD12 clears pending reopen and passes through");
+        ph.setPowerShutdownPromptPending(true);
+        CHECK(!ph.feedOverlayControl(p16Down, 3, cmds) &&
+                  !ph.powerShutdownPromptPending() && !ph.songOverlayOpen() &&
+                  cmds.size() == 1 && cmds[0] == "overlay_exit shift-pad16",
+              "scope-c-0352: SHIFT+PAD16 clears pending reopen and passes through");
+        ph.feedOverlayControl(sUp, 3, cmds);
+
+        // Service model: overlay_exit power then overlay_open power-cancel-b1 reopens Song
+        // while preserving stockPage and following Companion back to song.
         fs::path cmdFile = fs::temp_directory_path() / "wingman-scope-c-overlay-cmd";
         fs::remove(cmdFile);
         ::setenv("WINGMAN_OVERLAY_CMD_PATH", cmdFile.string().c_str(), 1);
@@ -3735,7 +3816,16 @@ int main() {
         CHECK(!exitState.find("song")->getBool("overlayOpen") &&
                   exitState.getString("currentPage") == "sample" &&
                   exitState.getString("companionPage") == "sample",
-              "scope-c: overlay_exit power returns to stock page underneath Song Arrange");
+              "scope-c: overlay_exit power shows stock page underneath while prompt open");
+        writeFileAtomic(cmdFile.string(),
+                        "1 overlay_open shift-pad12\n2 overlay_exit power\n3 overlay_open power-cancel-b1\n");
+        psm.syncFromHelperFiles();
+        Json reopenState = psm.toJson();
+        CHECK(reopenState.find("song")->getBool("overlayOpen") &&
+                  reopenState.getString("currentPage") == "song" &&
+                  reopenState.getString("stockPage") == "sample" &&
+                  reopenState.getString("companionPage") == "song",
+              "scope-c-0352: overlay_open power-cancel-b1 reopens Song and keeps stockPage=sample");
         ::unsetenv("WINGMAN_OVERLAY_CMD_PATH");
         fs::remove(cmdFile);
       }
