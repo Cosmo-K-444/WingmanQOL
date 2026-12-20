@@ -1126,6 +1126,7 @@ class Helper {
   }
 
   bool songOverlayOpen() const { return songOverlayOpen_; }
+  bool overlayShiftHeld() const { return surface_.shiftHeldSurface || shiftHeld_; }
   void setSongOverlayOpen(bool v) { songOverlayOpen_ = v; }
   bool powerShutdownPromptPending() const { return powerShutdownPromptPending_; }
   void setPowerShutdownPromptPending(bool v) { powerShutdownPromptPending_ = v; }
@@ -1147,6 +1148,7 @@ class Helper {
         int note = static_cast<int>(e.data1);
         if (ch == 0 && note == kShiftNote) {
           surface_.shiftHeldSurface = pressed;
+          if (songOverlayOpen_) outCmds.push_back(pressed ? "shift_held 1" : "shift_held 0");
           // Never swallow SHIFT release so stock exits SHIFT LED mode back to white.
           if (!pressed) swallow = false;
           continue;

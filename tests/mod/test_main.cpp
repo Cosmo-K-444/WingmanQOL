@@ -3682,6 +3682,26 @@ int main() {
         oh.setSongOverlayOpen(false);
       }
 
+      // SHIFT labels (0.3.53): state round-trip and helper commands.
+      {
+        wingman::overlay::SongOverlayState so; so.open=true; so.shiftHeld=true;
+        wingman::overlay::SongOverlayState parsed;
+        CHECK(wingman::overlay::parseOverlayState(wingman::overlay::serializeOverlayState(so), parsed) && parsed.shiftHeld,
+              "shift-labels: shiftHeld serializes and parses");
+        std::vector<uint8_t> plain(320*240*4,0), shifted(320*240*4,0);
+        so.shiftHeld=false; wingman::overlay::renderSongOverlayRgba(so, plain.data());
+        so.shiftHeld=true; wingman::overlay::renderSongOverlayRgba(so, shifted.data());
+        CHECK(plain != shifted, "shift-labels: SHIFT held renders different labels");
+        wingman::helper::Config oc; wingman::helper::Helper oh(oc); std::vector<std::string> cmds;
+        uint8_t sDown[3]={0x90,49,127}; uint8_t sUp[3]={0x80,49,0}; uint8_t p12[3]={0x99,43,100};
+        oh.feedOverlayControl(sDown,3,cmds); oh.feedOverlayControl(p12,3,cmds); oh.feedOverlayControl(sUp,3,cmds);
+        CHECK(cmds.size()==1 && cmds[0]=="shift_held 0", "shift-labels: SHIFT release emits shift_held 0");
+        oh.feedOverlayControl(sDown,3,cmds);
+        CHECK(cmds.size()==1 && cmds[0]=="shift_held 1" && oh.overlayShiftHeld(), "shift-labels: SHIFT press emits shift_held 1");
+        oh.feedOverlayControl(sUp,3,cmds);
+        CHECK(!oh.overlayShiftHeld(), "shift-labels: SHIFT release clears held state");
+      }
+
       // Scope C Item 2 (0.3.52): measured power evdev 1:116:1 and B1 No reopen flow.
       {
         wingman::helper::Config defaultCfg;

@@ -17,7 +17,7 @@
 
 namespace wingman {
 
-inline const char* kModVersion = "0.3.52";
+inline const char* kModVersion = "0.3.53";
 inline const char* kTargetFirmware = "1.4.0.8";
 inline const char* kModFolderName = "WingmanQOL";
 inline const char* kSidecarExtension = ".wmqol";
@@ -698,6 +698,7 @@ class StateModel {
   int songOverlayBarsAcross_ = 16;
   int songOverlaySelectedTrack_ = 1;
   int songOverlayEditField_ = 0;
+  bool songOverlayShiftHeld_ = false;
   int64_t lastOverlayCmdSeq_ = 0;
   std::string lastHelperLoadedProject_;
   std::string sidecarSyncStatus_ = "none";  // ok | mismatch | missing_fingerprint | damaged | none

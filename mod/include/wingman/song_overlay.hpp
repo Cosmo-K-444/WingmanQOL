@@ -40,6 +40,7 @@ struct SongOverlayState {
   double playheadPos = 0.0;          // 0-based bar + fraction
   int totalBars = 0;
   int editField = 0;                 // 0=sequence, 1=repeats, 2=tempoBpm
+  bool shiftHeld = false;
   std::vector<OverlayStep> steps;
   std::vector<OverlayTrack> tracks;
 };

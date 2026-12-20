@@ -328,9 +328,9 @@ void renderTopAndBottomBars(const SongOverlayState& st, uint8_t* buf) {
   fillRect(buf, 0, 0, 106, 2, green);
   if (st.loopEnabled) fillRect(buf, 107, 0, 106, 2, green);
 
-  std::string b1 = (st.viewMode == "arrange") ? "SONG" : "ARRANGE";
-  std::string b2 = st.loopEnabled ? "LOOP ON" : "LOOP OFF";
-  std::string b3 = "BACK";
+  std::string b1 = st.shiftHeld ? "ADD SEQ" : ((st.viewMode == "arrange") ? "SONG" : "ARRANGE");
+  std::string b2 = st.shiftHeld ? "DUP STEP" : (st.loopEnabled ? "LOOP ON" : "LOOP OFF");
+  std::string b3 = st.shiftHeld ? "DEL STEP" : "BACK";
   drawText(buf, (106 - textWidth(b1, 2)) / 2, 7, b1, white, 2);
   drawText(buf, 107 + (106 - textWidth(b2, 2)) / 2, 7, b2, white, 2);
   drawText(buf, 214 + (106 - textWidth(b3, 2)) / 2, 7, b3, white, 2);
@@ -341,7 +341,7 @@ void renderTopAndBottomBars(const SongOverlayState& st, uint8_t* buf) {
   fillRect(buf, 213, 194, 1, 46, sep);
   drawText(buf, 8, 199, "LOOP FROM", muted, 1);
   drawText(buf, 115, 199, "LOOP STEPS", muted, 1);
-  drawText(buf, 222, 199, "BARS ACROSS", muted, 1);
+  drawText(buf, 222, 199, st.shiftHeld ? "ZOOM" : "BARS ACROSS", muted, 1);
 
   std::string k1Val = "STEP " + std::to_string(st.braceStartStep + 1);
   std::string k2Val = std::to_string(std::max(1, st.braceSteps));
@@ -387,6 +387,7 @@ void renderSongOverlayRgba(const SongOverlayState& st, uint8_t* rgbaOut) {
     status += " " + nm + " X" + std::to_string(s.repeats);
   }
   status += " BAR " + std::to_string(curBar) + " OF " + std::to_string(totalBars);
+  if (st.shiftHeld) status += " MUTE TRACK";
   drawText(rgbaOut, 6, 27, status, white, 1);
 
   if (st.viewMode == "list" || st.viewMode == "edit") {
@@ -580,7 +581,8 @@ std::string serializeOverlayState(const SongOverlayState& st) {
      << "braceSteps=" << st.braceSteps << "\n"
      << "playheadPos=" << st.playheadPos << "\n"
      << "totalBars=" << st.totalBars << "\n"
-     << "editField=" << st.editField << "\n";
+     << "editField=" << st.editField << "\n"
+     << "shiftHeld=" << (st.shiftHeld ? 1 : 0) << "\n";
   for (const auto& sp : st.steps) {
     os << "step=" << sp.id << "|" << sp.sequence << "|" << sp.bars << "|"
        << sp.repeats << "|" << sp.tempoBpm << "|" << sp.name << "|";
@@ -619,6 +621,7 @@ bool parseOverlayState(const std::string& text, SongOverlayState& out) {
     else if (k == "playheadPos") next.playheadPos = std::atof(v.c_str());
     else if (k == "totalBars") next.totalBars = std::atoi(v.c_str());
     else if (k == "editField") next.editField = std::atoi(v.c_str());
+    else if (k == "shiftHeld") next.shiftHeld = (std::atoi(v.c_str()) != 0);
     else if (k == "step") {
       std::vector<std::string> parts;
       size_t pos = 0;

@@ -1217,8 +1217,10 @@ bool refreshOverlayDisplayLocked(uint64_t expectedGen,
     {
       std::lock_guard<std::mutex> lock(g_powerMu);
       openNow = helper().songOverlayOpen();
+      ost.shiftHeld = helper().overlayShiftHeld();
       curGen = g_overlaySessionGen;
     }
+    text += ost.shiftHeld ? "\nshiftHeldLocal=1" : "\nshiftHeldLocal=0";
     if (!openNow || curGen != expectedGen) return true;
     if (!forceRedraw &&
         !wingman::overlay::shouldRedrawOverlayState(

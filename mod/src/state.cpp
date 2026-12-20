@@ -1280,6 +1280,7 @@ void StateModel::writeSongOverlayStateUnlocked() const {
   ost.playheadPos = songPlayheadPos_;
   ost.totalBars = computeSongTotalBarsUnlocked();
   ost.editField = songOverlayEditField_;
+  ost.shiftHeld = songOverlayShiftHeld_;
   ost.selectedStepIdx = 0;
 
   int braceStartStep = 0;
@@ -1357,6 +1358,7 @@ std::string StateModel::buildSongOverlayMirrorBatch(uint64_t since,
     ost.playheadPos = songPlayheadPos_;
     ost.totalBars = computeSongTotalBarsUnlocked();
     ost.editField = songOverlayEditField_;
+    ost.shiftHeld = songOverlayShiftHeld_;
     ost.selectedStepIdx = 0;
 
     int braceStartStep = 0;
@@ -1458,6 +1460,7 @@ void StateModel::exitSongOverlayUnlocked(const std::string& exitArg) {
   // Mirror stock resume is implicit: server stops synthetic Song frame
   // and leases upstream Remote Screen again once overlayOpen is false.
   songOverlayOpen_ = false;
+  songOverlayShiftHeld_ = false;
   std::string targetPage;
   if (exitArg == "shift-pad16") {
     targetPage = "file";
@@ -1507,6 +1510,11 @@ bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
     std::string exitArg;
     is >> exitArg;
     exitSongOverlayUnlocked(exitArg);
+    return true;
+  }
+  if (cmd == "shift_held") {
+    int v = 0; is >> v;
+    songOverlayShiftHeld_ = (v != 0);
     return true;
   }
   if (cmd == "b1_toggle_view") {
