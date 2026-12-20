@@ -51,6 +51,19 @@ void renderSongOverlayRgba(const SongOverlayState& st, uint8_t* rgbaOut);
 std::string serializeOverlayState(const SongOverlayState& st);
 bool parseOverlayState(const std::string& text, SongOverlayState& out);
 
+inline bool shouldRedrawOverlayState(bool overlayOpen,
+                                     uint64_t currentGen,
+                                     uint64_t observedGen,
+                                     bool parsedOpen,
+                                     bool sawOpenInSession,
+                                     const std::string& content,
+                                     const std::string& lastContent) {
+  if (!overlayOpen || currentGen != observedGen) return false;
+  if (content.empty() || content == lastContent) return false;
+  if (sawOpenInSession && !parsedOpen) return false;
+  return true;
+}
+
 struct DisplayBlitResult {
   bool ok = false;
   bool reused = false;

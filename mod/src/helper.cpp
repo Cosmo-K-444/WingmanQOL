@@ -41,6 +41,9 @@ Config configFromEnv() {
   c.modDir = envStr("WINGMAN_MOD_DIR");
   c.askOnce = envFlag("WINGMAN_HELPER_ASK_ONCE");
   c.popupRead = envFlag("WINGMAN_HELPER_POPUP_READ");
+  std::string evPath = envStr("WINGMAN_POWER_EVDEV_PATH");
+  c.powerEvdevPath = evPath.empty() ? "/dev/input/event0" : evPath;
+  c.powerEvdevMatch = envStr("WINGMAN_POWER_EVDEV_MATCH");
   return c;
 }
 }  // namespace wingman::helper

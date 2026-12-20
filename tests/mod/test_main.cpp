@@ -3626,6 +3626,119 @@ int main() {
       std::vector<uint8_t> rgba(320 * 240 * 4, 0);
       wingman::overlay::renderSongOverlayRgba(ost, rgba.data());
       CHECK(rgba[0] != 0 || rgba[1] != 0 || rgba[2] != 0, "overlay: 320x240 RGBA renders non-empty pixels");
+
+      // Scope C Item 1: encoder CW/CCW first-event passthrough and watcher redraw gating.
+      {
+        wingman::helper::Config oc;
+        wingman::helper::Helper oh(oc);
+        std::vector<std::string> cmds;
+        uint8_t sDown[3] = {0x90, 49, 127};
+        uint8_t sUp[3] = {0x80, 49, 0};
+        uint8_t p12[3] = {0x99, 43, 100};
+        uint8_t encCw[3] = {0xB0, 100, 1};
+        uint8_t encCcw[3] = {0xB0, 100, 127};
+        oh.feedOverlayControl(sDown, 3, cmds);
+        CHECK(oh.feedOverlayControl(p12, 3, cmds) && oh.songOverlayOpen() &&
+                  cmds.size() == 1 && cmds[0] == "overlay_open shift-pad12",
+              "scope-c: SHIFT+PAD12 opens Song Arrange");
+        oh.feedOverlayControl(sUp, 3, cmds);
+        CHECK(oh.feedOverlayControl(encCw, 3, cmds) &&
+                  cmds.size() == 1 && cmds[0] == "encoder_step 1",
+              "scope-c: first encoder CW turn emits encoder_step 1 without discard");
+        CHECK(oh.feedOverlayControl(encCcw, 3, cmds) &&
+                  cmds.size() == 1 && cmds[0] == "encoder_step -1",
+              "scope-c: encoder CCW turn emits encoder_step -1");
+        oh.feedOverlayControl(sDown, 3, cmds);
+        CHECK(oh.feedOverlayControl(encCw, 3, cmds) &&
+                  cmds.size() == 1 && cmds[0] == "shift_encoder_zoom 1",
+              "scope-c: SHIFT+encoder CW emits shift_encoder_zoom 1");
+        CHECK(oh.feedOverlayControl(encCcw, 3, cmds) &&
+                  cmds.size() == 1 && cmds[0] == "shift_encoder_zoom -1",
+              "scope-c: SHIFT+encoder CCW emits shift_encoder_zoom -1");
+        oh.feedOverlayControl(sUp, 3, cmds);
+
+        // Watcher redraw rules: new service state triggers redraw without second input,
+        // unchanged state skips, exit/gen mismatch never repaints Song Arrange.
+        CHECK(wingman::overlay::shouldRedrawOverlayState(
+                  true, 2, 2, true, true, "open=1\nselectedStep=1\n",
+                  "open=1\nselectedStep=0\n"),
+              "scope-c: watcher redraws when overlay state changes without second input");
+        CHECK(!wingman::overlay::shouldRedrawOverlayState(
+                  true, 2, 2, true, true, "open=1\nselectedStep=1\n",
+                  "open=1\nselectedStep=1\n"),
+              "scope-c: watcher skips unchanged overlay state");
+        CHECK(!wingman::overlay::shouldRedrawOverlayState(
+                  false, 3, 2, true, true, "open=1\nselectedStep=1\n",
+                  "open=1\nselectedStep=0\n"),
+              "scope-c: watcher refuses redraw after exit");
+        CHECK(!wingman::overlay::shouldRedrawOverlayState(
+                  true, 4, 2, true, true, "open=1\nselectedStep=1\n",
+                  "open=1\nselectedStep=0\n"),
+              "scope-c: watcher refuses stale session generation redraw");
+        CHECK(!wingman::overlay::shouldRedrawOverlayState(
+                  true, 2, 2, false, true, "open=0\nselectedStep=1\n",
+                  "open=1\nselectedStep=1\n"),
+              "scope-c: watcher ignores open=0 after open=1 in same session");
+        oh.setSongOverlayOpen(false);
+      }
+
+      // Scope C Item 2: evdev capture formatting and strict measured-value matching.
+      {
+        CHECK(!wingman::helper::parsePowerEvdevMatch("").valid,
+              "scope-c: empty power evdev match stays capture-only");
+        CHECK(!wingman::helper::parsePowerEvdevMatch("1:116").valid &&
+                  !wingman::helper::parsePowerEvdevMatch("a:b:c").valid &&
+                  !wingman::helper::parsePowerEvdevMatch("1:116:1:0").valid,
+              "scope-c: malformed power evdev match fails closed");
+        auto unconfigured = wingman::helper::parsePowerEvdevMatch("");
+        CHECK(!wingman::helper::evdevMatchesPowerExit(unconfigured, 1, 116, 1),
+              "scope-c: unconfigured match never guesses KEY_POWER 116");
+
+        auto m = wingman::helper::parsePowerEvdevMatch("1:200:1");
+        CHECK(m.valid && m.type == 1 && m.code == 200 && m.value == 1,
+              "scope-c: explicit type:code:value parses cleanly");
+        CHECK(wingman::helper::evdevMatchesPowerExit(m, 1, 200, 1) &&
+                  !wingman::helper::evdevMatchesPowerExit(m, 1, 200, 0) &&
+                  !wingman::helper::evdevMatchesPowerExit(m, 1, 201, 1) &&
+                  !wingman::helper::evdevMatchesPowerExit(m, 0, 200, 1),
+              "scope-c: power exit requires exact type, code, and value match");
+        CHECK(std::string(wingman::helper::evdevValueName(0)) == "release" &&
+                  std::string(wingman::helper::evdevValueName(1)) == "press" &&
+                  std::string(wingman::helper::evdevValueName(2)) == "repeat" &&
+                  std::string(wingman::helper::evdevValueName(9)) == "other",
+              "scope-c: evdev value names match press/release/repeat/other");
+        wingman::helper::EvdevEventRecord rec{123, 456, 1, 200, 1};
+        std::string line = wingman::helper::formatEvdevCaptureLine("ro", 7, rec, true);
+        CHECK(line.find("src=ro") != std::string::npos &&
+                  line.find("ev_sec=123") != std::string::npos &&
+                  line.find("ev_usec=456") != std::string::npos &&
+                  line.find("type=1 code=200 value=1 kind=press overlay=1") != std::string::npos,
+              "scope-c: evdev capture line includes timestamp, type, code, value, kind, overlay");
+
+        // Service model: overlay_exit power returns to stock page underneath Song Arrange.
+        fs::path cmdFile = fs::temp_directory_path() / "wingman-scope-c-overlay-cmd";
+        fs::remove(cmdFile);
+        ::setenv("WINGMAN_OVERLAY_CMD_PATH", cmdFile.string().c_str(), 1);
+        StateModel psm;
+        runCmd(psm, "{\"command\":\"set_mpc_page\",\"page\":\"sample\",\"origin\":\"mpc\"}");
+        writeFileAtomic(cmdFile.string(), "1 overlay_open shift-pad12\n");
+        psm.syncFromHelperFiles();
+        Json openState = psm.toJson();
+        CHECK(openState.find("song")->getBool("overlayOpen") &&
+                  openState.getString("currentPage") == "song" &&
+                  openState.getString("stockPage") == "sample" &&
+                  openState.getString("companionPage") == "song",
+              "scope-c: Song open keeps stockPage=sample and follows to song");
+        writeFileAtomic(cmdFile.string(), "1 overlay_open shift-pad12\n2 overlay_exit power\n");
+        psm.syncFromHelperFiles();
+        Json exitState = psm.toJson();
+        CHECK(!exitState.find("song")->getBool("overlayOpen") &&
+                  exitState.getString("currentPage") == "sample" &&
+                  exitState.getString("companionPage") == "sample",
+              "scope-c: overlay_exit power returns to stock page underneath Song Arrange");
+        ::unsetenv("WINGMAN_OVERLAY_CMD_PATH");
+        fs::remove(cmdFile);
+      }
     }
 
     // Item 3: Project .xpj load auto-parses sequences & song and loads .wmqol sidecar

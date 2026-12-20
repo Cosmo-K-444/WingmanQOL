@@ -166,7 +166,112 @@ struct Config {
                                  // <card>/autorun/WingmanQOL
   bool askOnce = false;          // WINGMAN_HELPER_ASK_ONCE=1
   bool popupRead = false;        // WINGMAN_HELPER_POPUP_READ=1
+  std::string powerEvdevPath = "/dev/input/event0";
+  std::string powerEvdevMatch;
 };
+
+struct EvdevEventRecord {
+  uint64_t tvSec = 0;
+  uint64_t tvUsec = 0;
+  uint16_t type = 0;
+  uint16_t code = 0;
+  int32_t value = 0;
+};
+static_assert(sizeof(EvdevEventRecord) == 24, "LP64 input_event layout");
+
+struct PowerEvdevMatch {
+  bool valid = false;
+  uint16_t type = 0;
+  uint16_t code = 0;
+  int32_t value = 0;
+};
+
+inline const char* evdevValueName(int32_t value) {
+  if (value == 0) return "release";
+  if (value == 1) return "press";
+  if (value == 2) return "repeat";
+  return "other";
+}
+
+inline PowerEvdevMatch parsePowerEvdevMatch(const std::string& spec) {
+  PowerEvdevMatch m;
+  if (spec.empty()) return m;
+  size_t c1 = spec.find(':');
+  if (c1 == std::string::npos || c1 == 0) return m;
+  size_t c2 = spec.find(':', c1 + 1);
+  if (c2 == std::string::npos || c2 == c1 + 1 || c2 + 1 >= spec.size()) return m;
+  if (spec.find(':', c2 + 1) != std::string::npos) return m;
+  auto parseUint = [](const std::string& s, uint32_t maxVal, uint32_t& out) -> bool {
+    if (s.empty()) return false;
+    uint64_t v = 0;
+    for (char ch : s) {
+      if (ch < '0' || ch > '9') return false;
+      v = v * 10 + static_cast<uint64_t>(ch - '0');
+      if (v > maxVal) return false;
+    }
+    out = static_cast<uint32_t>(v);
+    return true;
+  };
+  auto parseInt = [](const std::string& s, int32_t& out) -> bool {
+    if (s.empty()) return false;
+    size_t i = 0;
+    bool neg = false;
+    if (s[0] == '-') {
+      neg = true;
+      i = 1;
+      if (i >= s.size()) return false;
+    }
+    uint64_t v = 0;
+    for (; i < s.size(); ++i) {
+      char ch = s[i];
+      if (ch < '0' || ch > '9') return false;
+      v = v * 10 + static_cast<uint64_t>(ch - '0');
+      if ((!neg && v > 2147483647ULL) || (neg && v > 2147483648ULL)) return false;
+    }
+    out = neg ? static_cast<int32_t>(-static_cast<int64_t>(v))
+              : static_cast<int32_t>(v);
+    return true;
+  };
+  uint32_t t = 0;
+  uint32_t c = 0;
+  int32_t v = 0;
+  if (!parseUint(spec.substr(0, c1), 65535u, t)) return m;
+  if (!parseUint(spec.substr(c1 + 1, c2 - c1 - 1), 65535u, c)) return m;
+  if (!parseInt(spec.substr(c2 + 1), v)) return m;
+  m.valid = true;
+  m.type = static_cast<uint16_t>(t);
+  m.code = static_cast<uint16_t>(c);
+  m.value = v;
+  return m;
+}
+
+inline bool evdevMatchesPowerExit(const PowerEvdevMatch& match,
+                                  uint16_t type,
+                                  uint16_t code,
+                                  int32_t value) {
+  return match.valid && match.type == type &&
+         match.code == code && match.value == value;
+}
+
+inline std::string formatEvdevCaptureLine(const char* src,
+                                          int fd,
+                                          const EvdevEventRecord& ev,
+                                          bool overlayOpen) {
+  char buf[192];
+  std::snprintf(buf, sizeof(buf),
+                "evdev src=%s fd=%d ev_sec=%llu ev_usec=%llu "
+                "type=%u code=%u value=%d kind=%s overlay=%d",
+                src ? src : "unknown",
+                fd,
+                static_cast<unsigned long long>(ev.tvSec),
+                static_cast<unsigned long long>(ev.tvUsec),
+                static_cast<unsigned>(ev.type),
+                static_cast<unsigned>(ev.code),
+                ev.value,
+                evdevValueName(ev.value),
+                overlayOpen ? 1 : 0);
+  return std::string(buf);
+}
 
 // Ask-once arming: supervisor env flag AND exact firmware
 // fingerprint. Ask-once additionally needs the card root,

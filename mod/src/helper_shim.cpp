@@ -63,11 +63,16 @@
 #include <time.h>
 #include <unistd.h>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <mutex>
 #include <thread>
 #include <set>
 #include <string>
 #include <vector>
+#if defined(__linux__)
+#include <linux/input.h>
+#endif
 
 namespace {
 using ReadFn = ssize_t (*)(int, void*, size_t);
@@ -81,6 +86,9 @@ using CloseFn = int (*)(int);
 
 std::mutex g_mu;
 std::set<int> g_surfaceFds;
+std::mutex g_evdevMu;
+std::set<int> g_evdevFds;
+std::atomic<bool> g_evdevHookSeen{false};
 wingman::helper::Helper* g_helper = nullptr;
 thread_local bool g_inHook = false;
 
@@ -172,6 +180,17 @@ int64_t nowNs() {
 // each other in a single-slot file before the helper polls.
 void plainLog(const std::string& msg);
 void logPowerTag(const std::string& tag);
+std::mutex g_powerMu;
+std::mutex g_overlayIoMu;
+std::mutex g_overlayCmdMu;
+std::mutex g_overlayCvMu;
+std::condition_variable g_overlayCv;
+std::atomic<bool> g_overlayWatcherStarted{false};
+uint64_t g_overlaySessionGen = 0;
+std::string g_lastRenderedOverlayText;
+bool g_overlaySawOpenInSession = false;
+void appendOverlayCommands(const std::vector<std::string>& cmds);
+void restoreOverlayDisplayLocked(const char* reason);
 int64_t g_lastTriggerSeq = 0;
 off_t g_triggerOffset = 0;
 bool g_triggerOffsetKnown = false;
@@ -275,8 +294,15 @@ void checkTrigger() {
       } else if (words[0] == "surface" && words.size() >= 3 &&
                  words[2] == "overlay_exit") {
         std::string reason = words.size() >= 4 ? words[3] : "follow";
-        h.setSongOverlayOpen(false);
-        wingman::overlay::restoreStockDisplay(reason.c_str());
+        {
+          std::lock_guard<std::mutex> lock(g_powerMu);
+          h.setSongOverlayOpen(false);
+          ++g_overlaySessionGen;
+        }
+        {
+          std::lock_guard<std::mutex> ioLock(g_overlayIoMu);
+          restoreOverlayDisplayLocked(reason.c_str());
+        }
         plainLog("overlay exit reason=" + reason + " suppression=off");
       } else if (words[0] == "surface" && words.size() >= 5 &&
                  words[2] == "pad") {
@@ -960,7 +986,6 @@ __attribute__((constructor)) void popupReadInit() {
 
 // ---- Live surface snapshot telemetry ----
 // Serialises surface state access (read/write threads).
-std::mutex g_powerMu;
 std::mutex g_surfaceFlushMu;
 int64_t g_lastSurfaceSeq = -1;
 int64_t g_lastSurfaceFlushMs = 0;
@@ -1130,43 +1155,140 @@ void noteProjectOpen(int fd, const char* path) {
   } catch (...) {}
 }
 
-bool refreshOverlayDisplay(std::string* errOut = nullptr) {
+std::string readOverlayStateFile() {
+  const char* env = getenv("WINGMAN_SONG_OVERLAY_STATE_PATH");
+  std::string statePath = (env && *env) ? env : "/tmp/wingman-song-overlay-state";
+  auto realOpen = realFn<OpenFn>("open");
+  auto realRead = realFn<ReadFn>("read");
+  auto realClose = realFn<CloseFn>("close");
+  int sfd = realOpen(statePath.c_str(), O_RDONLY);
+  if (sfd < 0) return "";
+  std::string text;
+  char buf[1024];
+  ssize_t n;
+  while ((n = realRead(sfd, buf, sizeof(buf))) > 0)
+    text.append(buf, static_cast<size_t>(n));
+  realClose(sfd);
+  return text;
+}
+
+void appendOverlayCommands(const std::vector<std::string>& cmds) {
+  if (cmds.empty()) return;
+  std::lock_guard<std::mutex> cmdLock(g_overlayCmdMu);
+  const char* env = getenv("WINGMAN_OVERLAY_CMD_PATH");
+  std::string cmdPath = (env && *env) ? env : "/tmp/wingman-overlay-cmd";
+  auto realOpen = realFn<OpenFn>("open");
+  auto realWrite = realFn<WriteFn>("write");
+  auto realClose = realFn<CloseFn>("close");
+  int cfd = realOpen(cmdPath.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+  if (cfd < 0) return;
+  std::string out;
+  for (const auto& c : cmds) {
+    ++g_overlayCmdSeq;
+    out += std::to_string(g_overlayCmdSeq) + " " + c + "\n";
+  }
+  realWrite(cfd, out.data(), out.size());
+  realClose(cfd);
+}
+
+void restoreOverlayDisplayLocked(const char* reason) {
+  g_lastRenderedOverlayText.clear();
+  g_overlaySawOpenInSession = false;
+  wingman::overlay::restoreStockDisplay(reason);
+}
+
+bool refreshOverlayDisplayLocked(uint64_t expectedGen,
+                                 bool forceRedraw,
+                                 std::string* errOut = nullptr) {
   try {
-    const char* env = getenv("WINGMAN_SONG_OVERLAY_STATE_PATH");
-    std::string statePath = (env && *env) ? env : "/tmp/wingman-song-overlay-state";
-    auto realOpen = realFn<OpenFn>("open");
-    auto realRead = realFn<ReadFn>("read");
-    auto realClose = realFn<CloseFn>("close");
-    int sfd = realOpen(statePath.c_str(), O_RDONLY);
-    if (sfd < 0) {
+    std::string text = readOverlayStateFile();
+    if (text.empty()) {
       if (errOut) *errOut = "overlay state file unreadable";
       return false;
     }
-    std::string text;
-    char buf[1024];
-    ssize_t n;
-    while ((n = realRead(sfd, buf, sizeof(buf))) > 0)
-      text.append(buf, static_cast<size_t>(n));
-    realClose(sfd);
     wingman::overlay::SongOverlayState ost;
     if (!wingman::overlay::parseOverlayState(text, ost)) {
       if (errOut) *errOut = "overlay state parse failed";
       return false;
     }
+    bool openNow = false;
+    uint64_t curGen = 0;
+    {
+      std::lock_guard<std::mutex> lock(g_powerMu);
+      openNow = helper().songOverlayOpen();
+      curGen = g_overlaySessionGen;
+    }
+    if (!openNow || curGen != expectedGen) return true;
+    if (!forceRedraw &&
+        !wingman::overlay::shouldRedrawOverlayState(
+            openNow, curGen, expectedGen, ost.open,
+            g_overlaySawOpenInSession, text, g_lastRenderedOverlayText)) {
+      return true;
+    }
     std::vector<uint8_t> rgba(
         static_cast<size_t>(wingman::overlay::kWidth) *
         static_cast<size_t>(wingman::overlay::kHeight) * 4u, 0);
     wingman::overlay::renderSongOverlayRgba(ost, rgba.data());
+    {
+      std::lock_guard<std::mutex> lock(g_powerMu);
+      openNow = helper().songOverlayOpen();
+      curGen = g_overlaySessionGen;
+    }
+    if (!openNow || curGen != expectedGen) return true;
     wingman::overlay::DisplayBlitResult dres;
     if (!wingman::overlay::blitRgbaToDisplay(rgba.data(), &dres)) {
       if (errOut) *errOut = dres.error.empty() ? "display blit failed" : dres.error;
       return false;
     }
+    g_lastRenderedOverlayText = std::move(text);
+    if (ost.open) g_overlaySawOpenInSession = true;
     return true;
   } catch (...) {
     if (errOut) *errOut = "overlay display exception";
     return false;
   }
+}
+
+void overlayWatchThread() {
+  g_inHook = true;
+  for (;;) {
+    bool openNow = false;
+    uint64_t sessionGen = 0;
+    {
+      std::lock_guard<std::mutex> lock(g_powerMu);
+      openNow = helper().songOverlayOpen();
+      sessionGen = g_overlaySessionGen;
+    }
+    if (!openNow) {
+      std::unique_lock<std::mutex> cvLock(g_overlayCvMu);
+      g_overlayCv.wait_for(cvLock, std::chrono::milliseconds(200), [&] {
+        std::lock_guard<std::mutex> lock(g_powerMu);
+        return helper().songOverlayOpen();
+      });
+      continue;
+    }
+    {
+      std::lock_guard<std::mutex> ioLock(g_overlayIoMu);
+      (void)refreshOverlayDisplayLocked(sessionGen, false, nullptr);
+    }
+    std::unique_lock<std::mutex> cvLock(g_overlayCvMu);
+    g_overlayCv.wait_for(cvLock, std::chrono::milliseconds(20));
+  }
+}
+
+void ensureOverlayWatcherStarted() {
+  bool expected = false;
+  if (g_overlayWatcherStarted.compare_exchange_strong(expected, true)) {
+    try {
+      std::thread(overlayWatchThread).detach();
+    } catch (...) {
+      g_overlayWatcherStarted.store(false);
+    }
+  }
+}
+
+void notifyOverlayWatcher() {
+  g_overlayCv.notify_all();
 }
 
 bool handleOverlayRx(const uint8_t* data, size_t len) {
@@ -1181,60 +1303,237 @@ bool handleOverlayRx(const uint8_t* data, size_t len) {
     bool overlayNowOpen = false;
     bool justOpened = false;
     bool wasOpen = false;
+    bool exiting = false;
+    uint64_t sessionGen = 0;
+    std::string exitReason;
     {
       std::lock_guard<std::mutex> lock(g_powerMu);
       wasOpen = helper().songOverlayOpen();
       swallow = helper().feedOverlayControl(data, len, cmds);
       overlayNowOpen = helper().songOverlayOpen();
       justOpened = (!wasOpen && overlayNowOpen);
+      for (const auto& c : cmds) {
+        if (c.rfind("overlay_exit ", 0) == 0) exitReason = c.substr(13);
+        else if (c == "overlay_exit") exitReason = "exit";
+      }
+      exiting = (!exitReason.empty() || (wasOpen && !overlayNowOpen));
+      if (justOpened || exiting) {
+        ++g_overlaySessionGen;
+      }
+      sessionGen = g_overlaySessionGen;
     }
-    std::string exitReason;
-    for (const auto& c : cmds) {
-      if (c.rfind("overlay_exit ", 0) == 0) exitReason = c.substr(13);
-      else if (c == "overlay_exit") exitReason = "exit";
-    }
-    if (!exitReason.empty() || (wasOpen && !overlayNowOpen)) {
+    // Append commands before any redraw so the service receives every input
+    // immediately and writes the updated overlay state for the watcher thread.
+    appendOverlayCommands(cmds);
+    if (exiting) {
       if (exitReason.empty()) exitReason = "exit";
-      wingman::overlay::restoreStockDisplay(exitReason.c_str());
+      {
+        std::lock_guard<std::mutex> ioLock(g_overlayIoMu);
+        restoreOverlayDisplayLocked(exitReason.c_str());
+      }
       plainLog("overlay exit reason=" + exitReason + " suppression=off");
-    }
-    if (overlayNowOpen) {
+      notifyOverlayWatcher();
+    } else if (justOpened) {
+      ensureOverlayWatcherStarted();
       std::string dispErr;
-      if (!refreshOverlayDisplay(&dispErr)) {
+      bool blitOk = false;
+      {
+        std::lock_guard<std::mutex> ioLock(g_overlayIoMu);
+        g_lastRenderedOverlayText.clear();
+        g_overlaySawOpenInSession = false;
+        blitOk = refreshOverlayDisplayLocked(sessionGen, true, &dispErr);
+      }
+      if (!blitOk) {
         // Fail safe: clear suppression, never swallow buttons, no retry loop.
         {
           std::lock_guard<std::mutex> lock(g_powerMu);
           helper().setSongOverlayOpen(false);
+          ++g_overlaySessionGen;
         }
-        wingman::overlay::restoreStockDisplay("display-error");
+        {
+          std::lock_guard<std::mutex> ioLock(g_overlayIoMu);
+          restoreOverlayDisplayLocked("display-error");
+        }
         plainLog("overlay exit reason=display-error suppression=off");
         swallow = false;
         overlayNowOpen = false;
-        cmds.push_back("overlay_error " + dispErr);
-        if (!justOpened) cmds.push_back("overlay_exit display-error");
+        std::vector<std::string> errCmds;
+        errCmds.push_back("overlay_error " + dispErr);
+        appendOverlayCommands(errCmds);
       }
-    }
-    if (!cmds.empty()) {
-      const char* env = getenv("WINGMAN_OVERLAY_CMD_PATH");
-      std::string cmdPath = (env && *env) ? env : "/tmp/wingman-overlay-cmd";
-      auto realOpen = realFn<OpenFn>("open");
-      auto realWrite = realFn<WriteFn>("write");
-      auto realClose = realFn<CloseFn>("close");
-      int cfd = realOpen(cmdPath.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
-      if (cfd >= 0) {
-        std::string out;
-        for (const auto& c : cmds) {
-          ++g_overlayCmdSeq;
-          out += std::to_string(g_overlayCmdSeq) + " " + c + "\n";
-        }
-        realWrite(cfd, out.data(), out.size());
-        realClose(cfd);
-      }
+      notifyOverlayWatcher();
+    } else if (overlayNowOpen) {
+      ensureOverlayWatcherStarted();
+      notifyOverlayWatcher();
     }
     return swallow;
   } catch (...) {
     return false;
   }
+}
+
+struct PowerEvdevCfg {
+  std::string path;
+  wingman::helper::PowerEvdevMatch match;
+  bool capture = false;
+};
+
+const PowerEvdevCfg& powerEvdevCfg() {
+  static const PowerEvdevCfg c = [] {
+    PowerEvdevCfg out;
+    wingman::helper::Config hc = wingman::helper::configFromEnv();
+    out.path = hc.powerEvdevPath.empty() ? "/dev/input/event0" : hc.powerEvdevPath;
+    out.match = wingman::helper::parsePowerEvdevMatch(hc.powerEvdevMatch);
+    out.capture = hc.capture;
+    return out;
+  }();
+  return c;
+}
+
+bool isEvdevPath(const char* path) {
+  if (!path || !*path) return false;
+  return powerEvdevCfg().path == path;
+}
+
+bool isEvdev(int fd) {
+  std::lock_guard<std::mutex> lock(g_evdevMu);
+  return g_evdevFds.count(fd) != 0;
+}
+
+void trackEvdev(int fd, const char* path) {
+  try {
+    if (fd >= 0 && isEvdevPath(path)) {
+      {
+        std::lock_guard<std::mutex> lock(g_evdevMu);
+        g_evdevFds.insert(fd);
+      }
+      plainLog(std::string("evdev open fd=") + std::to_string(fd) +
+               " path=" + path + " grab=never");
+    }
+  } catch (...) {}
+}
+
+void triggerPowerOverlayExit(const wingman::helper::EvdevEventRecord& ev) {
+  bool wasOpen = false;
+  {
+    std::lock_guard<std::mutex> lock(g_powerMu);
+    wasOpen = helper().songOverlayOpen();
+    if (!wasOpen) return;
+    helper().setSongOverlayOpen(false);
+    ++g_overlaySessionGen;
+  }
+  appendOverlayCommands({"overlay_exit power"});
+  {
+    std::lock_guard<std::mutex> ioLock(g_overlayIoMu);
+    restoreOverlayDisplayLocked("power");
+  }
+  notifyOverlayWatcher();
+  char buf[128];
+  std::snprintf(buf, sizeof(buf),
+                "overlay exit reason=power suppression=off evdev=%u:%u:%d",
+                static_cast<unsigned>(ev.type),
+                static_cast<unsigned>(ev.code),
+                ev.value);
+  plainLog(buf);
+}
+
+void processEvdevBytes(const char* src, int fd, const uint8_t* data, size_t len) {
+  if (!data || len == 0) return;
+  try {
+#if defined(__linux__)
+    const size_t recSize = sizeof(struct input_event);
+    const PowerEvdevCfg& pcfg = powerEvdevCfg();
+    for (size_t off = 0; off + recSize <= len; off += recSize) {
+      struct input_event raw{};
+      memcpy(&raw, data + off, recSize);
+      wingman::helper::EvdevEventRecord ev;
+      ev.tvSec = static_cast<uint64_t>(raw.time.tv_sec);
+      ev.tvUsec = static_cast<uint64_t>(raw.time.tv_usec);
+      ev.type = static_cast<uint16_t>(raw.type);
+      ev.code = static_cast<uint16_t>(raw.code);
+      ev.value = static_cast<int32_t>(raw.value);
+      bool overlayOpen = false;
+      {
+        std::lock_guard<std::mutex> lock(g_powerMu);
+        overlayOpen = helper().songOverlayOpen();
+      }
+      plainLog(wingman::helper::formatEvdevCaptureLine(src, fd, ev, overlayOpen));
+      if (wingman::helper::evdevMatchesPowerExit(
+              pcfg.match, ev.type, ev.code, ev.value)) {
+        triggerPowerOverlayExit(ev);
+      }
+    }
+#else
+    (void)src; (void)fd; (void)data; (void)len;
+#endif
+  } catch (...) {}
+}
+
+void powerEvdevWatchThread() {
+  g_inHook = true;
+#if defined(__linux__)
+  const PowerEvdevCfg& pcfg = powerEvdevCfg();
+  char initMsg[256];
+  if (pcfg.match.valid) {
+    std::snprintf(initMsg, sizeof(initMsg),
+                  "power-evdev init path=%s match=%u:%u:%d mode=armed grab=never",
+                  pcfg.path.c_str(),
+                  static_cast<unsigned>(pcfg.match.type),
+                  static_cast<unsigned>(pcfg.match.code),
+                  pcfg.match.value);
+  } else {
+    std::snprintf(initMsg, sizeof(initMsg),
+                  "power-evdev init path=%s match=none mode=capture-only grab=never",
+                  pcfg.path.c_str());
+  }
+  plainLog(initMsg);
+  auto realOpen = realFn<OpenFn>("open");
+  auto realRead = realFn<ReadFn>("read");
+  auto realClose = realFn<CloseFn>("close");
+  int fd = -1;
+  uint8_t buf[sizeof(struct input_event) * 8];
+  for (;;) {
+    if (fd < 0) {
+      fd = realOpen(pcfg.path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+      if (fd < 0) {
+        struct timespec pause{0, 500 * 1000 * 1000};
+        nanosleep(&pause, nullptr);
+        continue;
+      }
+      plainLog(std::string("evdev ro-open fd=") + std::to_string(fd) +
+               " path=" + pcfg.path + " grab=never");
+    }
+    struct pollfd pfd{};
+    pfd.fd = fd;
+    pfd.events = POLLIN;
+    auto realPoll = realFn<PollFn>("poll");
+    int pr = realPoll(&pfd, 1, 200);
+    if (pr < 0) {
+      if (errno == EINTR) continue;
+      realClose(fd);
+      fd = -1;
+      continue;
+    }
+    if (pr == 0) continue;
+    ssize_t n = realRead(fd, buf, sizeof(buf));
+    if (n > 0) {
+      if (!g_evdevHookSeen.load(std::memory_order_acquire)) {
+        processEvdevBytes("ro", fd, buf, static_cast<size_t>(n));
+      }
+    } else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+      realClose(fd);
+      fd = -1;
+    }
+  }
+#endif
+}
+
+__attribute__((constructor)) void powerEvdevInit() {
+  try {
+    const PowerEvdevCfg& pcfg = powerEvdevCfg();
+    if (!pcfg.capture && !pcfg.match.valid) return;
+    std::thread(powerEvdevWatchThread).detach();
+  } catch (...) {}
 }
 
 }  // namespace
@@ -1266,6 +1565,7 @@ int open(const char* path, int flags, ...) {
   int fd = (flags & (O_CREAT | O_TMPFILE)) ? real(path, flags, mode)
                                            : real(path, flags);
   trackSurface(fd, path);
+  trackEvdev(fd, path);
   noteProjectOpen(fd, path);
   return fd;
 }
@@ -1280,6 +1580,7 @@ int openat(int dirfd, const char* path, int flags, ...) {
   int fd = (flags & (O_CREAT | O_TMPFILE)) ? real(dirfd, path, flags, mode)
                                            : real(dirfd, path, flags);
   trackSurface(fd, path);
+  trackEvdev(fd, path);
   noteProjectOpen(fd, path);
   return fd;
 }
@@ -1296,6 +1597,7 @@ int open64(const char* path, int flags, ...) {
   int fd = (flags & (O_CREAT | O_TMPFILE)) ? real(path, flags, mode)
                                            : real(path, flags);
   trackSurface(fd, path);
+  trackEvdev(fd, path);
   noteProjectOpen(fd, path);
   return fd;
 }
@@ -1309,6 +1611,7 @@ int openat64(int dirfd, const char* path, int flags, ...) {
   int fd = (flags & (O_CREAT | O_TMPFILE)) ? real(dirfd, path, flags, mode)
                                            : real(dirfd, path, flags);
   trackSurface(fd, path);
+  trackEvdev(fd, path);
   noteProjectOpen(fd, path);
   return fd;
 }
@@ -1316,6 +1619,7 @@ int __open_2(const char* path, int flags) {
   if (askOnceHide(path, AT_FDCWD)) { errno = ENOENT; return -1; }
   int fd = realFn<OpenFn>("__open_2")(path, flags);
   trackSurface(fd, path);
+  trackEvdev(fd, path);
   noteProjectOpen(fd, path);
   return fd;
 }
@@ -1323,6 +1627,7 @@ int __open64_2(const char* path, int flags) {
   if (askOnceHide(path, AT_FDCWD)) { errno = ENOENT; return -1; }
   int fd = realFn<OpenFn>("__open64_2")(path, flags);
   trackSurface(fd, path);
+  trackEvdev(fd, path);
   noteProjectOpen(fd, path);
   return fd;
 }
@@ -1330,6 +1635,7 @@ int __openat_2(int dirfd, const char* path, int flags) {
   if (askOnceHide(path, dirfd)) { errno = ENOENT; return -1; }
   int fd = realFn<OpenatFn>("__openat_2")(dirfd, path, flags);
   trackSurface(fd, path);
+  trackEvdev(fd, path);
   noteProjectOpen(fd, path);
   return fd;
 }
@@ -1337,6 +1643,7 @@ int __openat64_2(int dirfd, const char* path, int flags) {
   if (askOnceHide(path, dirfd)) { errno = ENOENT; return -1; }
   int fd = realFn<OpenatFn>("__openat64_2")(dirfd, path, flags);
   trackSurface(fd, path);
+  trackEvdev(fd, path);
   noteProjectOpen(fd, path);
   return fd;
 }
@@ -1438,9 +1745,17 @@ FILE* fopen64(const char* path, const char* mode) {
 int close(int fd) {
   try {
     bool wasSurface = false;
+    bool wasEvdev = false;
     {
       std::lock_guard<std::mutex> lock(g_mu);
       wasSurface = g_surfaceFds.erase(fd) != 0;
+    }
+    {
+      std::lock_guard<std::mutex> lock(g_evdevMu);
+      wasEvdev = g_evdevFds.erase(fd) != 0;
+    }
+    if (wasEvdev) {
+      plainLog(std::string("evdev close fd=") + std::to_string(fd));
     }
     if (wasSurface) {
       wingman::helper::SurfaceSnapshot snap;
@@ -1459,8 +1774,10 @@ ssize_t read(int fd, void* buf, size_t count) {
   auto real = realFn<ReadFn>("read");
   if (g_inHook || count == 0) return real(fd, buf, count);
   bool surface = false;
+  bool evdev = false;
   try {
     surface = isSurface(fd);
+    evdev = !surface && isEvdev(fd);
     if (surface) {
       syntheticReady();
       g_inHook = true;
@@ -1477,6 +1794,15 @@ ssize_t read(int fd, void* buf, size_t count) {
     }
   } catch (...) { g_inHook = false; }
   ssize_t n = real(fd, buf, count);
+  if (evdev && n > 0) {
+    g_evdevHookSeen.store(true, std::memory_order_release);
+    struct InHookGuard {
+      InHookGuard() { g_inHook = true; }
+      ~InHookGuard() { g_inHook = false; }
+    } guard;
+    processEvdevBytes("hook", fd, static_cast<const uint8_t*>(buf),
+                      static_cast<size_t>(n));
+  }
   if (surface && n > 0) {
     captureLog("rx", fd, static_cast<const uint8_t*>(buf),
                static_cast<size_t>(n));
