@@ -1294,7 +1294,8 @@ void notifyOverlayWatcher() {
   g_overlayCv.notify_all();
 }
 
-bool handleOverlayRx(const uint8_t* data, size_t len) {
+bool handleOverlayRx(const uint8_t* data, size_t len,
+                     std::vector<uint8_t>* filteredOut = nullptr) {
   if (g_inHook || !data || len == 0) return false;
   struct InHookGuard {
     InHookGuard() { g_inHook = true; }
@@ -1312,7 +1313,7 @@ bool handleOverlayRx(const uint8_t* data, size_t len) {
     {
       std::lock_guard<std::mutex> lock(g_powerMu);
       wasOpen = helper().songOverlayOpen();
-      swallow = helper().feedOverlayControl(data, len, cmds);
+      swallow = helper().feedOverlayControl(data, len, cmds, filteredOut);
       overlayNowOpen = helper().songOverlayOpen();
       justOpened = (!wasOpen && overlayNowOpen);
       for (const auto& c : cmds) {
@@ -1359,6 +1360,7 @@ bool handleOverlayRx(const uint8_t* data, size_t len) {
         }
         plainLog("overlay exit reason=display-error suppression=off");
         swallow = false;
+        if (filteredOut) filteredOut->assign(data, data + len);
         overlayNowOpen = false;
         std::vector<std::string> errCmds;
         errCmds.push_back("overlay_error " + dispErr);
@@ -1812,10 +1814,16 @@ ssize_t read(int fd, void* buf, size_t count) {
                static_cast<size_t>(n));
     feedPowerRx(static_cast<const uint8_t*>(buf),
                 static_cast<size_t>(n));
+    std::vector<uint8_t> filtered;
     if (handleOverlayRx(static_cast<const uint8_t*>(buf),
-                        static_cast<size_t>(n))) {
+                        static_cast<size_t>(n), &filtered)) {
       errno = EAGAIN;
       return -1;
+    }
+    if (filtered.size() != static_cast<size_t>(n)) {
+      if (filtered.empty()) { errno = EAGAIN; return -1; }
+      memcpy(buf, filtered.data(), filtered.size());
+      return static_cast<ssize_t>(filtered.size());
     }
   }
   return n;

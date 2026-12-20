@@ -605,7 +605,7 @@ inline std::string formatCaptureLine(int64_t nowMs, const char* dir,
 // byte streams are also accepted, because the tx LED format was
 // inferred, not byte-measured. Observation only: callers pass
 // the original bytes through unchanged either way.
-struct SurfaceEvent { uint8_t status, data1, data2; };
+struct SurfaceEvent { uint8_t status, data1, data2; size_t offset = 0; size_t recordOffset = 0; bool framed = false; };
 inline std::vector<SurfaceEvent> parseSurfaceEvents(
     const uint8_t* data, size_t len) {
   std::vector<SurfaceEvent> out;
@@ -630,7 +630,7 @@ inline std::vector<SurfaceEvent> parseSurfaceEvents(
           if (data[i] < 0x80 || data[i] >= 0xF0 ||
               data[i + 1] >= 0x80 || data[i + 2] >= 0x80)
             break;
-          out.push_back({data[i], data[i + 1], data[i + 2]});
+          out.push_back({data[i], data[i + 1], data[i + 2], i, off, true});
         }
       }
       return out;
@@ -640,7 +640,7 @@ inline std::vector<SurfaceEvent> parseSurfaceEvents(
     uint8_t s = data[i];
     if (s >= 0x80 && s < 0xF0 && data[i + 1] < 0x80 &&
         data[i + 2] < 0x80) {
-      out.push_back({s, data[i + 1], data[i + 2]});
+      out.push_back({s, data[i + 1], data[i + 2], i, i, false});
       i += 2;
     }
   }
@@ -1135,11 +1135,14 @@ class Helper {
   // Returns true when the bytes should be swallowed from stock
   // (either SHIFT+PAD 12 opening the overlay, or any control while open).
   bool feedOverlayControl(const uint8_t* data, size_t len,
-                          std::vector<std::string>& outCmds) {
+                          std::vector<std::string>& outCmds,
+                          std::vector<uint8_t>* filteredOut = nullptr) {
     outCmds.clear();
     auto events = parseSurfaceEvents(data, len);
-    bool swallow = songOverlayOpen_;
+    bool wasOpen = songOverlayOpen_;
+    std::vector<bool> passEvents;
     for (const SurfaceEvent& e : events) {
+      bool passThis = !songOverlayOpen_;
       uint8_t kind = e.status & 0xF0;
       uint8_t ch = e.status & 0x0F;
       bool shift = surface_.shiftHeldSurface || shiftHeld_;
@@ -1150,12 +1153,12 @@ class Helper {
           surface_.shiftHeldSurface = pressed;
           if (songOverlayOpen_) outCmds.push_back(pressed ? "shift_held 1" : "shift_held 0");
           // Never swallow SHIFT release so stock exits SHIFT LED mode back to white.
-          if (!pressed) swallow = false;
-          continue;
+          if (!pressed) passThis = true;
+          { passEvents.push_back(passThis); continue; }
         }
         if (!songOverlayOpen_) {
           if (powerShutdownPromptPending_) {
-            swallow = false;
+            passThis = true;
             if (ch == 0) {
               if (note == measuredButtonNote("b1")) {
                 // Reopen Song Arrange on B1 release (with or without SHIFT) so
@@ -1165,7 +1168,7 @@ class Helper {
                   songOverlayOpen_ = true;
                   outCmds.push_back("overlay_open power-cancel-b1");
                 }
-                continue;
+                { passEvents.push_back(passThis); continue; }
               }
               if (pressed &&
                   (note == measuredButtonNote("b3") ||
@@ -1182,32 +1185,32 @@ class Helper {
               int pad = padForMeasuredNote(note);
               if (pad == 12) {
                 powerShutdownPromptPending_ = false;
-                continue;
+                { passEvents.push_back(passThis); continue; }
               }
               if (pad == 16) {
                 powerShutdownPromptPending_ = false;
                 outCmds.push_back("overlay_exit shift-pad16");
-                continue;
+                { passEvents.push_back(passThis); continue; }
               }
             }
-            continue;
+            { passEvents.push_back(passThis); continue; }
           }
           if (ch == kPadChannel && pressed && shift &&
               padForMeasuredNote(note) == 12) {
             songOverlayOpen_ = true;
-            swallow = true;
+            passThis = false;
             outCmds.push_back("overlay_open shift-pad12");
           } else if (ch == kPadChannel && pressed && shift &&
                      padForMeasuredNote(note) == 16) {
             // Force-clear any stale display suppression, then let stock
             // Load/Save shortcut through to the LCD.
-            swallow = false;
+            passThis = true;
             outCmds.push_back("overlay_exit shift-pad16");
           }
-          continue;
+          { passEvents.push_back(passThis); continue; }
         }
-        swallow = true;
-        if (!pressed) continue;
+        passThis = false;
+        if (!pressed) { passEvents.push_back(passThis); continue; }
         if (ch == 0) {
           if (note == measuredButtonNote("b1"))
             outCmds.push_back(shift ? "shift_b1_add" : "b1_toggle_view");
@@ -1234,47 +1237,40 @@ class Helper {
           else if (note == measuredButtonNote("sample")) {
             songOverlayOpen_ = false;
             outCmds.push_back("overlay_exit sample");
-            swallow = false;
+            passThis = true;
           } else if (note == measuredButtonNote("seq")) {
             songOverlayOpen_ = false;
             outCmds.push_back("overlay_exit step-edit");
-            swallow = false;
+            passThis = true;
           } else if (note == measuredButtonNote("pad_fx")) {
             songOverlayOpen_ = false;
             outCmds.push_back("overlay_exit pad-fx");
-            swallow = false;
+            passThis = true;
           } else if (note == measuredButtonNote("chop")) {
             songOverlayOpen_ = false;
             outCmds.push_back("overlay_exit chop");
-            swallow = false;
+            passThis = true;
           } else if (note == measuredButtonNote("sample_select")) {
             songOverlayOpen_ = false;
             outCmds.push_back("overlay_exit sample-select");
-            swallow = false;
+            passThis = true;
           } else if (note == measuredButtonNote("sample_record")) {
             songOverlayOpen_ = false;
             outCmds.push_back("overlay_exit sample-record");
-            swallow = false;
+            passThis = true;
           } else if (note == measuredButtonNote("seq_record")) {
             songOverlayOpen_ = false;
             outCmds.push_back("overlay_exit seq-record");
-            swallow = false;
+            passThis = true;
           }
         } else if (ch == kPadChannel) {
           int pad = padForMeasuredNote(note);
-          if (pad == 12 && shift) {
-            songOverlayOpen_ = false;
-            outCmds.push_back("overlay_exit shift-pad12");
-          } else if (pad == 16 && shift) {
-            songOverlayOpen_ = false;
-            outCmds.push_back("overlay_exit shift-pad16");
-            swallow = false;
-          } else if (pad >= 1 && pad <= 16) {
+          if (pad >= 1 && pad <= 16) {
             outCmds.push_back("select_track " + std::to_string(pad));
           }
         }
       } else if (kind == 0xB0 && songOverlayOpen_ && ch == 0) {
-        swallow = true;
+        passThis = false;
         int cc = static_cast<int>(e.data1);
         int val = static_cast<int>(e.data2);
         if (cc == measuredControlNumber("k1"))
@@ -1290,8 +1286,51 @@ class Helper {
               std::to_string(delta));
         }
       }
+      passEvents.push_back(passThis);
     }
-    return swallow;
+    std::vector<uint8_t> filtered;
+    if (events.empty()) {
+      if (!wasOpen && data && len) filtered.assign(data, data + len);
+    } else if (events[0].framed) {
+      for (size_t off = 0; off + 32 <= len; off += 32) {
+        std::vector<const SurfaceEvent*> passed;
+        size_t total = 0;
+        for (size_t i = 0; i < events.size(); ++i) {
+          if (events[i].recordOffset != off) continue;
+          ++total;
+          if (passEvents[i]) passed.push_back(&events[i]);
+        }
+        if (passed.empty()) continue;
+        if (passed.size() == total) {
+          filtered.insert(filtered.end(), data + off, data + off + 32);
+        } else {
+          size_t at = filtered.size();
+          filtered.insert(filtered.end(), data + off, data + off + 32);
+          filtered[at + 1] = static_cast<uint8_t>(passed.size() * 3);
+          for (size_t i = 16; i < 32; ++i) filtered[at + i] = 0;
+          for (size_t i = 0; i < passed.size(); ++i) {
+            filtered[at + 16 + i * 3] = passed[i]->status;
+            filtered[at + 17 + i * 3] = passed[i]->data1;
+            filtered[at + 18 + i * 3] = passed[i]->data2;
+          }
+        }
+      }
+    } else {
+      bool allPass = true;
+      for (bool v : passEvents) if (!v) allPass = false;
+      if (allPass) {
+        filtered.assign(data, data + len);
+      } else {
+        for (size_t i = 0; i < events.size(); ++i) {
+          if (!passEvents[i]) continue;
+          filtered.push_back(events[i].status);
+          filtered.push_back(events[i].data1);
+          filtered.push_back(events[i].data2);
+        }
+      }
+    }
+    if (filteredOut) *filteredOut = filtered;
+    return filtered.empty();
   }
 
  private:

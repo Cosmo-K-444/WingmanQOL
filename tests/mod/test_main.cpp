@@ -3346,13 +3346,14 @@ int main() {
       CHECK(oh.feedOverlayControl(muteBtn, 3, cmds) && cmds[0] == "mute_cell", "overlay: MUTE toggles cell mute");
       CHECK(oh.feedOverlayControl(b3, 3, cmds) && !oh.songOverlayOpen() && cmds[0] == "overlay_exit b3",
             "overlay: B3 closes overlay and restores pass-through");
-      // SHIFT+PAD16 exits and passes stock Load/Save shortcut through.
+      // 0.3.54: SHIFT+PAD16 inside Song selects track 16, no exit, swallowed.
       oh.feedOverlayControl(sDown, 3, cmds);
       oh.feedOverlayControl(p12, 3, cmds);
       uint8_t p16[3] = {0x99, 53, 100};
-      CHECK(!oh.feedOverlayControl(p16, 3, cmds) && !oh.songOverlayOpen() &&
-                cmds.size() == 1 && cmds[0] == "overlay_exit shift-pad16",
-            "overlay: SHIFT+PAD16 exits and passes through");
+      CHECK(oh.feedOverlayControl(p16, 3, cmds) && oh.songOverlayOpen() &&
+                cmds.size() == 1 && cmds[0] == "select_track 16",
+            "overlay: SHIFT+PAD16 inside Song selects track 16, no exit");
+      oh.setSongOverlayOpen(false);
       // Closed overlay SHIFT+PAD16 still emits force-clear exit, passes through.
       CHECK(!oh.feedOverlayControl(p16, 3, cmds) && !oh.songOverlayOpen() &&
                 cmds.size() == 1 && cmds[0] == "overlay_exit shift-pad16",
@@ -3553,12 +3554,13 @@ int main() {
         CHECK(oh.feedOverlayControl(knobFxBtn, 3, cmds) && oh.songOverlayOpen() &&
                   cmds.empty(),
               "overlay: KNOB FX does not exit Song Arrange");
-        // Exit cleanly via SHIFT+PAD12.
+        // 0.3.54: SHIFT+PAD12 inside Song selects track 12, no exit.
         oh.feedOverlayControl(sDown, 3, cmds);
-        CHECK(oh.feedOverlayControl(p12, 3, cmds) && !oh.songOverlayOpen() &&
-                  cmds.size() == 1 && cmds[0] == "overlay_exit shift-pad12",
-              "overlay: SHIFT+PAD12 exits Song Arrange");
+        CHECK(oh.feedOverlayControl(p12, 3, cmds) && oh.songOverlayOpen() &&
+                  cmds.size() == 1 && cmds[0] == "select_track 12",
+              "overlay: SHIFT+PAD12 inside Song selects track 12, no exit");
         oh.feedOverlayControl(sUp, 3, cmds);
+        oh.setSongOverlayOpen(false);
 
         // Regression (0.3.50): captured 32-byte 00 06 record (line 659) contains
         // bytes 90 31 63 in its timestamp header; must NOT latch fake SHIFT down.
@@ -3700,6 +3702,75 @@ int main() {
         CHECK(cmds.size()==1 && cmds[0]=="shift_held 1" && oh.overlayShiftHeld(), "shift-labels: SHIFT press emits shift_held 1");
         oh.feedOverlayControl(sUp,3,cmds);
         CHECK(!oh.overlayShiftHeld(), "shift-labels: SHIFT release clears held state");
+      }
+
+
+      // 0.3.54: all SHIFT+PAD inside Song select track, no exit/sample;
+      // mixed batch filtering; edit mode ends after tempo.
+      {
+        wingman::helper::Config oc; wingman::helper::Helper oh(oc);
+        std::vector<std::string> cmds; std::vector<uint8_t> filtered;
+        uint8_t sDown[3]={0x90,49,127}; uint8_t sUp[3]={0x80,49,0}; uint8_t p12[3]={0x99,43,100};
+        oh.feedOverlayControl(sDown,3,cmds); oh.feedOverlayControl(p12,3,cmds); oh.feedOverlayControl(sUp,3,cmds);
+        bool allOk = true;
+        for (int pad=1; pad<=16; ++pad) {
+          oh.feedOverlayControl(sDown,3,cmds);
+          uint8_t press[3]={0x99,static_cast<uint8_t>(wingman::helper::measuredPadNote(pad)),100};
+          bool swallowed = oh.feedOverlayControl(press,3,cmds,&filtered);
+          allOk = allOk && swallowed && filtered.empty() && oh.songOverlayOpen() &&
+                  cmds.size()==1 && cmds[0]=="select_track "+std::to_string(pad);
+          uint8_t after[3]={0xA9,press[1],40};
+          allOk = allOk && oh.feedOverlayControl(after,3,cmds,&filtered) && filtered.empty();
+          uint8_t rel[3]={0x89,press[1],0};
+          allOk = allOk && oh.feedOverlayControl(rel,3,cmds,&filtered) && filtered.empty();
+          oh.feedOverlayControl(sUp,3,cmds);
+        }
+        CHECK(allOk, "0354: all SHIFT+PAD inside Song select track, press/aftertouch/release swallowed, no exit");
+        // Mixed raw batch: pad press + aftertouch + release + SHIFT release.
+        // Only SHIFT release may reach stock, so no plain pad hit plays.
+        oh.feedOverlayControl(sDown,3,cmds);
+        uint8_t mixed[12]={0x99,43,100, 0xA9,43,0, 0x89,43,0, 0x80,49,0};
+        CHECK(!oh.feedOverlayControl(mixed,sizeof(mixed),cmds,&filtered) &&
+                  filtered.size()==3 && filtered[0]==0x80 && filtered[1]==49 &&
+                  oh.songOverlayOpen() && cmds.size()==2 && cmds[0]=="select_track 12",
+              "0354: mixed batch filters pad events, passes SHIFT release only");
+        // Mixed framed records: pad record dropped, SHIFT release record kept.
+        oh.feedOverlayControl(sDown,3,cmds);
+        uint8_t framed[64]={};
+        framed[1]=3; framed[16]=0x99; framed[17]=53; framed[18]=100;
+        framed[32+1]=3; framed[32+16]=0x80; framed[32+17]=49; framed[32+18]=0;
+        CHECK(!oh.feedOverlayControl(framed,sizeof(framed),cmds,&filtered) &&
+                  filtered.size()==32 && filtered[16]==0x80 && filtered[17]==49 &&
+                  oh.songOverlayOpen(),
+              "0354: framed mixed batch drops pad record, keeps SHIFT release record");
+        // Closed overlay routes unchanged.
+        oh.setSongOverlayOpen(false);
+        oh.feedOverlayControl(sDown,3,cmds);
+        uint8_t p16[3]={0x99,53,100};
+        CHECK(!oh.feedOverlayControl(p16,3,cmds,&filtered) && filtered.size()==3 &&
+                  cmds.size()==1 && cmds[0]=="overlay_exit shift-pad16",
+              "0354: closed SHIFT+PAD16 still passes stock Project");
+        CHECK(oh.feedOverlayControl(p12,3,cmds,&filtered) && oh.songOverlayOpen() &&
+                  cmds.size()==1 && cmds[0]=="overlay_open shift-pad12",
+              "0354: closed SHIFT+PAD12 still opens Song");
+        oh.feedOverlayControl(sUp,3,cmds);
+
+        fs::path cmdFile = fs::temp_directory_path() / "wingman-0354-overlay-cmd";
+        fs::path stateFile = fs::temp_directory_path() / "wingman-0354-overlay-state";
+        fs::remove(cmdFile); fs::remove(stateFile);
+        ::setenv("WINGMAN_OVERLAY_CMD_PATH", cmdFile.string().c_str(), 1);
+        ::setenv("WINGMAN_SONG_OVERLAY_STATE_PATH", stateFile.string().c_str(), 1);
+        StateModel sm;
+        writeFileAtomic(cmdFile.string(),
+          "1 overlay_open shift-pad12\n2 encoder_push\n3 encoder_push\n4 encoder_push\n5 encoder_push\n");
+        sm.syncFromHelperFiles();
+        wingman::overlay::SongOverlayState ost;
+        std::ifstream in(stateFile); std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(wingman::overlay::parseOverlayState(text, ost) && ost.viewMode=="list" && ost.editField==0,
+              "0354: encoder push after tempo ends edit to Song list, editField reset, no wrap");
+        ::unsetenv("WINGMAN_OVERLAY_CMD_PATH");
+        ::unsetenv("WINGMAN_SONG_OVERLAY_STATE_PATH");
+        fs::remove(cmdFile); fs::remove(stateFile);
       }
 
       // Scope C Item 2 (0.3.52): measured power evdev 1:116:1 and B1 No reopen flow.

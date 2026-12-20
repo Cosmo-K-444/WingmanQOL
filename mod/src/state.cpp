@@ -1585,7 +1585,12 @@ bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
   }
   if (cmd == "encoder_push") {
     if (songOverlayView_ == "edit") {
-      songOverlayEditField_ = (songOverlayEditField_ + 1) % 3;
+      if (songOverlayEditField_ >= 2) {
+        songOverlayView_ = "list";
+        songOverlayEditField_ = 0;
+      } else {
+        songOverlayEditField_ += 1;
+      }
     } else {
       songOverlayView_ = "edit";
       songOverlayEditField_ = 0;
