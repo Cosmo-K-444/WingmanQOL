@@ -264,4 +264,10 @@ Consolidated 0.3.34 build per the 0.3.34 prompt: all 44 proving gates removed, C
 - Damaged sidecar untouched until the first new edit overwrites it.
 - Missing remembered project checked once at startup only, with no mid-session auto-switch.
 - Unsaved current project wins over a found remembered project on reboot.
-- Pending autosave decisions: recovery timing, history count and place, project autosave versus sidecar only, recovery prompt and restore behaviour, and cleanup.
+- Autosave recovery timing: 3 seconds without input, 60-second maximum during continuous editing.
+- Recovery history: 20 dated copies in the WingmanQOL folder, not constant overwrite of one file.
+- Autosave covers project recovery plus sidecar Song save.
+- Startup prompt chooses recovery or the saved project.
+- Unsaved current work keeps priority; the remembered saved project does not auto-load over it.
+- Cleanup keeps the newest 20 recovery copies and deletes older copies automatically.
+- Each cleanup deletion writes a message in the Settings Log.

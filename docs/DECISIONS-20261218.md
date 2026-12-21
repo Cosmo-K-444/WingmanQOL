@@ -157,10 +157,20 @@ No generic decision-needed label without exact evidence.
 - The sidecar therefore stores extra Song information.
 - Debounced saving is an approved deviation to avoid constant encoder writing.
 
-### Pending decisions
+### Autosave recovery decisions 8 to 12 (21 Dec 2026)
 
-- Autosave recovery timing.
-- Recovery history count and place.
-- Project autosave versus sidecar only.
-- Recovery prompt and restore behaviour.
-- Cleanup of old recovery files.
+- Decision 8: autosave recovery timing follows the reference timing.
+- Recovery waits 3 seconds without input, with a 60-second maximum during continuous editing.
+- Decision 9: recovery history keeps 20 dated copies.
+- Recovery copies live in the WingmanQOL folder.
+- Recovery does not constantly overwrite the same file.
+- Decision 10: autosave covers project recovery plus sidecar Song save.
+- Project recovery protects stock sequences, tracks, notes, sample assignment, and project state.
+- Sidecar Song save protects the Song chain and working place.
+- Decision 11: startup prompts to choose recovery or the saved project.
+- The prompt offers unsaved recovery and does not auto-load the remembered saved project over unsaved work.
+- Unsaved current work keeps priority until a startup choice is made.
+- Decision 12: cleanup keeps the newest 20 recovery copies.
+- Older recovery copies are deleted automatically.
+- Each cleanup deletion writes a message in the Settings Log.
+- Log deletion means a deletion message in the Log, not deletion of the Log.
