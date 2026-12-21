@@ -230,7 +230,7 @@ No generic decision-needed label without exact evidence.
 
 ### Next build scope (21 Dec 2026)
 
-- The next build scope is Song persistence and sidecar autosave only.
+- Superseded: the next build scope was Song persistence and sidecar autosave only for 0.3.56, which is built; the current build boundary is stated in the UI scope decisions section below.
 - Song persistence and sidecar autosave means the decided sidecar save, startup restore, unsaved song, empty project, debounce, working-place restore, fingerprint, damaged sidecar, and remembered project behaviour recorded above.
 - All other decided changes defer to later builds.
 - Deferred does not mean optional.
@@ -290,11 +290,11 @@ No generic decision-needed label without exact evidence.
 - Arrange zoom uses a slider plus Control key and mouse wheel, centred on the playhead.
 - Plain mouse wheel scrolls Arrange instead of zooming.
 - Visible zoom range is 2 bars across to 64 bars across; the earlier 128 bars across value is superseded.
-- The zoom slider sits at the top right of the Arrange panel beside Loop, with label exactly "Zoom".
+- Superseded: the zoom slider beside Loop wording is replaced by the decided Arrange header order Loop, play button, Zoom, with label exactly "Zoom".
 - The Selected step drag handle and the code for dragging it are removed.
 - Inspector Selected step is the editing place for step properties.
 - The main Selected step panel is removed, so there is one editing place only.
-- The Inspector Sequence row only renames the sequence.
+- Superseded: the Inspector Sequence row only renames wording is replaced by the separate Inspector sequence chooser labelled exactly "Sequence" and the rename row labelled exactly "Name".
 - Choosing which sequence the selected step plays stays on the chip or on the device.
 - Repeats and Tempo are edited in Inspector.
 - Step and Bars are display only in Inspector.
@@ -325,8 +325,8 @@ No generic decision-needed label without exact evidence.
 - The Inspector Song page label becomes "Song Arrange".
 - The play button moves to the Arrange panel header, next to the right of the Loop button.
 - BPM is shown when entering the Song page, without editing first.
-- Decision needed: the exact left-to-right order of Loop, Zoom, and the play button in the Arrange header.
-- Decision needed: the exact chip action for choosing which sequence a step plays, because chip click selects only and chip drag reorders.
+- Superseded: the Arrange header order decision is resolved as Loop, play button, Zoom left to right.
+- Superseded: the chip sequence-choosing decision is resolved by the separate Inspector sequence chooser; chip click selects only and chip drag reorders.
 
 ### Initial Song steps and UI scope order (21 Dec 2026)
 
@@ -361,9 +361,9 @@ No generic decision-needed label without exact evidence.
 - Reference sidecar saving is immediate per edit, load clears to defaults then reads the loaded sidecar or stays at defaults, and first save adopts in-memory extra settings.
 - Order choice B: the initial Song steps fix is added to the UI changes build scope.
 - No build starts from this order decision alone.
-- Decision needed: exact left-to-right order of Loop, Zoom, and the play button in the Arrange header.
-- Decision needed: exact chip action for choosing which sequence a step plays.
-- Decision needed: New Sequence place, because the Inspector Sequence row only renames.
+- Superseded: the Arrange header order decision is resolved as Loop, play button, Zoom left to right.
+- Superseded: the chip sequence-choosing decision is resolved by the separate Inspector sequence chooser; chip click selects only and chip drag reorders.
+- Superseded: the New Sequence place decision is resolved as no adding of a brand new sequence in Song Arrange.
 - Narrow layout remains a later decision.
 
 ### Colour decisions and UI scope (21 Dec 2026)
@@ -373,8 +373,8 @@ No generic decision-needed label without exact evidence.
 - This resolves the earlier header order decision needed line.
 - Sequence choosing choice C: Inspector gets a separate sequence chooser.
 - Timeline chip click still selects the step only, and timeline chip drag still reorders Song steps.
-- The Inspector Sequence row still only renames the sequence.
-- Exact Inspector sequence chooser wording is still pending, and no Inspector text is added without a user decision.
+- Superseded: the Inspector Sequence row still only renames wording is replaced by the separate Inspector sequence chooser labelled exactly "Sequence" and the rename row labelled exactly "Name".
+- Superseded: the Inspector sequence chooser wording is resolved as chooser label exactly "Sequence" and rename row label exactly "Name"; no Inspector text is added without a user decision.
 - Device Song Arrange cells change from multi colour to gradient colour.
 - Gradient brightness runs from brightest in Track 1 to dimmest in Track 16.
 - Red is the default colour.
@@ -396,8 +396,8 @@ No generic decision-needed label without exact evidence.
 - Muted cells stay distinct from dimmest Track 16 gradient cells.
 - Selected track, selected step, playing step, missing sequence, and playhead remain readable at every gradient brightness.
 - Missing sequence distinction is not red alone, because red is the default colour.
-- Decision needed: exact Inspector sequence chooser wording.
-- Decision needed: New Sequence place.
+- Superseded: the Inspector sequence chooser wording decision is resolved as chooser label exactly "Sequence" and rename row label exactly "Name".
+- Superseded: the New Sequence place decision is resolved as no adding of a brand new sequence in Song Arrange.
 - Narrow layout remains a later decision.
 - No build starts from these colour decisions alone.
 
@@ -434,3 +434,40 @@ No generic decision-needed label without exact evidence.
 - Exact stock project fields for per-sequence track notes and sample assignments remain unproven until checked against a real project file.
 - Field names are not guessed.
 - No build starts from these decisions alone.
+
+### UI scope decisions and cleanup (21 Dec 2026)
+
+- Build boundary: this build is Song Arrange UI, the initial Song steps fix, colour, and hybrid cells only.
+- Deferred from this build, not optional: project recovery copies, startup recovery prompt, Settings Log, autosave dot, Settings labels, and device controls.
+- Deferred order remains a user decision, and no build starts from these decisions alone.
+- Existing saved track colours are kept.
+- Red gradient is the default only where no saved track colour exists.
+- Step colour and Track colour palettes are collapsed under their exact labels.
+- Clicking a palette label opens that 7 by 10 grid.
+- Palette triangle indicator points right for closed and points down for open.
+- Track colour sits in its own Inspector section.
+- Track colour section heading is exactly "Track", with the selected track name shown.
+- Gradient is linear, with Track 1 at full brightness and Track 16 at 55 percent brightness, in equal steps between.
+- Muted cells keep a distinct look from dimmest Track 16 gradient cells.
+- Waveform peaks show notes triggering the sample at their note positions inside the cell.
+- Note-velocity bars remain the fallback when sample peaks are unavailable.
+- Performance design: one canvas or one path per visible lane, not page elements per note or per peak.
+- Performance design: only the visible window is drawn, with a small overscan.
+- Performance design: static cells are separate from the moving playhead, so playback does not redraw waveform cells every animation frame.
+- Performance design: one fixed-resolution envelope is precomputed per sequence and track.
+- Performance design: peaks are extracted once per unique sample and cached by path plus size and modified time, or by hash where already available.
+- Performance design: one background extraction worker streams the sample file, with no whole-file decode held in memory and no key detection.
+- Performance design: project loading does not wait for peaks; velocity fallback shows until peaks are ready.
+- Performance design: peak data stays outside repeated state, undo history, and sidecar autosave payloads.
+- Performance design: the build report states peak values per sample, maximum cached samples, extraction queue limit, visible redraw limit, and maximum drawn segments per lane.
+- Zoom is independent per screen.
+- Companion Zoom range is 2 to 64 bars across.
+- Device BARS ACROSS values are 4, 8, 16, and 32 bars across.
+- Loop button wording is exactly "Loop".
+- Loop button and loop brace are green when Loop is on and grey when Loop is off.
+- The loop brace remains editable while Loop is off.
+- The play button plays from the playhead.
+- A stop square shows while playing; clicking stops and the play triangle returns.
+- Bar number row click snaps the playhead to the nearest beat.
+- Superseded decision lines earlier in this file are marked superseded where later decisions replaced them.
+- No build, install, or merge starts from this documents update alone.

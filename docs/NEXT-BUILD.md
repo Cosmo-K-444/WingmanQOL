@@ -256,7 +256,7 @@ Consolidated 0.3.34 build per the 0.3.34 prompt: all 44 proving gates removed, C
 - Output all panel messages in a scrollable Settings text area labelled "Log".
 - Settings Log shows everything for debugging for now, including every successful automatic save.
 - Show BPM immediately when entering the Song page, without editing first.
-- Companion Song step drag: full chip copy follows the pointer, original chip stays as a dimmed placeholder, whole-chip and grip drag both work, drag starts after 6 pixels of pointer movement.
+- Superseded: whole-chip and grip drag wording is replaced by timeline chip drag with no drag handle; full chip copy follows the pointer, original chip stays as a dimmed placeholder, drag starts after 6 pixels of pointer movement.
 - Device move step in Song and Song Arrange: plain PLUS moves the current selected step right by one place, plain MINUS moves it left by one place, first step MINUS does nothing, last step PLUS does nothing, and selection becomes the moved step in its new place.
 - Automatic sidecar save and startup restore of the last song.
 - New empty project stays empty after reboot.
@@ -297,7 +297,7 @@ Consolidated 0.3.34 build per the 0.3.34 prompt: all 44 proving gates removed, C
 
 ## Next build scope (21 Dec 2026)
 
-- The next build scope is Song persistence and sidecar autosave only.
+- Superseded: the next build scope was Song persistence and sidecar autosave only for 0.3.56, which is built; the current build boundary is stated in the UI scope decisions section below.
 - All other decided changes defer to later builds.
 - Deferred does not mean optional.
 - The order among deferred items is not decided in these documents.
@@ -375,9 +375,9 @@ Consolidated 0.3.34 build per the 0.3.34 prompt: all 44 proving gates removed, C
 - Loop brace overlapped text removed; Loop is on and off alone, Play Once removed, Loop on green brace and Loop off grey brace.
 - Arrange track rows must contain cells matching the device and Mirror.
 - Zoom slider plus Control key and mouse wheel, plain wheel scrolls, zoom centred on the playhead; visible range 2 bars across to 64 bars across.
-- Zoom slider at the top right of the Arrange panel beside Loop, label exactly "Zoom".
+- Superseded: Zoom beside Loop wording is replaced by the decided Arrange header order Loop, play button, Zoom, label exactly "Zoom".
 - Selected step drag handle and its dragging code removed; Inspector Selected step edits properties; main Selected step panel removed.
-- Inspector Sequence row only renames the sequence; choosing a sequence stays on the chip or device; Repeats and Tempo edited in Inspector; Step and Bars display only.
+- Superseded: choosing a sequence on the chip or device is replaced by the Inspector sequence chooser labelled exactly "Sequence", with rename row exactly "Name"; Repeats and Tempo edited in Inspector; Step and Bars display only.
 - No text added in Inspector without a user decision; Companion page and unit page sync line removed with no replacement text.
 - Selected step above Mirror in Inspector; Mirror replica unchanged.
 - Timeline chips at the top of the timeline; separate Song panel and separate chip section removed; chip shows sequence name only.
@@ -389,8 +389,8 @@ Consolidated 0.3.34 build per the 0.3.34 prompt: all 44 proving gates removed, C
 - Show and Hide inspector buttons replaced by a small edge arrow tab at the right edge, same height always, with no panel height change.
 - Sidebar "Song", panel title "Arrange", and Inspector Song page label all become "Song Arrange".
 - Play button in the Arrange header, next to the right of the Loop button.
-- Decision needed: exact left-to-right order of Loop, Zoom, and the play button in the Arrange header.
-- Decision needed: exact chip action for choosing which sequence a step plays.
+- Superseded: the Arrange header order decision is resolved as Loop, play button, Zoom left to right.
+- Superseded: the chip sequence-choosing decision is resolved by the separate Inspector sequence chooser; chip click selects only and chip drag reorders.
 
 ### UI changes scope with initial Song steps fix (21 Dec 2026)
 
@@ -410,10 +410,10 @@ Consolidated 0.3.34 build per the 0.3.34 prompt: all 44 proving gates removed, C
 - Empty new project stays empty and load never adopts a previous unsaved Song.
 - Debug logging records initial steps applied or not applied, with the reason.
 - Reference comparison is method only, with no reference code copied.
-- The UI changes already listed under later builds form the rest of this scope.
-- Decision needed: exact left-to-right order of Loop, Zoom, and the play button in the Arrange header.
-- Decision needed: exact chip action for choosing which sequence a step plays.
-- Decision needed: New Sequence place.
+- Superseded: the UI changes already listed under later builds form the rest of this scope wording is replaced by the explicit build boundary in the UI scope decisions section below.
+- Superseded: the Arrange header order decision is resolved as Loop, play button, Zoom left to right.
+- Superseded: the chip sequence-choosing decision is resolved by the separate Inspector sequence chooser; chip click selects only and chip drag reorders.
+- Superseded: the New Sequence place decision is resolved as no adding of a brand new sequence in Song Arrange.
 - Narrow layout remains a later decision.
 
 ### Colour decisions in UI changes scope (21 Dec 2026)
@@ -421,8 +421,8 @@ Consolidated 0.3.34 build per the 0.3.34 prompt: all 44 proving gates removed, C
 - Arrange header order: Loop, play button, Zoom left to right.
 - Play button immediately right of Loop; Zoom slider after the play button.
 - Inspector gets a separate sequence chooser; chip click selects only and chip drag reorders.
-- Inspector Sequence row only renames the sequence.
-- Exact Inspector sequence chooser wording is still pending.
+- Superseded: the Inspector Sequence row only renames wording is replaced by the separate Inspector sequence chooser labelled exactly "Sequence" and the rename row labelled exactly "Name".
+- Superseded: the Inspector sequence chooser wording is resolved as chooser label exactly "Sequence" and rename row label exactly "Name".
 - Device cells: gradient colour, brightest Track 1 to dimmest Track 16, red default, replacing multi colour cells.
 - Chip colour per Song step; track colour per track.
 - Timeline chip colour picker in Inspector under Selected step; selected-track colour picker also in Inspector.
@@ -432,8 +432,8 @@ Consolidated 0.3.34 build per the 0.3.34 prompt: all 44 proving gates removed, C
 - Step and track colours save in the sidecar, autosave after 2000 milliseconds, undo and redo included.
 - Companion Arrange cells match device gradient exactly.
 - Mute, selected, playing, missing, and playhead looks stay distinct from gradient at every brightness.
-- Decision needed: exact Inspector sequence chooser wording.
-- Decision needed: New Sequence place.
+- Superseded: the Inspector sequence chooser wording decision is resolved as chooser label exactly "Sequence" and rename row label exactly "Name".
+- Superseded: the New Sequence place decision is resolved as no adding of a brand new sequence in Song Arrange.
 - Narrow layout remains a later decision.
 - No build starts from this scope update alone.
 
@@ -454,4 +454,28 @@ Consolidated 0.3.34 build per the 0.3.34 prompt: all 44 proving gates removed, C
 - Project loading must supply per-sequence track notes and sample assignments, or state plainly what remains unproven.
 - Earlier limit to close: waveform peak extraction and cache were not delivered because per-track sample paths, sizes, and modified times were not exposed.
 - Exact stock project fields remain unproven until checked against a real project file; no guessed field names.
+- No build starts from this scope update alone.
+
+### UI scope decisions in this build (21 Dec 2026)
+
+- In this build only: Song Arrange UI, initial Song steps fix, colour, and hybrid cells.
+- Deferred, not optional: project recovery copies, startup recovery prompt, Settings Log, autosave dot, Settings labels, and device controls.
+- Keep saved track colours; red gradient default only where no saved colour exists.
+- Step colour and Track colour palettes collapsed under their exact labels; click opens the 7 by 10 grid.
+- Palette triangle indicator: right for closed, down for open.
+- Track colour in its own Inspector section, heading exactly "Track", selected track name shown.
+- Gradient linear: Track 1 full brightness, Track 16 at 55 percent brightness, equal steps between.
+- Muted look stays distinct from dimmest Track 16 gradient cells.
+- Waveform peaks at note positions inside the cell; velocity bars as fallback when sample peaks are unavailable.
+- Performance: one canvas or one path per visible lane; visible window only; static cells separate from moving playhead.
+- Performance: one fixed-resolution envelope per sequence and track; peaks extracted once per unique sample and cached.
+- Performance: one background streaming extraction worker, no whole-file decode held in memory, no key detection.
+- Performance: project load does not wait for peaks; velocity fallback until peaks are ready.
+- Performance: peak data outside repeated state, undo history, and sidecar autosave payloads.
+- Performance: build report states peak values per sample, cache cap, queue limit, visible redraw limit, and maximum drawn segments per lane.
+- Independent zoom: Companion 2 to 64 bars across; device BARS ACROSS 4, 8, 16, 32.
+- Loop button wording exactly "Loop"; green when on, grey when off; brace editable while off.
+- Play button plays from the playhead; stop square while playing; click stops; triangle returns.
+- Bar number row click snaps the playhead to the nearest beat.
+- Superseded stale decision lines are marked superseded; the latest decided wording wins.
 - No build starts from this scope update alone.
