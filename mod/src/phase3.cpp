@@ -492,8 +492,8 @@ bool StateModel::loadSequenceUnlocked(int id) {
   sequenceBars_ = target->bars;
   selectionRange_.loopEnabled = false;  // 0.3.26: loop never leaks across switch
   for (TrackState& t : tracks_) {
-    auto it = target->mutes.find(t.id);
-    t.mute = it != target->mutes.end() ? it->second : false;
+    (void)target;
+    t.mute = std::find(wholeTrackMutes_.begin(), wholeTrackMutes_.end(), t.id) != wholeTrackMutes_.end();
     auto so = target->solos.find(t.id);
     t.solo = so != target->solos.end() ? so->second : false;
   }
@@ -507,6 +507,7 @@ Json StateModel::phase3ToJsonUnlocked() const {
   out.set("companionPage", Json::makeString(companionPage_));
   out.set("mpcPage", Json::makeString(mpcPage_));
   out.set("sequences", sequencesToJsonUnlocked());
+  { Json wm = Json::makeArray(); for (int tid : wholeTrackMutes_) wm.arr.push_back(Json::makeNumber(tid)); out.set("wholeTrackMutes", wm); }
   out.set("song", songToJsonUnlocked());
   out.set("trackView", trackViewToJsonUnlocked());
   out.set("quantize", quantizeToJsonUnlocked());
@@ -781,7 +782,7 @@ bool StateModel::loadPhase3Json(const Json& phase3, std::string* error) {
   static const char* kKnown[] = {
       "phase3Version", "companionPage", "mpcPage",   "sequences",
       "song",          "trackView",     "quantize",  "metronome",
-      "nextSequenceId", "nextSongStepId", "nextAutomationId"};
+      "nextSequenceId", "nextSongStepId", "nextAutomationId", "wholeTrackMutes"};
   for (const auto& kv : phase3.obj) {
     bool known = false;
     for (const char* k : kKnown)
@@ -789,7 +790,17 @@ bool StateModel::loadPhase3Json(const Json& phase3, std::string* error) {
     if (!known) unknown.set(kv.first, kv.second);
   }
 
+  std::vector<int> wholeMutes;
+  if (const Json* wm = phase3.find("wholeTrackMutes")) {
+    if (!wm->isArray()) return fail("phase3.wholeTrackMutes must be an array");
+    for (const Json& v : wm->arr) {
+      if (!v.isNumber() || v.number < 1 || v.number > 16) return fail("wholeTrackMutes entries must be 1-16");
+      wholeMutes.push_back(static_cast<int>(v.number));
+    }
+    std::sort(wholeMutes.begin(), wholeMutes.end());
+  }
   std::lock_guard<std::mutex> lock(mutex_);
+  wholeTrackMutes_ = wholeMutes;
   companionPage_ = companionPage;
   mpcPage_ = mpcPage;
   if (!sequences.empty()) {
@@ -2044,6 +2055,7 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
       }
       if (!songStepExtras(cmd, step, error)) { ok = false; return true; }
       songSelectedStepId_ = static_cast<int>(stepId);
+      applyDesiredStockMutesUnlocked();
     }
     modelUpdated = true;
     if (!hasResult) {
@@ -2094,19 +2106,27 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
       if (!validate(mutes, "mutes") || !validate(solos, "solo"))
         return true;
       if (mutes)
-        for (const auto& kv : mutes->obj)
-          findTrack(std::stoi(kv.first))->mute = kv.second.boolean;
+        for (const auto& kv : mutes->obj) {
+          int tid = std::stoi(kv.first);
+          findTrack(tid)->mute = kv.second.boolean;
+          auto it = std::find(wholeTrackMutes_.begin(), wholeTrackMutes_.end(), tid);
+          if (kv.second.boolean && it == wholeTrackMutes_.end()) { wholeTrackMutes_.push_back(tid); std::sort(wholeTrackMutes_.begin(), wholeTrackMutes_.end()); }
+          if (!kv.second.boolean && it != wholeTrackMutes_.end()) wholeTrackMutes_.erase(it);
+        }
       if (solos)
         for (const auto& kv : solos->obj)
           findTrack(std::stoi(kv.first))->solo = kv.second.boolean;
       syncCurrentSequenceUnlocked();
+      if (mutes) { applyDesiredStockMutesUnlocked(); applied = true; reason = "stock mute trigger sent to helper"; }
       modelUpdated = true;
     } else if (name == "clear_mutes") {
       for (TrackState& t : tracks_) {
         t.mute = false;
         t.solo = false;
       }
+      wholeTrackMutes_.clear();
       syncCurrentSequenceUnlocked();
+      applyDesiredStockMutesUnlocked(); applied = true; reason = "stock mute trigger sent to helper";
       modelUpdated = true;
     }
     result = Json::makeObject();

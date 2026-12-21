@@ -14,7 +14,7 @@ export type Mode = 'disconnected' | 'connected';
 /** This companion build. Shown right of "Companion" in the
  * header and compared with the unit mod version: a mismatch
  * means this tab is stale and must be hard-reloaded. */
-export const COMPANION_VERSION = '0.3.54';
+export const COMPANION_VERSION = '0.3.55';
 
 /** Last command verdict, shown in the result banner. */
 export interface LastResult extends CommandResult { at: number; }

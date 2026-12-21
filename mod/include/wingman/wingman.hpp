@@ -17,7 +17,7 @@
 
 namespace wingman {
 
-inline const char* kModVersion = "0.3.54";
+inline const char* kModVersion = "0.3.55";
 inline const char* kTargetFirmware = "1.4.0.8";
 inline const char* kModFolderName = "WingmanQOL";
 inline const char* kSidecarExtension = ".wmqol";
@@ -699,6 +699,8 @@ class StateModel {
   int songOverlaySelectedTrack_ = 1;
   int songOverlayEditField_ = 0;
   bool songOverlayShiftHeld_ = false;
+  std::vector<int> wholeTrackMutes_;  // song-wide, stays across steps/sequences
+  std::vector<int> appliedStockMutes_;  // assumed stock mute set (diff tracking)
   int64_t lastOverlayCmdSeq_ = 0;
   std::string lastHelperLoadedProject_;
   std::string sidecarSyncStatus_ = "none";  // ok | mismatch | missing_fingerprint | damaged | none
@@ -828,6 +830,8 @@ class StateModel {
   bool loadProjectFromFileUnlocked(const std::string& path);
   void writeSongOverlayStateUnlocked() const;
   bool applyOverlayCommandUnlocked(const std::string& cmdLine);
+  std::vector<int> desiredStockMutesUnlocked() const;
+  void applyDesiredStockMutesUnlocked();
   void enterSongOverlayUnlocked();
   void exitSongOverlayUnlocked(const std::string& exitArg = "");
   // Copy live bars/mutes into the current sequence entry (F17/F18).

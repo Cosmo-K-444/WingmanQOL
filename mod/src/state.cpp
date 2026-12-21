@@ -1475,6 +1475,31 @@ void StateModel::exitSongOverlayUnlocked(const std::string& exitArg) {
   if (followUnit_) companionPage_ = targetPage;
 }
 
+
+std::vector<int> StateModel::desiredStockMutesUnlocked() const {
+  std::vector<int> want = wholeTrackMutes_;
+  if (songPlaying_ && songCurrentStepId_ != 0) {
+    for (const SongStep& st : song_) if (st.id == songCurrentStepId_) {
+      for (int tid : st.cellMutes)
+        if (std::find(want.begin(), want.end(), tid) == want.end()) want.push_back(tid);
+    }
+  }
+  std::sort(want.begin(), want.end());
+  return want;
+}
+void StateModel::applyDesiredStockMutesUnlocked() {
+  std::vector<int> want = desiredStockMutesUnlocked();
+  std::vector<int> diff;
+  for (int tid : want)
+    if (std::find(appliedStockMutes_.begin(), appliedStockMutes_.end(), tid) == appliedStockMutes_.end()) diff.push_back(tid);
+  for (int tid : appliedStockMutes_)
+    if (std::find(want.begin(), want.end(), tid) == want.end()) diff.push_back(tid);
+  if (diff.empty()) return;
+  std::sort(diff.begin(), diff.end());
+  std::string list;
+  for (size_t i = 0; i < diff.size(); ++i) { if (i) list += ","; list += std::to_string(diff[i]); }
+  if (writeHelperTrigger("mute_tracks " + list)) appliedStockMutes_ = want;
+}
 bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
   std::istringstream is(cmdLine);
   std::string cmd;
@@ -1632,12 +1657,16 @@ bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
       st.cellMutes.push_back(tid);
       std::sort(st.cellMutes.begin(), st.cellMutes.end());
     }
+    applyDesiredStockMutesUnlocked();
     return true;
   }
   if (cmd == "mute_track") {
     if (TrackState* t = findTrack(songOverlaySelectedTrack_)) {
-      t->mute = !t->mute;
-      if (SequenceState* q = findSequence(sequence_)) q->mutes[t->id] = t->mute;
+      auto it = std::find(wholeTrackMutes_.begin(), wholeTrackMutes_.end(), t->id);
+      if (it != wholeTrackMutes_.end()) wholeTrackMutes_.erase(it);
+      else { wholeTrackMutes_.push_back(t->id); std::sort(wholeTrackMutes_.begin(), wholeTrackMutes_.end()); }
+      t->mute = std::find(wholeTrackMutes_.begin(), wholeTrackMutes_.end(), t->id) != wholeTrackMutes_.end();
+      applyDesiredStockMutesUnlocked();
       return true;
     }
     return false;
@@ -1699,12 +1728,14 @@ bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
       clockBpm_ = stepBpm > 0 ? stepBpm : bpm_;
       startClockUnlocked(true);
     }
+    applyDesiredStockMutesUnlocked();
     return true;
   }
   if (cmd == "transport_stop") {
     playing_ = false;
     songPlaying_ = false;
     songCurrentStepId_ = 0;
+    applyDesiredStockMutesUnlocked();
     stopClockUnlocked();
     std::string merr;
     MidiEvent st; st.kind = MidiEvent::Kind::Stop;
@@ -1965,6 +1996,7 @@ void StateModel::startClockUnlocked(bool songMode) {
               songPlayheadPos_ = static_cast<double>(currentBar);
               songCurrentStepId_ = stepId;
               loadSequenceUnlocked(seqId);
+              applyDesiredStockMutesUnlocked();
               clockBpm_ = stepBpm > 0 ? stepBpm : bpm_;
               if (seqId != lastSentSeq) {
                 nextSeqToSend = seqId;
@@ -2039,6 +2071,7 @@ void StateModel::startClockUnlocked(bool songMode) {
               songPlaying_ = false;
               songClockActive_ = false;
               songCurrentStepId_ = 0;
+              applyDesiredStockMutesUnlocked();
               songPlayheadBar_ = 0;
               songPlayheadPos_ = 0.0;
               writeSongOverlayStateUnlocked();
@@ -2052,6 +2085,7 @@ void StateModel::startClockUnlocked(bool songMode) {
                 songPlayheadPos_ = static_cast<double>(currentBar);
                 songCurrentStepId_ = stepId;
                 loadSequenceUnlocked(seqId);
+                applyDesiredStockMutesUnlocked();
                 clockBpm_ = stepBpm > 0 ? stepBpm : bpm_;
                 if (seqId != lastSentSeq) {
                   nextSeqToSend = seqId;
@@ -2535,7 +2569,11 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
         else { t->color = color; modelUpdated = true; }
       } else if (name == "set_mute") {
         t->mute = cmd.getBool("mute", cmd.getBool("value", false));
-        syncCurrentSequenceUnlocked();  // F18: stored per sequence
+        auto it = std::find(wholeTrackMutes_.begin(), wholeTrackMutes_.end(), t->id);
+        if (t->mute && it == wholeTrackMutes_.end()) { wholeTrackMutes_.push_back(t->id); std::sort(wholeTrackMutes_.begin(), wholeTrackMutes_.end()); }
+        if (!t->mute && it != wholeTrackMutes_.end()) wholeTrackMutes_.erase(it);
+        applyDesiredStockMutesUnlocked();
+        applied = true; reason = "stock mute trigger sent to helper";
         modelUpdated = true;
       } else {
         t->solo = cmd.getBool("solo", cmd.getBool("value", false));

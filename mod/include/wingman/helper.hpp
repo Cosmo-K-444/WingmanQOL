@@ -852,6 +852,17 @@ class Helper {
   // every release immediately when the watchdog heartbeat
   // expired, so a synthetic press can never stay stuck down.
   bool tick(int64_t nowMs, int64_t nowNs = 0) {
+    if (!pendingMuteSteps_.empty()) {
+      heartbeat(nowMs);  // bounded sequence: keep lease alive
+      std::vector<MuteStep> keep;
+      for (const MuteStep& s : pendingMuteSteps_) {
+        if (nowMs >= s.dueMs)
+          queueRecord(s.status, static_cast<uint8_t>(s.note),
+                      static_cast<uint8_t>(s.vel), nowNs);
+        else keep.push_back(s);
+      }
+      pendingMuteSteps_ = keep;
+    }
     if (pendingDoubleStopMs_ >= 0 && heartbeatFresh(nowMs) &&
         nowMs >= pendingDoubleStopMs_) {
       pendingDoubleStopMs_ = -1;
@@ -898,7 +909,7 @@ class Helper {
     if(held_.empty()&&padBankHeld_&&padBankUpPending_){queueRecord(0x80,kPadBankNote,0,nowNs);padBankHeld_=false;padBankLeaseUntilMs_=-1;padBankUpPending_=false;queued=true;}
     return queued || !queue_.empty();
   }
-  bool syntheticHeld() const { return !held_.empty() || shiftHeld_ || padBankHeld_; }
+  bool syntheticHeld() const { return !held_.empty() || shiftHeld_ || padBankHeld_ || !pendingMuteSteps_.empty(); }
   bool padBankHeld() const { return padBankHeld_; }
   bool padBankWatchdogReleased() const { return padBankWatchdogReleased_; }
   char bankLetter() const { return bankLetter_; }
@@ -969,6 +980,37 @@ class Helper {
                                     : " surface press queued via helper (hardware verify pending)")};
   }
 
+
+  // Stock mute-mode sequence (0.3.55): MUTE press/release, pad
+  // press/release per track, MUTE press/release to leave mute
+  // mode. SHIFT release first so a held SHIFT cannot turn the
+  // synthetic MUTE into stock UNMUTE ALL. Steps 160 ms apart,
+  // driven by tick().
+  Result queueMuteTracks(const std::vector<int>& pads, int64_t nowMs,
+                         int64_t nowNs = 0) {
+    (void)nowNs;
+    Result gate = gateCheck(nowMs);
+    if (!gate.applied) return gate;
+    if (pads.empty() || pads.size() > 16) return {false, "mute tracks must be 1-16 pads"};
+    for (int pad : pads) if (measuredPadNote(pad) < 0) return {false, "pad must be 1-16"};
+    if (!held_.empty() || !pendingMuteSteps_.empty())
+      return {false, "synthetic press already held; one action only"};
+    int64_t at = nowMs;
+    auto step = [&](uint8_t status, int note, int vel) {
+      pendingMuteSteps_.push_back({at, status, note, vel}); at += 160;
+    };
+    if (surface_.shiftHeldSurface || shiftHeld_) step(0x80, kShiftNote, 0);
+    int mute = measuredButtonNote("mute");
+    step(0x90, mute, 127); step(0x80, mute, 0);
+    for (int pad : pads) {
+      int note = measuredPadNote(pad);
+      step(0x99, note, 100); step(0x89, note, 0);
+    }
+    step(0x90, mute, 127); step(0x80, mute, 0);
+    return {true, "synthetic stock mute sequence queued for " +
+                      std::to_string(pads.size()) + " track(s)"};
+  }
+  bool muteSequencePending() const { return !pendingMuteSteps_.empty(); }
   // Double STOP (0.12.0): STOP note 81 and the 230 ms interval
   // between press starts were measured on hardware. First press
   // queues now; tick() queues the second press 230 ms after the
@@ -1342,6 +1384,8 @@ class Helper {
   std::vector<Held> held_;
   int64_t lastHeartbeatMs_ = -1;
   int64_t pendingDoubleStopMs_ = -1;
+  struct MuteStep { int64_t dueMs; uint8_t status; int note; int vel; };
+  std::vector<MuteStep> pendingMuteSteps_;
   bool shiftHeld_ = false;
   int64_t shiftLeaseUntilMs_ = -1;
   bool shiftWatchdogReleased_ = false;

@@ -1020,8 +1020,8 @@ int main() {
     runCmd(state, "{\"command\":\"select_sequence\",\"sequence\":2}");
     s = state.toJson();
     CHECK(s.find("transport")->getNumber("bars") == 8 &&
-              !s.find("tracks")->arr[0].getBool("mute"),
-          "F17/F18 sequence 2: 8 bars, mutes clear");
+              s.find("tracks")->arr[0].getBool("mute"),
+          "0355 sequence 2: 8 bars, whole-track mute stays");
     runCmd(state, "{\"command\":\"select_sequence\",\"sequence\":1}");
     s = state.toJson();
     CHECK(s.find("tracks")->arr[0].getBool("mute"),
@@ -3771,6 +3771,50 @@ int main() {
         ::unsetenv("WINGMAN_OVERLAY_CMD_PATH");
         ::unsetenv("WINGMAN_SONG_OVERLAY_STATE_PATH");
         fs::remove(cmdFile); fs::remove(stateFile);
+      }
+
+
+      // 0.3.55: stock mute sequence + whole-track persistence.
+      {
+        wingman::helper::Config mc; mc.enabled=true; mc.syntheticSurface=true;
+        mc.firmware=wingman::helper::kExpectedFirmware;
+        mc.stockHash=wingman::helper::kExpectedStockHashPrefix;
+        wingman::helper::Helper mh(mc); mh.heartbeat(1000);
+        mh.setSongOverlayOpen(true);
+        std::vector<std::string> cmds; uint8_t sDown[3]={0x90,49,127};
+        mh.feedOverlayControl(sDown,3,cmds);
+        auto r = mh.queueMuteTracks({3}, 1000);
+        CHECK(r.applied && mh.muteSequencePending(), "0355: mute sequence queued");
+        // SHIFT release first (no UNMUTE ALL), then MUTE, PAD3, MUTE.
+        std::vector<std::pair<int,int>> got;
+        for (int64_t now=1000; now<=3000; now+=160) {
+          mh.tick(now);
+          auto bytes = mh.drain(4096);
+          for (size_t off=0; off+32<=bytes.size(); off+=32)
+            got.push_back({bytes[off+16], bytes[off+17]});
+        }
+        std::vector<std::pair<int,int>> want={{0x80,49},{0x90,43},{0x80,43},
+          {0x99,wingman::helper::measuredPadNote(3)},{0x89,wingman::helper::measuredPadNote(3)},
+          {0x90,43},{0x80,43}};
+        CHECK(got==want && !mh.muteSequencePending(),
+              "0355: SHIFT release, MUTE+pad+MUTE sequence exact, no sample route");
+        // Service: companion set_mutes writes mute_tracks trigger; whole
+        // mute survives sequence load (colour does not return).
+        fs::path trig = fs::temp_directory_path() / "wingman-0355-trigger";
+        fs::remove(trig);
+        ::setenv("WINGMAN_HELPER_TRIGGER_PATH", trig.string().c_str(), 1);
+        StateModel sm2;
+        Json resp = runCmd(sm2, "{\"command\":\"set_mutes\",\"mutes\":{\"3\":true}}");
+        std::ifstream tin(trig); std::string ttext((std::istreambuf_iterator<char>(tin)), std::istreambuf_iterator<char>());
+        CHECK(resp.getBool("applied") && ttext.find("mute_tracks 3")!=std::string::npos,
+              "0355: companion M sends stock mute trigger");
+        runCmd(sm2, "{\"command\":\"select_sequence\",\"sequence\":2}");
+        bool stillMuted=false;
+        const Json* tracks = sm2.toJson().find("tracks");
+        if (tracks) for (const Json& tj : tracks->arr)
+          if (tj.getNumber("id",0)==3) stillMuted = tj.getBool("mute",false);
+        CHECK(stillMuted, "0355: whole-track mute stays across sequence load");
+        ::unsetenv("WINGMAN_HELPER_TRIGGER_PATH"); fs::remove(trig);
       }
 
       // Scope C Item 2 (0.3.52): measured power evdev 1:116:1 and B1 No reopen flow.

@@ -305,6 +305,16 @@ void checkTrigger() {
           restoreOverlayDisplayLocked(reason.c_str());
         }
         plainLog("overlay exit reason=" + reason + " suppression=off");
+      } else if (words[0] == "surface" && words.size() >= 4 &&
+                 words[2] == "mute_tracks") {
+        std::vector<int> pads; std::string cur;
+        for (char c : words[3] + ",") {
+          if (c == ',') { if (!cur.empty()) pads.push_back(atoi(cur.c_str())); cur.clear(); }
+          else cur += c;
+        }
+        auto r = h.queueMuteTracks(pads, now, nowNs());
+        plainLog(std::string("mute-tracks ") + words[3] + " " +
+                 (r.applied ? "queued" : "refused: " + r.reason));
       } else if (words[0] == "surface" && words.size() >= 5 &&
                  words[2] == "pad") {
         auto r = h.queuePad(atoi(words[3].c_str()),
