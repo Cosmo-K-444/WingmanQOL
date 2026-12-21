@@ -856,11 +856,11 @@ int main() {
     CHECK(s.getString("currentPage") == "song" &&
               s.getString("mpcPage") == "song" &&
               s.getString("companionPage") == "song" &&
-              s.find("page")->getString("companionLabel") == "Song" &&
+              s.find("page")->getString("companionLabel") == "Song Arrange" &&
               s.getString("stockPage") == "tracks" &&
               s.find("page")->getString("currentPage") == "song" &&
               s.find("page")->getString("stockPage") == "tracks",
-          "song overlay current and companion pages stay Song, stock Tracks separate");
+          "song overlay current and companion pages stay Song Arrange, stock Tracks separate");
     // Follow OFF leaves companion manual; Follow ON while Song is open moves to Song.
     runCmd(state, "{\"command\":\"set_follow_unit\",\"followUnit\":false}");
     runCmd(state, "{\"command\":\"set_companion_page\",\"page\":\"mixer\",\"origin\":\"companion\"}");
@@ -873,8 +873,8 @@ int main() {
     runCmd(state, "{\"command\":\"set_follow_unit\",\"followUnit\":true}");
     s = state.toJson();
     CHECK(s.getString("companionPage") == "song" &&
-              s.find("page")->getString("companionLabel") == "Song",
-          "turning follow on while Song overlay is open moves companion to Song");
+              s.find("page")->getString("companionLabel") == "Song Arrange",
+          "turning follow on while Song overlay is open moves companion to Song Arrange");
     runCmd(state, "{\"command\":\"set_mpc_page\",\"page\":\"sample\"}");
     runCmd(state, "{\"command\":\"set_companion_page\",\"page\":\"sample\",\"followUnit\":true}");
     s = state.toJson();
@@ -3981,12 +3981,24 @@ int main() {
       fs::remove(projPath);
       fs::remove(projPath.string() + ".wmqol");
       writeFileAtomic(projPath.string(),
-                      "{\"data\":{\"masterTempo\":128.5,\"sequences\":["
-                      "{\"index\":0,\"value\":{\"name\":\"Intro\",\"barCount\":2}},"
-                      "{\"index\":1,\"value\":{\"name\":\"Main Beat\",\"barCount\":4}}"
-                      "],\"songs\":[{\"value\":{\"steps\":["
-                      "{\"sequence\":1,\"repeats\":2},{\"sequence\":2,\"repeats\":4}"
-                      "]}}]}}");
+                      "ACVS\n1.4.0.8\nSerialisableProjectData\njson\nLinux\n"
+                      "{\"data\":{\"masterTempo\":128.5,\"tracks\":["
+                      "{\"name\":\"Kit A\",\"volume\":0.9,\"pan\":0.5,\"mute\":false,"
+                      "\"program\":{\"type\":0,\"padNoteMap\":{\"noteForPad\":{\"value0\":36}},"
+                      "\"drum\":{\"instruments\":[{\"layersv\":[{\"active\":true,\"sampleFile\":\"kick.wav\"}]}]}}}"
+                      "],\"sequences\":["
+                      "{\"key\":0,\"value\":{\"name\":\"Intro\",\"lengthBars\":2,\"bpm\":120.0,\"tempoEnable\":true,"
+                      "\"trackClipMaps\":[[{\"key\":\"Kit A\",\"value\":{\"eventList\":{\"events\":["
+                      "{\"type\":3,\"time\":0,\"muted\":false,\"note\":{\"note\":36,\"velocity\":0.8,\"length\":240}}"
+                      "]}}}]]}},"
+                      "{\"key\":1,\"value\":{\"name\":\"Main Beat\",\"lengthBars\":4,\"bpm\":128.5,\"tempoEnable\":true,"
+                      "\"trackClipMaps\":[[{\"key\":\"Kit A\",\"value\":{\"eventList\":{\"events\":["
+                      "{\"type\":3,\"time\":960,\"muted\":false,\"note\":{\"note\":36,\"velocity\":0.6,\"length\":240}}"
+                      "]}}}]]}}"
+                      "],\"songs\":[{\"name\":\"Main\",\"ignoreTempo\":false,\"items\":["
+                      "{\"item.sequenceIndex\":0,\"item.repeats\":2},"
+                      "{\"item.sequenceIndex\":1,\"item.repeats\":4}"
+                      "]}]}}");
       StateModel projSm;
       Json lr = runCmd(projSm, "{\"command\":\"load_project\",\"confirm\":true,\"path\":\"" +
                                    projPath.generic_string() + "\"}");
@@ -3995,9 +4007,11 @@ int main() {
                 pj.find("transport")->getNumber("bpm") == 128.5 &&
                 pj.find("sequences")->arr.size() == 2 &&
                 pj.find("sequences")->arr[1].getString("name") == "Main Beat" &&
-                pj.find("song")->find("steps")->arr.size() == 0 &&
-                pj.find("song")->getNumber("totalBars") == 0,
-            "0356 load_project parses BPM and sequences, no sidecar means empty Wingman Song");
+                pj.find("song")->find("steps")->arr.size() == 2 &&
+                pj.find("song")->find("steps")->arr[0].getNumber("tempoBpm") == 120 &&
+                pj.find("song")->find("steps")->arr[1].getNumber("tempoBpm") == 129 &&
+                pj.find("song")->getNumber("totalBars") == 20,
+            "0356 load_project parses BPM and sequences, no sidecar loads initial stock Song");
       fs::remove(projPath);
     }
   }
@@ -4032,15 +4046,31 @@ int main() {
     };
     auto writeProject = [](const fs::path& path, double bpm,
                            const std::string& n1, int b1,
-                           const std::string& n2, int b2) {
+                           const std::string& n2, int b2,
+                           bool withSong = true) {
       fs::create_directories(path.parent_path());
+      std::string songItems = withSong
+          ? "[{\"item.sequenceIndex\":0,\"item.repeats\":2}]"
+          : "[]";
+      std::string bpmStr = std::to_string(bpm);
       writeFileAtomic(path.string(),
-          "{\"data\":{\"masterTempo\":" + std::to_string(bpm) +
-          ",\"sequences\":[{\"index\":0,\"value\":{\"name\":\"" + n1 +
-          "\",\"barCount\":" + std::to_string(b1) +
-          "}},{\"index\":1,\"value\":{\"name\":\"" + n2 +
-          "\",\"barCount\":" + std::to_string(b2) +
-          "}}],\"songs\":[{\"value\":{\"steps\":[{\"sequence\":1,\"repeats\":2}]}}]}}");
+          "ACVS\n1.4.0.8\nSerialisableProjectData\njson\nLinux\n"
+          "{\"data\":{\"masterTempo\":" + bpmStr +
+          ",\"tracks\":[{\"name\":\"Kit A\",\"volume\":0.9,\"pan\":0.5,\"mute\":false,"
+          "\"program\":{\"type\":0,\"padNoteMap\":{\"noteForPad\":{\"value0\":36}},"
+          "\"drum\":{\"instruments\":[{\"layersv\":[{\"active\":true,\"sampleFile\":\"kick.wav\"}]}]}}}"
+          "],\"sequences\":[{\"key\":0,\"value\":{\"name\":\"" + n1 +
+          "\",\"lengthBars\":" + std::to_string(b1) +
+          ",\"bpm\":" + bpmStr + ",\"tempoEnable\":true,"
+          "\"trackClipMaps\":[[{\"key\":\"Kit A\",\"value\":{\"eventList\":{\"events\":["
+          "{\"type\":3,\"time\":0,\"muted\":false,\"note\":{\"note\":36,\"velocity\":0.75,\"length\":240}}"
+          "]}}}]]}},{\"key\":1,\"value\":{\"name\":\"" + n2 +
+          "\",\"lengthBars\":" + std::to_string(b2) +
+          ",\"bpm\":" + bpmStr + ",\"tempoEnable\":true,"
+          "\"trackClipMaps\":[[{\"key\":\"Kit A\",\"value\":{\"eventList\":{\"events\":["
+          "{\"type\":3,\"time\":960,\"muted\":false,\"note\":{\"note\":36,\"velocity\":0.5,\"length\":240}}"
+          "]}}}]]}}],\"songs\":[{\"name\":\"Main\",\"ignoreTempo\":false,\"items\":" +
+          songItems + "}]}}");
     };
     auto stepCount = [](StateModel& st) {
       return st.toJson().find("song")->find("steps")->arr.size();
@@ -4103,11 +4133,17 @@ int main() {
                 !rj.find("song")->getBool("playing"),
             "0356 unsaved restore wins, place restored, never auto-plays");
 
-      // Load never adopts; loading B shows B empty, unsaved file dormant.
+      // Load never adopts; loading B shows B's initial stock step, unsaved file dormant.
       runCmd(restarted, "{\"command\":\"load_project\",\"confirm\":true,\"path\":\"" +
                             projB.string() + "\"}");
-      CHECK(stepCount(restarted) == 0 &&
-                restarted.toJson().find("sequences")->arr.size() == 2 &&
+      Json bj = restarted.toJson();
+      CHECK(stepCount(restarted) == 1 &&
+                bj.find("song")->find("steps")->arr[0].getNumber("id") != stepId &&
+                bj.find("song")->find("steps")->arr[0].getNumber("tempoBpm") == 130 &&
+                bj.find("song")->getBool("loopEnabled") &&
+                bj.find("song")->getNumber("playheadBar") == 0 &&
+                bj.find("song")->getNumber("braceLengthBars") == 0 &&
+                bj.find("sequences")->arr.size() == 2 &&
                 fs::exists(mod / "unsaved-song.wmqol") &&
                 !fs::exists(mod / "unsaved-current.txt") &&
                 readText(mod / "remembered-project.txt") == "Projects/B.xpj\n",
@@ -4117,14 +4153,14 @@ int main() {
       runCmd(restarted, "{\"command\":\"add_song_step\",\"sequence\":1,\"repeats\":1}");
       runCmd(restarted, "{\"command\":\"load_project\",\"confirm\":true,\"path\":\"" +
                             projA.string() + "\"}");
-      CHECK(stepCount(restarted) == 0 &&
+      CHECK(stepCount(restarted) == 1 &&
                 restarted.toJson().getString("sidecarSyncStatus") == "none" &&
                 fs::exists(projB.string() + ".wmqol") &&
                 !fs::exists(projA.string() + ".wmqol"),
-            "0356 switch flushes old sidecar, missing sidecar is clean empty");
+            "0356 switch flushes old sidecar, missing sidecar loads initial stock Song");
       runCmd(restarted, "{\"command\":\"load_project\",\"confirm\":true,\"path\":\"" +
                             projB.string() + "\"}");
-      CHECK(stepCount(restarted) == 1,
+      CHECK(stepCount(restarted) == 2,
             "0356 loading a project restores its own sidecar Song");
 
       // Overlay exit and transport stop flush immediately.
@@ -4134,7 +4170,7 @@ int main() {
       restarted.syncFromHelperFiles();
       Sidecar bSide;
       CHECK(bSide.load(projB.string() + ".wmqol") &&
-                bSide.doc().find("phase3")->find("song")->find("steps")->arr.size() == 2 &&
+                bSide.doc().find("phase3")->find("song")->find("steps")->arr.size() == 3 &&
                 !restarted.songAutosaveDirty(),
             "0356 Song overlay exit flushes after edits");
       runCmd(restarted, "{\"command\":\"add_song_step\",\"sequence\":1,\"repeats\":1}");
@@ -4142,38 +4178,43 @@ int main() {
                       "1 overlay_exit b3\n2 transport_stop\n");
       restarted.syncFromHelperFiles();
       CHECK(bSide.load(projB.string() + ".wmqol") &&
-                bSide.doc().find("phase3")->find("song")->find("steps")->arr.size() == 3,
+                bSide.doc().find("phase3")->find("song")->find("steps")->arr.size() == 4,
             "0356 transport stop flushes after edits");
     }
 
     // Empty project saved, then restart, stays empty.
     {
+      fs::path projEmpty = card / "Projects" / "Empty.xpj";
+      writeProject(projEmpty, 120, "Intro", 2, "Main Beat", 4, /*withSong=*/false);
       StateModel st;
       st.configureSongPersistence(mod.string(), card.string(), internal.string());
       runCmd(st, "{\"command\":\"load_project\",\"confirm\":true,\"path\":\"" +
-                     projA.string() + "\"}");
+                     projEmpty.string() + "\"}");
       Json save = runCmd(st, "{\"command\":\"save_project\",\"path\":\"" +
-                                 projA.string() + "\"}");
+                                 projEmpty.string() + "\"}");
       CHECK(save.getBool("ok") &&
                 save.find("result")->getBool("sidecarSaved") &&
-                fs::exists(projA.string() + ".wmqol"),
+                fs::exists(projEmpty.string() + ".wmqol"),
             "0356 save_project writes sidecar half");
       StateModel restarted;
       restarted.configureSongPersistence(mod.string(), card.string(),
                                          internal.string());
       CHECK(stepCount(restarted) == 0 &&
                 restarted.toJson().find("sequences")->arr.size() == 2 &&
-                restarted.toJson().getString("loadedProjectPath") == projA.string(),
+                restarted.toJson().getString("loadedProjectPath") == projEmpty.string(),
             "0356 empty project stays empty after restart");
     }
 
     // Damaged sidecar untouched until first new edit overwrites it.
     {
+      writeFileAtomic((mod / "remembered-project.txt").string(),
+                      "Projects/A.xpj\n");
       writeFileAtomic(projA.string() + ".wmqol", "{bad json!!!");
       StateModel st;
       st.configureSongPersistence(mod.string(), card.string(), internal.string());
-      CHECK(stepCount(st) == 0 &&
+      CHECK(stepCount(st) == 1 &&
                 st.toJson().getString("sidecarSyncStatus") == "damaged" &&
+                !st.songAutosaveDirty() &&
                 readText(projA.string() + ".wmqol") == "{bad json!!!",
             "0356 damaged sidecar untouched at startup");
       runCmd(st, "{\"command\":\"select_track\",\"track\":4}");
@@ -4183,7 +4224,7 @@ int main() {
       runCmd(st, "{\"command\":\"add_song_step\",\"sequence\":1,\"repeats\":1}");
       runCmd(st, "{\"command\":\"stop\"}");
       Sidecar repaired;
-      CHECK(repaired.load(projA.string() + ".wmqol") && stepCount(st) == 1,
+      CHECK(repaired.load(projA.string() + ".wmqol") && stepCount(st) == 2,
             "0356 first new edit overwrites damaged sidecar");
 
       // Load-time fingerprint: model-only rename/BPM must not mismatch.
@@ -4205,7 +4246,7 @@ int main() {
                                        internal.string());
       CHECK(changed.toJson().getString("sidecarSyncStatus") == "mismatch" &&
                 !changed.toJson().find("companionUndoHistory")->has("past") &&
-                stepCount(changed) == 1,
+                stepCount(changed) == 2,
             "0356 external change mismatch keeps Song, undo off");
       writeProject(projA, 120, "Intro", 2, "Main Beat", 4);
       Sidecar noFp;
@@ -4265,7 +4306,7 @@ int main() {
       StateModel restarted;
       restarted.configureSongPersistence(mod3.string(), card.string(),
                                          internal.string());
-      CHECK(stepCount(restarted) == 1 &&
+      CHECK(stepCount(restarted) == 2 &&
                 restarted.toJson().getString("loadedProjectPath") == projI.string(),
             "0356 internal-memory Song restored after restart");
     }
@@ -4341,7 +4382,7 @@ int main() {
                       "3 read-open flags=0 " + projA.string() + "\n");
       st.syncFromHelperFiles();
       CHECK(st.toJson().getString("loadedProjectPath") == projB.string() &&
-                stepCount(st) == 3,
+                stepCount(st) == 4,
             "0356 helper read-open loads own Song, duplicate event ignored");
     }
 
