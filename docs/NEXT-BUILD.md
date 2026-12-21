@@ -415,3 +415,24 @@ Consolidated 0.3.34 build per the 0.3.34 prompt: all 44 proving gates removed, C
 - Decision needed: exact chip action for choosing which sequence a step plays.
 - Decision needed: New Sequence place.
 - Narrow layout remains a later decision.
+
+### Colour decisions in UI changes scope (21 Dec 2026)
+
+- Arrange header order: Loop, play button, Zoom left to right.
+- Play button immediately right of Loop; Zoom slider after the play button.
+- Inspector gets a separate sequence chooser; chip click selects only and chip drag reorders.
+- Inspector Sequence row only renames the sequence.
+- Exact Inspector sequence chooser wording is still pending.
+- Device cells: gradient colour, brightest Track 1 to dimmest Track 16, red default, replacing multi colour cells.
+- Chip colour per Song step; track colour per track.
+- Timeline chip colour picker in Inspector under Selected step; selected-track colour picker also in Inspector.
+- Fixed Ableton 70-colour palette only, arranged 7 columns by 10 rows, for chip and track.
+- Exact Ableton colour values from a checked source table before build, source stated in the build report, no guessed values.
+- Picker labels exactly "Step colour" and "Track colour".
+- Step and track colours save in the sidecar, autosave after 2000 milliseconds, undo and redo included.
+- Companion Arrange cells match device gradient exactly.
+- Mute, selected, playing, missing, and playhead looks stay distinct from gradient at every brightness.
+- Decision needed: exact Inspector sequence chooser wording.
+- Decision needed: New Sequence place.
+- Narrow layout remains a later decision.
+- No build starts from this scope update alone.

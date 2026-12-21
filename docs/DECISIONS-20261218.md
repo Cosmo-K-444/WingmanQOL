@@ -365,3 +365,38 @@ No generic decision-needed label without exact evidence.
 - Decision needed: exact chip action for choosing which sequence a step plays.
 - Decision needed: New Sequence place, because the Inspector Sequence row only renames.
 - Narrow layout remains a later decision.
+
+### Colour decisions and UI scope (21 Dec 2026)
+
+- Arrange header order choice A: Loop, play button, and Zoom sit left to right in that order.
+- The play button is immediately right of Loop, and the Zoom slider sits after the play button.
+- This resolves the earlier header order decision needed line.
+- Sequence choosing choice C: Inspector gets a separate sequence chooser.
+- Timeline chip click still selects the step only, and timeline chip drag still reorders Song steps.
+- The Inspector Sequence row still only renames the sequence.
+- Exact Inspector sequence chooser wording is still pending, and no Inspector text is added without a user decision.
+- Device Song Arrange cells change from multi colour to gradient colour.
+- Gradient brightness runs from brightest in Track 1 to dimmest in Track 16.
+- Red is the default colour.
+- Chip colour is per Song step, and track colour is per track.
+- Companion timeline chips have a colour picker in Inspector under Selected step.
+- Selected tracks also have a colour picker.
+- Fixed colour palette only is used for chip and track, with no free colour picker.
+- Palette range is the Ableton track colour picker range: 70 colours.
+- Palette grid is arranged 7 columns by 10 rows.
+- Exact Ableton colour values must come from a checked source table before build, with the source stated in the build report.
+- Colour values are not guessed from memory.
+- Chip picker label is exactly "Step colour".
+- Track picker label is exactly "Track colour".
+- Step colour and track colour save in the sidecar.
+- Step and track colour changes autosave after 2000 milliseconds.
+- Undo and redo include step and track colour changes.
+- Companion Arrange cells match the device gradient exactly.
+- Mute, selected, playing, missing, and playhead looks stay distinct from the gradient.
+- Muted cells stay distinct from dimmest Track 16 gradient cells.
+- Selected track, selected step, playing step, missing sequence, and playhead remain readable at every gradient brightness.
+- Missing sequence distinction is not red alone, because red is the default colour.
+- Decision needed: exact Inspector sequence chooser wording.
+- Decision needed: New Sequence place.
+- Narrow layout remains a later decision.
+- No build starts from these colour decisions alone.
