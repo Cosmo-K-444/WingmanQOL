@@ -205,3 +205,25 @@ No generic decision-needed label without exact evidence.
 - Settings Log survives Companion reload, service restart, and reboot.
 - Settings labels are exactly "Timing in between autosave", "Number of recovery copies to keep before overwrite", and "Idle time before autosave, for crash recovery".
 - No small comments or explanations are added under those Settings labels.
+
+### Song drag, device controls, and labels (21 Dec 2026)
+
+- Companion Song step drag shows a full chip copy following the pointer.
+- The original chip stays in place as a dimmed placeholder during drag.
+- Drag can start from the whole chip or from the grip.
+- Drag becomes active after the pointer moves 6 pixels; a press and release below that distance selects the step.
+- Inside Song and Song Arrange, SHIFT encoder turn moves between tracks, up and down.
+- Clockwise SHIFT encoder turn selects the next track down.
+- Counter-clockwise SHIFT encoder turn selects the previous track up.
+- SHIFT encoder turn no longer changes zoom.
+- K3 remains BARS ACROSS, and the K3 ZOOM label while SHIFT is held is removed.
+- Inside Song and Song Arrange, SHIFT+MINUS is undo and SHIFT+PLUS is redo.
+- Undo and redo cover Wingman Song changes only, not stock project changes.
+- No new SHIFT labels are added for undo, redo, or track navigation.
+- The status-line label while SHIFT is held is exactly "Shift+Mute - MUTE TRACK".
+- Inside Song and Song Arrange, plain PLUS moves the current selected step right by one place.
+- Inside Song and Song Arrange, plain MINUS moves the current selected step left by one place.
+- Plain PLUS and MINUS no longer select the previous or next track inside Song and Song Arrange.
+- When the selected step is already the first step, plain MINUS does nothing.
+- When the selected step is already the last step, plain PLUS does nothing.
+- After a successful move, selection becomes the step that has just been moved, in its new place.

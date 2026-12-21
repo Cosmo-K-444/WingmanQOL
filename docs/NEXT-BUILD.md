@@ -252,8 +252,8 @@ Consolidated 0.3.34 build per the 0.3.34 prompt: all 44 proving gates removed, C
 - Output all panel messages in a scrollable Settings text area labelled "Log".
 - Settings Log shows everything for debugging for now, including every successful automatic save.
 - Show BPM immediately when entering the Song page, without editing first.
-- Companion Song step drag chip remains undecided: full chip following the pointer or a smaller label.
-- Device move-steps in Arrange remains undecided.
+- Companion Song step drag: full chip copy follows the pointer, original chip stays as a dimmed placeholder, whole-chip and grip drag both work, drag starts after 6 pixels of pointer movement.
+- Device move step in Song and Song Arrange: plain PLUS moves the current selected step right by one place, plain MINUS moves it left by one place, first step MINUS does nothing, last step PLUS does nothing, and selection becomes the moved step in its new place.
 - Automatic sidecar save and startup restore of the last song.
 - New empty project stays empty after reboot.
 - Hard-coded default song is not the visible startup song.
@@ -285,3 +285,8 @@ Consolidated 0.3.34 build per the 0.3.34 prompt: all 44 proving gates removed, C
 - Unsaved current work keeps priority; the remembered saved project does not auto-load over it.
 - Cleanup keeps the newest configured number of recovery copies, default 20, and deletes older copies automatically.
 - Each cleanup deletion writes a message in the Settings Log.
+- Inside Song and Song Arrange, SHIFT encoder turn moves between tracks: clockwise selects the next track down, counter-clockwise selects the previous track up.
+- SHIFT encoder turn no longer changes zoom; K3 remains BARS ACROSS and the K3 ZOOM label while SHIFT is held is removed.
+- Inside Song and Song Arrange, SHIFT+MINUS is undo and SHIFT+PLUS is redo for Wingman Song changes only, not stock project changes.
+- No new SHIFT labels for undo, redo, or track navigation.
+- Status-line label while SHIFT is held is exactly "Shift+Mute - MUTE TRACK".
