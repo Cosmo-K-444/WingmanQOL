@@ -236,6 +236,48 @@ No generic decision-needed label without exact evidence.
 - Deferred does not mean optional.
 - The order among deferred items is not decided in these documents.
 
+### Song autosave decisions 1 to 8 (21 Dec 2026, next build)
+
+- Decision 1: debounce is 2000 milliseconds after the last edit, with no maximum wait during continuous editing.
+- Decision 1: immediate saving happens on project switch, on the Save Project command, on Song overlay exit after edits, on transport stop after edits, and on first save adoption.
+- Decision 1: the exact debounce time settles the earlier short debounce decision.
+- Decision 2: the save failure warning appears in Inspector with exact wording "Song save failed".
+- Decision 2: no other text is added in Inspector without a user decision on the exact wording.
+- Decision 2: green and red panel removal, Settings Log, and the autosave dot stay deferred to later builds, so those panels stay as they are today in this build.
+- Decision 3: card projects and internal-memory projects are both remembered in this build.
+- Decision 3: internal-memory project paths are not silently refused.
+- Decision 4: power-loss safe writing sits in the shared write routine for all files using it.
+- Decision 4: the earlier Song-files-only wording is superseded after rollback.
+- Decision 4: the build report lists every caller of the shared write routine, so the wider effect is stated plainly.
+- Decision 4: writes stay outside the model lock and outside playback, audio, and encoder paths.
+- Decision 5: default Song steps are removed.
+- Decision 5: hard-coded Sequence 1 to Sequence 4 are removed when no project is loaded.
+- Decision 5: hard-coded sequences are invented by code at fresh start and are not sequences loaded from a project.
+- Decision 5: sequences loaded from a real project stay untouched.
+- Decision 6: track selection alone does not save.
+- Decision 6: the selected track is not restored after reboot.
+- Decision 7: the playhead restores to the start of the saved bar only.
+- Decision 7: exact position inside the saved bar is not restored.
+- Decision 8: project read opens and write opens are separated in this build.
+- Decision 8: hardware testing proves save, save-as, and reboot behaviour before the build is called fixed.
+- Decision 8: debug code is written in this build for later fixes.
+- Decision 8: debug logging covers project read-open, project write-open, project close, project bind, sidecar write success, sidecar write failure, remembered project restore, unsaved song restore, first save adoption, load never adopting, empty project restore, damaged sidecar, fingerprint match, fingerprint mismatch, and missing remembered project.
+- Decision 8: debug code does not change live behaviour and does not add screen text.
+
+### Decompile findings for Song autosave (21 Dec 2026)
+
+- Stock normal boot opens a small empty project.
+- Startup restore therefore loads the remembered project and sidecar itself, without waiting for stock to reopen the project.
+- A Load last project choice beside crash wording is a crash-recovery choice, not proof of normal boot reopening.
+- The reference method separates save, load, and new through three different stock functions.
+- Reference study is method only, with no reference code copied into WingmanQOL.
+- Save and save-as reach the same reference-hooked stock save function, and the saved path comparison separates normal save from first save or save-as.
+- The exact stock Save Project file route is still unknown: direct path writing against temporary file plus rename is not proven.
+- Whether stock file writing differs between save and save-as underneath the stock save function is not proven.
+- The helper hooks file open, fopen, and close routes today.
+- The helper does not hook rename today.
+- The project-open note throws away open flags and fopen mode today, so a save write-open and a load read-open look the same to the service.
+
 ### Song Arrange panel, timeline, and Inspector (21 Dec 2026, later builds)
 
 - Bar and sub-bar markers start at bar 0 in the timeline area only.

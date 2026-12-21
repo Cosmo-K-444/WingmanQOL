@@ -245,7 +245,11 @@ Reboot B2 disabled. autorun.sh untouched. companion/index.html metadata untouche
 
 Consolidated 0.3.34 build per the 0.3.34 prompt: all 44 proving gates removed, Companion sidebar restructured (Follow Unit top; Song, Tracks, Sample, Sequence, Mixer, Pad FX, Chop, Sample Select, Sample Record, Seq Record, File, Routing, Mirror, Phase 3 status-only, Settings), mock mode removed, disconnect redesign (disabled screen + Connect top + 4 s auto-retry), Reboot B2 removed, MIDI checklist removed (auto-detect only), Song DFOS Arrange view, test button source colours (SampQOL purple / DFOS yellow / overlap teal, temporary), Debug Black Box (companion-side best effort). Version 0.3.34 in kModVersion, COMPANION_VERSION, supervisor.sh, autorun.sh, settings.conf.example, supervisor-lib splash. C++ mod not compiled on this PC (no POSIX toolchain); C++ edits hand-checked. Approved page control tables unavailable from Kramer conversation memory: new pages built from the prompt key-page specifics only; controls with no unit command are reported decision-needed in the build report.
 
-## Next build list update (21 Dec 2026)
+## Superseded next build list update (21 Dec 2026)
+
+- This older section is decision history only and is not the next build list.
+- The newer Next build scope section below wins wherever the two sections differ.
+- Items in this older section that are not in the next build scope defer to later builds.
 
 - Remove green success and red failure command panels from all Companion pages.
 - Never add the green panel anywhere again.
@@ -317,6 +321,35 @@ Consolidated 0.3.34 build per the 0.3.34 prompt: all 44 proving gates removed, C
 - Remembering a path does not overwrite the existing project file.
 - Manual project load flushes pending edits first, then loads the chosen sidecar or an empty song, and never adopts the unsaved song.
 - Saving a current unsaved project adopts the unsaved song on first save and updates the remembered path.
+
+#### Song autosave decisions 1 to 8 (21 Dec 2026)
+
+- Decision 1: debounce is 2000 milliseconds after the last edit, with no maximum wait during continuous editing.
+- Decision 1: immediate saving happens on project switch, on the Save Project command, on Song overlay exit after edits, on transport stop after edits, and on first save adoption.
+- Decision 2: the save failure warning appears in Inspector with exact wording "Song save failed".
+- Decision 2: no other text is added in Inspector without a user decision on the exact wording.
+- Decision 2: green and red panel removal, Settings Log, and the autosave dot stay deferred, so those panels stay as they are today in this build.
+- Decision 3: card projects and internal-memory projects are both remembered in this build.
+- Decision 3: internal-memory project paths are not silently refused.
+- Decision 4: power-loss safe writing sits in the shared write routine for all files using it.
+- Decision 4: the earlier Song-files-only wording is superseded.
+- Decision 4: the build report lists every caller of the shared write routine.
+- Decision 4: writes stay outside the model lock and outside playback, audio, and encoder paths.
+- Decision 5: default Song steps are removed.
+- Decision 5: hard-coded Sequence 1 to Sequence 4 are removed when no project is loaded.
+- Decision 5: sequences loaded from a real project stay untouched.
+- Decision 6: track selection alone does not save.
+- Decision 6: the selected track is not restored after reboot.
+- Decision 7: the playhead restores to the start of the saved bar only.
+- Decision 8: project read opens and write opens are separated in this build.
+- Decision 8: hardware testing proves save, save-as, and reboot behaviour before the build is called fixed.
+- Decision 8: debug code is written in this build for later fixes.
+- Decision 8: debug logging covers project read-open, project write-open, project close, project bind, sidecar write success, sidecar write failure, remembered project restore, unsaved song restore, first save adoption, load never adopting, empty project restore, damaged sidecar, fingerprint match, fingerprint mismatch, and missing remembered project.
+- Decision 8: debug code does not change live behaviour and does not add screen text.
+- Decompile finding: stock normal boot opens a small empty project, so startup restore loads the remembered project and sidecar itself.
+- Decompile finding: the reference method separates save, load, and new through three different stock functions; method only, with no reference code copied.
+- Decompile finding: the exact stock Save Project file route, direct path writing against temporary file plus rename, is still unknown.
+- Current code finding: the helper hooks file open, fopen, and close routes today, and does not hook rename today.
 
 ### Later builds: decided changes deferred from the next build
 
