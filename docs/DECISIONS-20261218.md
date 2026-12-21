@@ -159,9 +159,17 @@ No generic decision-needed label without exact evidence.
 
 ### Autosave recovery decisions 8 to 12 (21 Dec 2026)
 
-- Decision 8: autosave recovery timing follows the reference timing.
-- Recovery waits 3 seconds without input, with a 60-second maximum during continuous editing.
-- Decision 9: recovery history keeps 20 dated copies.
+- Decision 8: autosave recovery timing is configurable in Settings.
+- Settings label: "Timing in between autosave".
+- Timing in between autosave is the interval between recovery writes.
+- Interval range is 60 seconds to 5 minutes, default 60 seconds.
+- Settings label: "Idle time before autosave, for crash recovery".
+- Idle time range is 1 to 60 seconds, default 3 seconds.
+- Recovery writing waits for the configured idle time without input.
+- Continuous editing does not delay recovery beyond the configured interval.
+- Decision 9: recovery history keeps dated copies.
+- Settings label: "Number of recovery copies to keep before overwrite".
+- Recovery copies range is 10 to 100, default 20.
 - Recovery copies live in the WingmanQOL folder.
 - Recovery does not constantly overwrite the same file.
 - Decision 10: autosave covers project recovery plus sidecar Song save.
@@ -170,7 +178,19 @@ No generic decision-needed label without exact evidence.
 - Decision 11: startup prompts to choose recovery or the saved project.
 - The prompt offers unsaved recovery and does not auto-load the remembered saved project over unsaved work.
 - Unsaved current work keeps priority until a startup choice is made.
-- Decision 12: cleanup keeps the newest 20 recovery copies.
+- Decision 12: cleanup keeps the newest configured number of recovery copies, default 20.
 - Older recovery copies are deleted automatically.
 - Each cleanup deletion writes a message in the Settings Log.
 - Log deletion means a deletion message in the Log, not deletion of the Log.
+
+### Autosave indicator and Settings (21 Dec 2026)
+
+- Autosave shows a small dot indicator.
+- The dot appears in the Companion header and the Song overlay header.
+- Amber dot means autosave is writing.
+- Green dot briefly means autosave succeeded.
+- Red dot means autosave failed and stays until the next success.
+- Autosave does not show a progress bar blocking use.
+- Settings Log shows everything.
+- Settings labels are exactly "Timing in between autosave", "Number of recovery copies to keep before overwrite", and "Idle time before autosave, for crash recovery".
+- No small comments or explanations are added under those Settings labels.

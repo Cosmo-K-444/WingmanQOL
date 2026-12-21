@@ -264,10 +264,18 @@ Consolidated 0.3.34 build per the 0.3.34 prompt: all 44 proving gates removed, C
 - Damaged sidecar untouched until the first new edit overwrites it.
 - Missing remembered project checked once at startup only, with no mid-session auto-switch.
 - Unsaved current project wins over a found remembered project on reboot.
-- Autosave recovery timing: 3 seconds without input, 60-second maximum during continuous editing.
-- Recovery history: 20 dated copies in the WingmanQOL folder, not constant overwrite of one file.
+- Settings label "Timing in between autosave": interval 60 seconds to 5 minutes, default 60 seconds.
+- Settings label "Idle time before autosave, for crash recovery": 1 to 60 seconds, default 3 seconds.
+- Continuous editing does not delay recovery beyond the configured interval.
+- Settings label "Number of recovery copies to keep before overwrite": 10 to 100, default 20.
+- Recovery history: dated copies in the WingmanQOL folder, not constant overwrite of one file.
+- No small comments or explanations under those Settings labels.
+- Autosave small dot in the Companion header and Song overlay header.
+- Dot colours: amber writing, green success briefly, red failure until the next success.
+- No autosave progress bar blocking use.
+- Settings Log shows everything.
 - Autosave covers project recovery plus sidecar Song save.
 - Startup prompt chooses recovery or the saved project.
 - Unsaved current work keeps priority; the remembered saved project does not auto-load over it.
-- Cleanup keeps the newest 20 recovery copies and deletes older copies automatically.
+- Cleanup keeps the newest configured number of recovery copies, default 20, and deletes older copies automatically.
 - Each cleanup deletion writes a message in the Settings Log.
