@@ -112,3 +112,55 @@ No generic decision-needed label without exact evidence.
 - Decoy protection remains inactive/doubly gated unless Kramer changes decision.
 - Touchscreen/handphone tests final pre-public only.
 - Remote Screen Share Audio logged future, not built unless Kramer says.
+
+## Sidecar save, startup restore, and autosave protection (21 Dec 2026)
+
+### Decided
+
+- Automatic sidecar save and startup restore of the last song.
+- A new empty project saved and then rebooted stays empty.
+- The hard-coded default song is not the visible startup song.
+- An unsaved song is restored after reboot from an unsaved-song file.
+- Unsaved song adoption happens on first save only, never on load.
+- Loading a different project shows that project's sidecar song or an empty song, never the previous unsaved song.
+- Save timing uses a short debounce after edits to avoid constant encoder writing.
+- Selected step, playhead bar, loop, and loop brace restore after reboot.
+- Playback never auto-starts after reboot.
+- Selection-only changes also save with debounce.
+- Fingerprint uses load-time project facts, fixed in the same build.
+- Settings Log shows everything for debugging for now.
+- Log includes every successful automatic save, failures, restore, binding, and empty-project events.
+- Green success and red failure panels are removed from all pages.
+- The green panel is never added anywhere again.
+- Panel messages go to a scrollable Settings text area labelled "Log".
+- A damaged sidecar stays untouched until the first new edit overwrites it.
+- A missing remembered project stays remembered.
+- Remembered project checking happens once at startup only.
+- No constant checking, polling, or mid-session auto-switch on card insert.
+- A current unsaved project stays current on card insert.
+- On reboot, an existing unsaved current project wins over a found remembered project.
+- Remembering a path does not overwrite the existing project file.
+- Sidecar writes follow edits or selection debounce, project-switch flush, Save Project, overlay exit after edits, or transport stop after edits.
+- Manual project load flushes pending edits first, then loads the chosen sidecar or an empty song.
+- Saving a current unsaved project adopts the unsaved song on first save and updates the remembered path.
+
+### Reference behaviour and difference
+
+- Reference sidecar storage covers extra settings only, not song steps.
+- Reference sidecar saving is immediate per edit, with no sidecar debounce.
+- Reference unsaved state stays in memory only.
+- Reference first save adopts state; load never adopts and clears to defaults.
+- Reference new empty projects use defaults.
+- Reference reboot has no sidecar restore until the project load hook fires.
+- Reference autosave recovery is separate, with 3 seconds without input and a 60-second maximum.
+- Stock projects do not store the Song chain, repeats, per-step tempo, cell mutes, loop brace, selected step, playhead, or undo.
+- The sidecar therefore stores extra Song information.
+- Debounced saving is an approved deviation to avoid constant encoder writing.
+
+### Pending decisions
+
+- Autosave recovery timing.
+- Recovery history count and place.
+- Project autosave versus sidecar only.
+- Recovery prompt and restore behaviour.
+- Cleanup of old recovery files.

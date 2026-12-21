@@ -244,3 +244,24 @@ Reboot B2 disabled. autorun.sh untouched. companion/index.html metadata untouche
 ## 0.3.34 review-branch build (18 Dec 2026, branch opencode-phase3-review-20261217)
 
 Consolidated 0.3.34 build per the 0.3.34 prompt: all 44 proving gates removed, Companion sidebar restructured (Follow Unit top; Song, Tracks, Sample, Sequence, Mixer, Pad FX, Chop, Sample Select, Sample Record, Seq Record, File, Routing, Mirror, Phase 3 status-only, Settings), mock mode removed, disconnect redesign (disabled screen + Connect top + 4 s auto-retry), Reboot B2 removed, MIDI checklist removed (auto-detect only), Song DFOS Arrange view, test button source colours (SampQOL purple / DFOS yellow / overlap teal, temporary), Debug Black Box (companion-side best effort). Version 0.3.34 in kModVersion, COMPANION_VERSION, supervisor.sh, autorun.sh, settings.conf.example, supervisor-lib splash. C++ mod not compiled on this PC (no POSIX toolchain); C++ edits hand-checked. Approved page control tables unavailable from Kramer conversation memory: new pages built from the prompt key-page specifics only; controls with no unit command are reported decision-needed in the build report.
+
+## Next build list update (21 Dec 2026)
+
+- Remove green success and red failure command panels from all Companion pages.
+- Never add the green panel anywhere again.
+- Output all panel messages in a scrollable Settings text area labelled "Log".
+- Settings Log shows everything for debugging for now, including every successful automatic save.
+- Show BPM immediately when entering the Song page, without editing first.
+- Companion Song step drag chip remains undecided: full chip following the pointer or a smaller label.
+- Device move-steps in Arrange remains undecided.
+- Automatic sidecar save and startup restore of the last song.
+- New empty project stays empty after reboot.
+- Hard-coded default song is not the visible startup song.
+- Unsaved song restores after reboot and adopts on first save only, never on load.
+- Short debounce after edits and selection-only changes.
+- Restore selected step, playhead bar, loop, and brace; never auto-start playback.
+- Fingerprint fix using load-time project facts in the same build.
+- Damaged sidecar untouched until the first new edit overwrites it.
+- Missing remembered project checked once at startup only, with no mid-session auto-switch.
+- Unsaved current project wins over a found remembered project on reboot.
+- Pending autosave decisions: recovery timing, history count and place, project autosave versus sidecar only, recovery prompt and restore behaviour, and cleanup.
