@@ -400,3 +400,37 @@ No generic decision-needed label without exact evidence.
 - Decision needed: New Sequence place.
 - Narrow layout remains a later decision.
 - No build starts from these colour decisions alone.
+
+### Hybrid cell visual and remaining UI decisions (21 Dec 2026)
+
+- Inspector sequence chooser label is exactly "Sequence".
+- Inspector rename row label is exactly "Name".
+- "Sequence" chooses which existing sequence the selected Song step plays.
+- "Name" renames the chosen sequence.
+- Repeats and Tempo stay as decided for Inspector Selected step.
+- No adding of a brand new sequence in Song Arrange.
+- No New Sequence entry is added to the Inspector Sequence chooser.
+- No New Sequence button is added to the Arrange header.
+- Creating a brand new sequence stays outside Song Arrange.
+- Narrow layout decision is deferred.
+- Narrow layout keeps current behaviour in the UI changes build, with layout design decided later.
+- Deferred narrow layout does not mean optional.
+- Hybrid Arrange cell visual decision from 19 Dec 2026 is added to the UI changes build scope.
+- Non-empty Arrange cells are painted, and empty Arrange cells stay transparent.
+- Real sample waveform peaks are extracted from sample files on the MPC Sample.
+- Waveform peaks are cached by sample path plus size, modified time, or hash.
+- Note-velocity bars are the distinct fallback for MIDI-only, uncached, missing, unreadable, or still-loading tracks.
+- No fake waveform is painted.
+- Hybrid waveform peaks and velocity fallback live together with gradient cells.
+- Gradient colour is the cell colour, and waveform peaks or velocity bars are drawn inside the cell.
+- Current state, checked read-only: waveform sample is not shown in Companion Arrange cells.
+- Current state: MIDI velocity bars exist in code, but velocity scale is broken.
+- Velocity is normalised to 0 to 1 when state is read, then bar drawing divides by 127 again, so loud and soft notes draw as the same tiny tick.
+- Current state: velocity bar source is broken.
+- Bars use one global track note list, not notes per sequence, so the same bars repeat in every Song step and repeat.
+- Project loading does not fill track notes or track sample assignments, so a loaded stock project can show no Companion cells even though device shows coloured cells.
+- Earlier builder limit, recorded plainly: real waveform peak extraction and cache were not delivered, because per-track sample paths, sizes, and modified times were not exposed.
+- Velocity bars became the only cell visual, and no fake waveform was painted.
+- Exact stock project fields for per-sequence track notes and sample assignments remain unproven until checked against a real project file.
+- Field names are not guessed.
+- No build starts from these decisions alone.

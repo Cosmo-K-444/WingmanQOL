@@ -436,3 +436,22 @@ Consolidated 0.3.34 build per the 0.3.34 prompt: all 44 proving gates removed, C
 - Decision needed: New Sequence place.
 - Narrow layout remains a later decision.
 - No build starts from this scope update alone.
+
+### Hybrid cell visual in UI changes scope (21 Dec 2026)
+
+- Inspector labels: sequence chooser exactly "Sequence", rename row exactly "Name".
+- "Sequence" chooses an existing sequence for the selected Song step; "Name" renames the chosen sequence.
+- No adding of a brand new sequence in Song Arrange, in the Inspector chooser, or in the Arrange header.
+- Narrow layout deferred: current behaviour in this build, layout design later, not optional.
+- Hybrid cell visual from 19 Dec 2026 is in scope with gradient cells.
+- Non-empty cells painted; empty cells transparent.
+- Real sample waveform peaks extracted from sample files on the MPC Sample, cached by path plus size, modified time, or hash.
+- Note-velocity bars are the distinct fallback for MIDI-only, uncached, missing, unreadable, or still-loading tracks.
+- No fake waveform painted.
+- Gradient is cell colour; waveform peaks or velocity bars drawn inside the cell.
+- Fix broken velocity scale: normalised 0 to 1 velocity must not be divided by 127 again.
+- Fix broken velocity source: bars must use notes for the sequence each Song step plays, not one global track note list repeated in every step.
+- Project loading must supply per-sequence track notes and sample assignments, or state plainly what remains unproven.
+- Earlier limit to close: waveform peak extraction and cache were not delivered because per-track sample paths, sizes, and modified times were not exposed.
+- Exact stock project fields remain unproven until checked against a real project file; no guessed field names.
+- No build starts from this scope update alone.
