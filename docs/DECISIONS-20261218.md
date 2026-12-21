@@ -227,3 +227,61 @@ No generic decision-needed label without exact evidence.
 - When the selected step is already the first step, plain MINUS does nothing.
 - When the selected step is already the last step, plain PLUS does nothing.
 - After a successful move, selection becomes the step that has just been moved, in its new place.
+
+### Next build scope (21 Dec 2026)
+
+- The next build scope is Song persistence and sidecar autosave only.
+- Song persistence and sidecar autosave means the decided sidecar save, startup restore, unsaved song, empty project, debounce, working-place restore, fingerprint, damaged sidecar, and remembered project behaviour recorded above.
+- All other decided changes defer to later builds.
+- Deferred does not mean optional.
+- The order among deferred items is not decided in these documents.
+
+### Song Arrange panel, timeline, and Inspector (21 Dec 2026, later builds)
+
+- Bar and sub-bar markers start at bar 0 in the timeline area only.
+- Markers are not drawn on the track name, M, S, slider, and percentage area on the left of each track row.
+- The last bar marker must be visible at the final right edge of the timeline.
+- Overlapped text on the loop brace is removed, with no replacement text.
+- Loop is an on and off state alone, and the Play Once control is removed.
+- Loop on gives a green loop brace, and Loop off gives a grey loop brace.
+- Arrange track rows must contain cells matching the cells shown on the device and in Mirror.
+- Arrange zoom uses a slider plus Control key and mouse wheel, centred on the playhead.
+- Plain mouse wheel scrolls Arrange instead of zooming.
+- Visible zoom range is 2 bars across to 64 bars across; the earlier 128 bars across value is superseded.
+- The zoom slider sits at the top right of the Arrange panel beside Loop, with label exactly "Zoom".
+- The Selected step drag handle and the code for dragging it are removed.
+- Inspector Selected step is the editing place for step properties.
+- The main Selected step panel is removed, so there is one editing place only.
+- The Inspector Sequence row only renames the sequence.
+- Choosing which sequence the selected step plays stays on the chip or on the device.
+- Repeats and Tempo are edited in Inspector.
+- Step and Bars are display only in Inspector.
+- Bars is not edited directly, because Bars is calculated from sequence bars multiplied by Repeats.
+- No text is added in Inspector without a user decision on the exact wording.
+- The Companion page and unit page sync line is removed from Inspector, with no replacement text.
+- Selected step and Mirror positions in Inspector are swapped, with Selected step above Mirror.
+- The Mirror replica itself is unchanged by the position swap.
+- Timeline chips sit at the top of the timeline.
+- The separate Song panel and the separate Song step chip section are removed.
+- A timeline chip shows the sequence name only.
+- Step text, drag handle, bars and repeats text, and BPM text are removed from the chip; those properties live in Inspector only.
+- Timeline chip width is dynamic and resizes with zoom and other changes, matching the bars occupied by the step.
+- The sequence name can be cut off when the timeline chip is too narrow.
+- Clicking a timeline chip selects the step only and does not move the playhead.
+- Dragging a timeline chip reorders Song steps.
+- Earlier drag decisions still apply to the timeline chip drag: a full chip copy follows the pointer, the original chip stays as a dimmed placeholder, and drag becomes active after 6 pixels of pointer movement.
+- The earlier grip drag start is superseded, because the timeline chip has no drag handle.
+- Actual bar numbers appear in a separate row below the timeline chips, instead of bar range text on the chip.
+- The bar number row changes dynamically depending on the number of bars visible on the Arranger.
+- Zoom levels include whole bar numbers, then 1, 1.2, 1.3, 1.4, 2, then 1, 1.1.3, 1.2, 1.2.3, 1.3, 1.3.3, 1.4, 1.4.3.
+- Clicking the bar number row moves the playhead to the clicked position.
+- When Inspector is hidden, the Arranger expands to take up the available width.
+- Show inspector and Hide inspector buttons are replaced by a small edge arrow tab at the right edge.
+- The edge arrow tab stays the same height whether Inspector is shown or hidden, and must not change panel height.
+- The sidebar label "Song" becomes "Song Arrange".
+- The Arrange panel title "Arrange" becomes "Song Arrange".
+- The Inspector Song page label becomes "Song Arrange".
+- The play button moves to the Arrange panel header, next to the right of the Loop button.
+- BPM is shown when entering the Song page, without editing first.
+- Decision needed: the exact left-to-right order of Loop, Zoom, and the play button in the Arrange header.
+- Decision needed: the exact chip action for choosing which sequence a step plays, because chip click selects only and chip drag reorders.

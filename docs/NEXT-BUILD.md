@@ -290,3 +290,71 @@ Consolidated 0.3.34 build per the 0.3.34 prompt: all 44 proving gates removed, C
 - Inside Song and Song Arrange, SHIFT+MINUS is undo and SHIFT+PLUS is redo for Wingman Song changes only, not stock project changes.
 - No new SHIFT labels for undo, redo, or track navigation.
 - Status-line label while SHIFT is held is exactly "Shift+Mute - MUTE TRACK".
+
+## Next build scope (21 Dec 2026)
+
+- The next build scope is Song persistence and sidecar autosave only.
+- All other decided changes defer to later builds.
+- Deferred does not mean optional.
+- The order among deferred items is not decided in these documents.
+
+### Next build: Song persistence and sidecar autosave only
+
+- Automatic sidecar save and startup restore of the last song.
+- A new empty project saved and then rebooted stays empty.
+- The hard-coded default song is not the visible startup song.
+- An unsaved song is restored after reboot.
+- Unsaved song adoption happens on first save only, never on load.
+- Loading a different project shows that project's sidecar song or an empty song, never the previous unsaved song.
+- Save timing uses a short debounce after edits to avoid constant encoder writing; this is an approved deviation from immediate per-edit saving.
+- Selected step, playhead bar, loop, and loop brace restore after reboot, and playback never auto-starts.
+- Selection-only changes also save with debounce.
+- Fingerprint uses load-time project facts, fixed in the same build.
+- A damaged sidecar stays untouched until the first new edit overwrites it.
+- A missing remembered project stays remembered and is checked once at startup only, with no constant checking.
+- A remembered project found again on card insert does not auto-switch mid-session, and a current unsaved project stays current.
+- On reboot, an existing unsaved current project wins over a found remembered project.
+- Remembering a path does not overwrite the existing project file.
+- Manual project load flushes pending edits first, then loads the chosen sidecar or an empty song, and never adopts the unsaved song.
+- Saving a current unsaved project adopts the unsaved song on first save and updates the remembered path.
+
+### Later builds: decided changes deferred from the next build
+
+- Project autosave recovery plus sidecar Song save, with dated recovery copies in the WingmanQOL folder, default 20 copies kept.
+- Recovery cleanup keeps the newest configured number of copies, deletes older copies, and writes a deletion message in the Settings Log.
+- Startup prompt chooses recovery or the saved project, with unsaved work keeping priority.
+- Settings label "Timing in between autosave": 60 seconds to 5 minutes, default 60 seconds.
+- Settings label "Number of recovery copies to keep before overwrite": 10 to 100, default 20.
+- Settings label "Idle time before autosave, for crash recovery": 1 to 60 seconds, default 3 seconds.
+- No small comments or explanations under those Settings labels.
+- Green success and red failure panels removed from all pages, never added anywhere again; messages go to a scrollable Settings text area labelled "Log".
+- Settings Log shows everything for debugging, including every successful automatic save; every message includes date and time; newest 500 messages are kept; the Log survives reload, restart, and reboot.
+- Autosave dot in Companion only, no device, overlay, stock page, or Mirror dot; far left top corner of the header, diameter 8 pixels, idle space reserved.
+- Dot colours: amber writing, green success for 1 second, red failure until the failed write type succeeds; red survives restart and reboot.
+- Dot hover shows "Autosave", project name, sidecar name, and writing, success, or failure state only, with no percentage.
+- SHIFT encoder turn moves between tracks, clockwise next track down and counter-clockwise previous track up; SHIFT encoder zoom is removed.
+- SHIFT+MINUS undo and SHIFT+PLUS redo cover Wingman Song changes only.
+- Plain PLUS moves the selected step right one place and plain MINUS moves it left one place; first step MINUS and last step PLUS do nothing; selection becomes the moved step.
+- No new SHIFT labels for undo, redo, or track navigation; status-line label exactly "Shift+Mute - MUTE TRACK"; K3 ZOOM label removed, K3 stays BARS ACROSS.
+- BPM shown when entering the Song page, without editing first.
+- Timeline chip drag shows a full chip copy following the pointer with the original as a dimmed placeholder; drag starts after 6 pixels; click without drag selects the step.
+- Bar and sub-bar markers start at bar 0 in the timeline area only, never on the track name, M, S, slider, and percentage area; the last bar marker must be visible.
+- Loop brace overlapped text removed; Loop is on and off alone, Play Once removed, Loop on green brace and Loop off grey brace.
+- Arrange track rows must contain cells matching the device and Mirror.
+- Zoom slider plus Control key and mouse wheel, plain wheel scrolls, zoom centred on the playhead; visible range 2 bars across to 64 bars across.
+- Zoom slider at the top right of the Arrange panel beside Loop, label exactly "Zoom".
+- Selected step drag handle and its dragging code removed; Inspector Selected step edits properties; main Selected step panel removed.
+- Inspector Sequence row only renames the sequence; choosing a sequence stays on the chip or device; Repeats and Tempo edited in Inspector; Step and Bars display only.
+- No text added in Inspector without a user decision; Companion page and unit page sync line removed with no replacement text.
+- Selected step above Mirror in Inspector; Mirror replica unchanged.
+- Timeline chips at the top of the timeline; separate Song panel and separate chip section removed; chip shows sequence name only.
+- Step text, drag handle, bars and repeats text, and BPM text removed from the chip; those properties live in Inspector only.
+- Timeline chip width dynamic with zoom and other changes; sequence name can be cut off; chip click selects only; chip drag reorders.
+- Actual bar numbers in a separate row below the timeline chips, changing dynamically with the number of bars visible, including sub divided numbers when zoomed in.
+- Bar number row click moves the playhead to the clicked position.
+- Arranger expands to the available width when Inspector is hidden.
+- Show and Hide inspector buttons replaced by a small edge arrow tab at the right edge, same height always, with no panel height change.
+- Sidebar "Song", panel title "Arrange", and Inspector Song page label all become "Song Arrange".
+- Play button in the Arrange header, next to the right of the Loop button.
+- Decision needed: exact left-to-right order of Loop, Zoom, and the play button in the Arrange header.
+- Decision needed: exact chip action for choosing which sequence a step plays.
