@@ -410,6 +410,9 @@ Service::Service(ServiceConfig config, Logger* logger)
   // 0.3.34 item 31: automatic safety snapshot directory for
   // multi-track project saves (<mod-dir>/snapshots).
   state_.setSnapshotDir(guard_.modDir() + "/snapshots");
+  // 0.3.56: startup Song restore before serving Companion.
+  state_.configureSongPersistence(guard_.modDir(), guard_.root(),
+                                  internalGuard_.root());
   // Unit-side MIDI to stock's own input (pads/transport/sequence).
   // WINGMAN_MIDI=off disables; otherwise the ALSA backend reports
   // unavailable honestly when no stock port is found.

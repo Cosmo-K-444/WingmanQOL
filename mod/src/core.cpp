@@ -8,6 +8,12 @@
 #include <filesystem>
 #include <fstream>
 #include <thread>
+#include <atomic>
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/statfs.h>
+#include <unistd.h>
 
 namespace fs = std::filesystem;
 namespace wingman {
@@ -29,19 +35,48 @@ bool readFile(const std::string& path, std::string& out) {
   return true;
 }
 bool writeFileAtomic(const std::string& path, const std::string& data) {
+  // 0.3.56 Decision 4: shared power-loss safe write. Write a unique
+  // temporary file in the destination folder, force its contents to
+  // storage, rename over the destination, then force the folder entry.
+  // tmpfs has no power-loss persistence to force; skipping fsync there
+  // keeps /tmp overlay-state writes off the encoder response path.
   std::error_code ec;
   fs::path p(path);
-  if (p.has_parent_path()) fs::create_directories(p.parent_path(), ec);
-  std::string tmp = path + ".tmp-wingman";
-  {
-    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    if (!out) return false;
-    out << data;
-    out.flush();
-    if (!out) return false;
+  fs::path parent = p.has_parent_path() ? p.parent_path() : fs::path(".");
+  fs::create_directories(parent, ec);
+  if (ec) return false;
+  static std::atomic<uint64_t> counter{0};
+  std::string tmp = path + ".tmp-wingman-" +
+      std::to_string(static_cast<long long>(::getpid())) + "-" +
+      std::to_string(counter.fetch_add(1));
+  auto isTmpfs = [&]() {
+    struct statfs st {};
+    return ::statfs(parent.c_str(), &st) == 0 &&
+           static_cast<unsigned long>(st.f_type) == 0x01021994UL;
+  };
+  const bool forceToStorage = !isTmpfs();
+  int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+  if (fd < 0) return false;
+  size_t done = 0;
+  while (done < data.size()) {
+    ssize_t n = ::write(fd, data.data() + done, data.size() - done);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) { ::close(fd); fs::remove(tmp, ec); return false; }
+    done += static_cast<size_t>(n);
   }
+  if (forceToStorage && ::fsync(fd) != 0) {
+    ::close(fd); fs::remove(tmp, ec); return false;
+  }
+  if (::close(fd) != 0) { fs::remove(tmp, ec); return false; }
   fs::rename(tmp, p, ec);
   if (ec) { fs::remove(tmp, ec); return false; }
+  if (forceToStorage) {
+    int dirFd = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dirFd < 0) return false;
+    bool ok = ::fsync(dirFd) == 0;
+    ::close(dirFd);
+    if (!ok) return false;
+  }
   return true;
 }
 
@@ -453,12 +488,23 @@ size_t Settings::unknownKeyCount(const std::vector<std::string>& known) const {
 
 // ---------------------------------------------------------------- Sidecar
 bool Sidecar::load(const std::string& path, std::string* error) {
+  bool exists = false;
+  return loadWithStatus(path, exists, error);
+}
+bool Sidecar::loadWithStatus(const std::string& path, bool& exists,
+                             std::string* error) {
+  std::error_code ec;
+  exists = fs::exists(path, ec);
   std::string data;
-  if (!readFile(path, data)) {  // no sidecar yet: fresh document
+  if (!exists) {  // no sidecar yet: fresh document, clean none result
     doc_ = Json::makeObject();
     doc_.set("version", Json::makeNumber(kCurrentVersion));
     doc_.set("modVersion", Json::makeString(kModVersion));
     return true;
+  }
+  if (!readFile(path, data)) {
+    if (error) *error = "sidecar exists but cannot be read";
+    return false;
   }
   Json parsed;
   if (!jsonParse(data, parsed, error)) return false;

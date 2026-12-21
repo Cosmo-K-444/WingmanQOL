@@ -1012,10 +1012,12 @@ int main() {
 
     // F17 sequences/song + F18 mutes recall.
     s = state.toJson();
-    CHECK(s.find("sequences")->arr.size() == 4 &&
-              s.find("song")->find("steps")->arr.size() == 2 &&
+    CHECK(s.find("sequences")->arr.size() == 0 &&
+              s.find("song")->find("steps")->arr.size() == 0 &&
               !s.find("mod")->getBool("phase3Applied"),
-          "F17 default sequences + song, phase3 applied:false");
+          "0356 no hard-coded Sequence 1 to 4 and no hard-coded default Song");
+    runCmd(state, "{\"command\":\"create_sequence\",\"name\":\"Sequence 1\",\"bars\":4}");
+    runCmd(state, "{\"command\":\"create_sequence\",\"name\":\"Sequence 2\",\"bars\":8}");
     runCmd(state, "{\"command\":\"set_mutes\",\"mutes\":{\"1\":true}}");
     runCmd(state, "{\"command\":\"select_sequence\",\"sequence\":2}");
     s = state.toJson();
@@ -1029,7 +1031,7 @@ int main() {
     resp = runCmd(state, "{\"command\":\"create_sequence\","
                           "\"name\":\"Bridge\",\"bars\":2}");
     int bridge = static_cast<int>(resp.find("result")->getNumber("sequenceId"));
-    CHECK(resp.getBool("ok") && bridge >= 5, "F17 create sequence");
+    CHECK(resp.getBool("ok") && bridge >= 3, "F17 create sequence");
     resp = runCmd(state, "{\"command\":\"add_song_step\",\"sequence\":" +
                               std::to_string(bridge) + ",\"repeats\":2}");
     int stepId = static_cast<int>(resp.find("result")->getNumber("songStepId"));
@@ -1427,7 +1429,7 @@ int main() {
           "phase3 model restored");
     Json s = restored.toJson();
     CHECK(s.getString("companionPage") == "mixer" &&
-              s.find("sequences")->arr.size() == 5 &&
+              s.find("sequences")->arr.size() == 1 &&
               s.find("tracks")->arr[1].getBool("mute") &&
               s.find("metronome")->getBool("on") &&
               s.find("metronome")->getNumber("countInBars") == 2 &&
@@ -1538,8 +1540,10 @@ int main() {
                 std::string::npos,
             "service logs every shift_hold action");
     }
+    runCmd(state, "{\"command\":\"create_sequence\",\"name\":\"Sequence 1\",\"bars\":4}");
+    runCmd(state, "{\"command\":\"create_sequence\",\"name\":\"Sequence 2\",\"bars\":4}");
     resp = runCmd(state, "{\"command\":\"select_sequence\",\"sequence\":2}");
-    CHECK(resp.getBool("applied") &&
+    CHECK(resp.getBool("applied") && !backend->events.empty() &&
               backend->events.back().kind == MidiEvent::Kind::ProgramChange &&
               backend->events.back().data1 == 1,
           "MIDI sequence 2 = Program Change 1");
@@ -3215,6 +3219,8 @@ int main() {
     StateModel sm;
     auto backend = std::make_shared<RecordingMidiBackend>();
     sm.setMidiBackend(backend);
+    runCmd(sm, "{\"command\":\"create_sequence\",\"name\":\"Sequence 1\",\"bars\":4}");
+    runCmd(sm, "{\"command\":\"create_sequence\",\"name\":\"Sequence 2\",\"bars\":4}");
 
     // Add steps at explicit index + cell mutes + duplicate_song_step
     Json r1 = runCmd(sm, "{\"command\":\"add_song_step\",\"sequence\":1,\"repeats\":2,\"tempoBpm\":110,\"cellMutes\":[2,5]}");
@@ -3804,6 +3810,8 @@ int main() {
         fs::remove(trig);
         ::setenv("WINGMAN_HELPER_TRIGGER_PATH", trig.string().c_str(), 1);
         StateModel sm2;
+        runCmd(sm2, "{\"command\":\"create_sequence\",\"name\":\"Sequence 1\",\"bars\":4}");
+        runCmd(sm2, "{\"command\":\"create_sequence\",\"name\":\"Sequence 2\",\"bars\":4}");
         Json resp = runCmd(sm2, "{\"command\":\"set_mutes\",\"mutes\":{\"3\":true}}");
         std::ifstream tin(trig); std::string ttext((std::istreambuf_iterator<char>(tin)), std::istreambuf_iterator<char>());
         CHECK(resp.getBool("applied") && ttext.find("mute_tracks 3")!=std::string::npos,
@@ -3986,11 +3994,405 @@ int main() {
                 pj.find("transport")->getNumber("bpm") == 128.5 &&
                 pj.find("sequences")->arr.size() == 2 &&
                 pj.find("sequences")->arr[1].getString("name") == "Main Beat" &&
-                pj.find("song")->find("steps")->arr.size() == 2 &&
-                pj.find("song")->getNumber("totalBars") == 20,
-            "item3: load_project parses .xpj BPM, sequences, and song steps");
+                pj.find("song")->find("steps")->arr.size() == 0 &&
+                pj.find("song")->getNumber("totalBars") == 0,
+            "0356 load_project parses BPM and sequences, no sidecar means empty Wingman Song");
       fs::remove(projPath);
     }
+  }
+
+
+  // ---- 0.3.56 Song persistence and sidecar autosave
+  {
+    fs::path base = fs::temp_directory_path() / "wingman-0356-test";
+    fs::remove_all(base);
+    fs::path card = base / "card";
+    fs::path mod = card / "WingmanQOL";
+    fs::path internal = base / "internal";
+    fs::create_directories(mod);
+    fs::create_directories(card / "Projects");
+    fs::create_directories(internal / "Projects");
+    // Keep helper-file sync away from any live /tmp helper files.
+    for (const char* env : {"WINGMAN_PAD_BANK_STATE_PATH",
+                            "WINGMAN_POPUP_STATE_PATH",
+                            "WINGMAN_SCREEN_STATE_PATH",
+                            "WINGMAN_SURFACE_STATE_PATH",
+                            "WINGMAN_OVERLAY_CMD_PATH",
+                            "WINGMAN_LOADED_PROJECT_PATH",
+                            "WINGMAN_SONG_OVERLAY_STATE_PATH",
+                            "WINGMAN_HELPER_TRIGGER_PATH"}) {
+      std::string v = (base / env).string();
+      ::setenv(env, v.c_str(), 1);
+    }
+    auto readText = [](const fs::path& path) {
+      std::string out;
+      readFile(path.string(), out);
+      return out;
+    };
+    auto writeProject = [](const fs::path& path, double bpm,
+                           const std::string& n1, int b1,
+                           const std::string& n2, int b2) {
+      fs::create_directories(path.parent_path());
+      writeFileAtomic(path.string(),
+          "{\"data\":{\"masterTempo\":" + std::to_string(bpm) +
+          ",\"sequences\":[{\"index\":0,\"value\":{\"name\":\"" + n1 +
+          "\",\"barCount\":" + std::to_string(b1) +
+          "}},{\"index\":1,\"value\":{\"name\":\"" + n2 +
+          "\",\"barCount\":" + std::to_string(b2) +
+          "}}],\"songs\":[{\"value\":{\"steps\":[{\"sequence\":1,\"repeats\":2}]}}]}}");
+    };
+    auto stepCount = [](StateModel& st) {
+      return st.toJson().find("song")->find("steps")->arr.size();
+    };
+    fs::path projA = card / "Projects" / "A.xpj";
+    fs::path projB = card / "Projects" / "B.xpj";
+    fs::path projI = internal / "Projects" / "I.xpj";
+    writeProject(projA, 120, "Intro", 2, "Main Beat", 4);
+    writeProject(projB, 130, "Bee", 1, "Cee", 3);
+    writeProject(projI, 140, "Inn", 2, "Out", 2);
+
+    // Fresh start: empty, then unsaved Song with 2000 ms debounce.
+    {
+      StateModel st;
+      st.configureSongPersistence(mod.string(), card.string(), internal.string());
+      Json j = st.toJson();
+      CHECK(j.find("sequences")->arr.empty() && stepCount(st) == 0 &&
+                fs::exists(mod / "song-autosave-debug.log"),
+            "0356 fresh startup empty with debug log");
+      runCmd(st, "{\"command\":\"create_sequence\",\"name\":\"Sequence 1\",\"bars\":4}");
+      Json add = runCmd(st, "{\"command\":\"add_song_step\",\"sequence\":1,\"repeats\":2}");
+      int stepId = static_cast<int>(add.find("result")->getNumber("songStepId"));
+      runCmd(st, "{\"command\":\"set_song_loop\",\"loopEnabled\":false,\"braceStartBar\":1,\"braceLengthBars\":3}");
+      runCmd(st, "{\"command\":\"seek_song_playhead\",\"bar\":2}");
+      runCmd(st, "{\"command\":\"set_mutes\",\"mutes\":{\"2\":true}}");
+      CHECK(st.songAutosaveDirty(), "0356 Song edits mark autosave dirty");
+      st.syncFromHelperFiles();
+      CHECK(!fs::exists(mod / "unsaved-song.wmqol"),
+            "0356 debounce does not write before 2000 ms");
+      std::this_thread::sleep_for(std::chrono::milliseconds(2100));
+      st.syncFromHelperFiles();
+      CHECK(fs::exists(mod / "unsaved-song.wmqol") &&
+                fs::exists(mod / "unsaved-current.txt") &&
+                !st.songAutosaveDirty(),
+            "0356 debounce writes unsaved Song after 2000 ms");
+      runCmd(st, "{\"command\":\"select_track\",\"track\":3}");
+      CHECK(!st.songAutosaveDirty(),
+            "0356 track selection alone does not save");
+      runCmd(st, "{\"command\":\"play_song\"}");
+      CHECK(st.toJson().find("song")->getBool("playing") &&
+                !st.songAutosaveDirty(),
+            "0356 playback movement does not mark dirty");
+      runCmd(st, "{\"command\":\"stop\"}");
+
+      // Unsaved current wins over a found remembered project.
+      writeFileAtomic((mod / "remembered-project.txt").string(),
+                      "Projects/B.xpj\n");
+      StateModel restarted;
+      restarted.configureSongPersistence(mod.string(), card.string(),
+                                         internal.string());
+      Json rj = restarted.toJson();
+      CHECK(stepCount(restarted) == 1 &&
+                rj.getString("loadedProjectPath").empty() &&
+                rj.find("song")->getNumber("selected") == stepId &&
+                rj.find("song")->getNumber("playheadBar") == 2 &&
+                !rj.find("song")->getBool("loopEnabled") &&
+                rj.find("song")->getNumber("braceStartBar") == 1 &&
+                rj.find("song")->getNumber("braceLengthBars") == 3 &&
+                rj.find("tracks")->arr[1].getBool("mute") &&
+                !rj.find("song")->getBool("playing"),
+            "0356 unsaved restore wins, place restored, never auto-plays");
+
+      // Load never adopts; loading B shows B empty, unsaved file dormant.
+      runCmd(restarted, "{\"command\":\"load_project\",\"confirm\":true,\"path\":\"" +
+                            projB.string() + "\"}");
+      CHECK(stepCount(restarted) == 0 &&
+                restarted.toJson().find("sequences")->arr.size() == 2 &&
+                fs::exists(mod / "unsaved-song.wmqol") &&
+                !fs::exists(mod / "unsaved-current.txt") &&
+                readText(mod / "remembered-project.txt") == "Projects/B.xpj\n",
+            "0356 load never adopts unsaved Song, card path remembered relative");
+
+      // Flush before switch prevents writing B Song into A sidecar.
+      runCmd(restarted, "{\"command\":\"add_song_step\",\"sequence\":1,\"repeats\":1}");
+      runCmd(restarted, "{\"command\":\"load_project\",\"confirm\":true,\"path\":\"" +
+                            projA.string() + "\"}");
+      CHECK(stepCount(restarted) == 0 &&
+                restarted.toJson().getString("sidecarSyncStatus") == "none" &&
+                fs::exists(projB.string() + ".wmqol") &&
+                !fs::exists(projA.string() + ".wmqol"),
+            "0356 switch flushes old sidecar, missing sidecar is clean empty");
+      runCmd(restarted, "{\"command\":\"load_project\",\"confirm\":true,\"path\":\"" +
+                            projB.string() + "\"}");
+      CHECK(stepCount(restarted) == 1,
+            "0356 loading a project restores its own sidecar Song");
+
+      // Overlay exit and transport stop flush immediately.
+      runCmd(restarted, "{\"command\":\"add_song_step\",\"sequence\":2,\"repeats\":1}");
+      writeFileAtomic((base / "WINGMAN_OVERLAY_CMD_PATH").string(),
+                      "1 overlay_exit b3\n");
+      restarted.syncFromHelperFiles();
+      Sidecar bSide;
+      CHECK(bSide.load(projB.string() + ".wmqol") &&
+                bSide.doc().find("phase3")->find("song")->find("steps")->arr.size() == 2 &&
+                !restarted.songAutosaveDirty(),
+            "0356 Song overlay exit flushes after edits");
+      runCmd(restarted, "{\"command\":\"add_song_step\",\"sequence\":1,\"repeats\":1}");
+      writeFileAtomic((base / "WINGMAN_OVERLAY_CMD_PATH").string(),
+                      "1 overlay_exit b3\n2 transport_stop\n");
+      restarted.syncFromHelperFiles();
+      CHECK(bSide.load(projB.string() + ".wmqol") &&
+                bSide.doc().find("phase3")->find("song")->find("steps")->arr.size() == 3,
+            "0356 transport stop flushes after edits");
+    }
+
+    // Empty project saved, then restart, stays empty.
+    {
+      StateModel st;
+      st.configureSongPersistence(mod.string(), card.string(), internal.string());
+      runCmd(st, "{\"command\":\"load_project\",\"confirm\":true,\"path\":\"" +
+                     projA.string() + "\"}");
+      Json save = runCmd(st, "{\"command\":\"save_project\",\"path\":\"" +
+                                 projA.string() + "\"}");
+      CHECK(save.getBool("ok") &&
+                save.find("result")->getBool("sidecarSaved") &&
+                fs::exists(projA.string() + ".wmqol"),
+            "0356 save_project writes sidecar half");
+      StateModel restarted;
+      restarted.configureSongPersistence(mod.string(), card.string(),
+                                         internal.string());
+      CHECK(stepCount(restarted) == 0 &&
+                restarted.toJson().find("sequences")->arr.size() == 2 &&
+                restarted.toJson().getString("loadedProjectPath") == projA.string(),
+            "0356 empty project stays empty after restart");
+    }
+
+    // Damaged sidecar untouched until first new edit overwrites it.
+    {
+      writeFileAtomic(projA.string() + ".wmqol", "{bad json!!!");
+      StateModel st;
+      st.configureSongPersistence(mod.string(), card.string(), internal.string());
+      CHECK(stepCount(st) == 0 &&
+                st.toJson().getString("sidecarSyncStatus") == "damaged" &&
+                readText(projA.string() + ".wmqol") == "{bad json!!!",
+            "0356 damaged sidecar untouched at startup");
+      runCmd(st, "{\"command\":\"select_track\",\"track\":4}");
+      st.syncFromHelperFiles();
+      CHECK(readText(projA.string() + ".wmqol") == "{bad json!!!",
+            "0356 damaged sidecar untouched by track selection");
+      runCmd(st, "{\"command\":\"add_song_step\",\"sequence\":1,\"repeats\":1}");
+      runCmd(st, "{\"command\":\"stop\"}");
+      Sidecar repaired;
+      CHECK(repaired.load(projA.string() + ".wmqol") && stepCount(st) == 1,
+            "0356 first new edit overwrites damaged sidecar");
+
+      // Load-time fingerprint: model-only rename/BPM must not mismatch.
+      runCmd(st, "{\"command\":\"rename_sequence\",\"sequence\":1,\"name\":\"Renamed\"}");
+      runCmd(st, "{\"command\":\"set_bpm\",\"bpm\":145}");
+      runCmd(st, "{\"command\":\"set_companion_undo_history\",\"history\":{\"past\":[{\"label\":\"edit\"}],\"future\":[]}}");
+      CHECK(st.flushSongAutosave("test-fingerprint", true),
+            "0356 fingerprint sidecar flush");
+      StateModel restarted;
+      restarted.configureSongPersistence(mod.string(), card.string(),
+                                         internal.string());
+      CHECK(restarted.toJson().getString("sidecarSyncStatus") == "ok" &&
+                restarted.toJson().find("companionUndoHistory")->find("past")->arr.size() == 1,
+            "0356 load-time fingerprint match restores undo");
+      // External project change, then reload, is a real mismatch.
+      writeProject(projA, 151, "Changed", 3, "Main Beat", 4);
+      StateModel changed;
+      changed.configureSongPersistence(mod.string(), card.string(),
+                                       internal.string());
+      CHECK(changed.toJson().getString("sidecarSyncStatus") == "mismatch" &&
+                !changed.toJson().find("companionUndoHistory")->has("past") &&
+                stepCount(changed) == 1,
+            "0356 external change mismatch keeps Song, undo off");
+      writeProject(projA, 120, "Intro", 2, "Main Beat", 4);
+      Sidecar noFp;
+      noFp.load(projA.string() + ".wmqol");
+      auto& obj = noFp.doc().obj;
+      obj.erase(std::remove_if(obj.begin(), obj.end(),
+                    [](const auto& kv) { return kv.first == "projectFingerprint"; }),
+                obj.end());
+      noFp.save(projA.string() + ".wmqol");
+      StateModel missingFp;
+      missingFp.configureSongPersistence(mod.string(), card.string(),
+                                         internal.string());
+      CHECK(missingFp.toJson().getString("sidecarSyncStatus") ==
+                "missing_fingerprint",
+            "0356 missing fingerprint warns and turns undo off");
+    }
+
+    // First-save adoption in a clean mod folder.
+    {
+      fs::path mod2 = base / "mod2";
+      fs::path projC = card / "Projects" / "C.xpj";
+      writeProject(projC, 125, "CeeOne", 2, "CeeTwo", 2);
+      StateModel st;
+      st.configureSongPersistence(mod2.string(), card.string(), internal.string());
+      runCmd(st, "{\"command\":\"create_sequence\",\"name\":\"Sequence 1\",\"bars\":4}");
+      runCmd(st, "{\"command\":\"add_song_step\",\"sequence\":1,\"repeats\":3}");
+      CHECK(st.flushSongAutosave("test-unsaved", true) &&
+                fs::exists(mod2 / "unsaved-song.wmqol"),
+            "0356 unsaved Song written before first save");
+      Json save = runCmd(st, "{\"command\":\"save_project\",\"path\":\"" +
+                                 projC.string() + "\"}");
+      CHECK(save.find("result")->getBool("sidecarSaved") &&
+                fs::exists(projC.string() + ".wmqol") &&
+                !fs::exists(mod2 / "unsaved-song.wmqol") &&
+                readText(mod2 / "remembered-project.txt") == "Projects/C.xpj\n",
+            "0356 first save adopts unsaved Song and remembers project");
+      StateModel restarted;
+      restarted.configureSongPersistence(mod2.string(), card.string(),
+                                         internal.string());
+      CHECK(stepCount(restarted) == 1 &&
+                restarted.toJson().getString("loadedProjectPath") == projC.string(),
+            "0356 adopted Song restored after restart");
+    }
+
+    // Internal-memory project remembered by absolute path.
+    {
+      fs::path mod3 = base / "mod3";
+      StateModel st;
+      st.configureSongPersistence(mod3.string(), card.string(), internal.string());
+      runCmd(st, "{\"command\":\"load_project\",\"confirm\":true,\"path\":\"" +
+                     projI.string() + "\"}");
+      runCmd(st, "{\"command\":\"add_song_step\",\"sequence\":1,\"repeats\":1}");
+      runCmd(st, "{\"command\":\"stop\"}");
+      CHECK(readText(mod3 / "remembered-project.txt") == projI.string() + "\n" &&
+                fs::exists(projI.string() + ".wmqol"),
+            "0356 internal-memory project remembered absolute");
+      StateModel restarted;
+      restarted.configureSongPersistence(mod3.string(), card.string(),
+                                         internal.string());
+      CHECK(stepCount(restarted) == 1 &&
+                restarted.toJson().getString("loadedProjectPath") == projI.string(),
+            "0356 internal-memory Song restored after restart");
+    }
+
+    // Missing remembered project: startup only, no auto-switch later.
+    {
+      fs::path mod4 = base / "mod4";
+      fs::create_directories(mod4);
+      writeFileAtomic((mod4 / "remembered-project.txt").string(),
+                      "Projects/Gone.xpj\n");
+      StateModel st;
+      st.configureSongPersistence(mod4.string(), card.string(), internal.string());
+      CHECK(stepCount(st) == 0 &&
+                st.toJson().find("sequences")->arr.empty() &&
+                st.songSaveFailed() &&
+                st.toJson().getBool("songSaveFailed"),
+            "0356 missing remembered project warns Song save failed state");
+      writeProject(card / "Projects" / "Gone.xpj", 120, "Gone", 2, "Back", 2);
+      st.syncFromHelperFiles();
+      CHECK(st.toJson().getString("loadedProjectPath").empty() &&
+                readText(mod4 / "remembered-project.txt") == "Projects/Gone.xpj\n",
+            "0356 remembered project appearing later does not auto-switch");
+    }
+
+    // Failed write keeps dirty and sets the Inspector warning state.
+    {
+      fs::path mod5 = base / "mod5";
+      fs::path lockedDir = card / "Projects" / "Locked";
+      fs::path projL = lockedDir / "L.xpj";
+      writeProject(projL, 120, "LockOne", 2, "LockTwo", 2);
+      StateModel st;
+      st.configureSongPersistence(mod5.string(), card.string(), internal.string());
+      runCmd(st, "{\"command\":\"load_project\",\"confirm\":true,\"path\":\"" +
+                     projL.string() + "\"}");
+      runCmd(st, "{\"command\":\"add_song_step\",\"sequence\":1,\"repeats\":1}");
+      // A directory where the sidecar file must go makes the rename
+      // fail even when tests run as root.
+      fs::create_directories(projL.string() + ".wmqol");
+      bool ok = st.flushSongAutosave("test-failed-write", true);
+      fs::remove_all(projL.string() + ".wmqol");
+      CHECK(!ok && st.songSaveFailed() && st.songAutosaveDirty(),
+            "0356 failed sidecar write keeps dirty and warning state");
+      CHECK(st.flushSongAutosave("test-retry-write", true) &&
+                !st.songSaveFailed() && !st.songAutosaveDirty(),
+            "0356 later flush retries and clears warning state");
+    }
+
+    // Helper read/write separation: write-open alone does not bind,
+    // close-write binds save, read-open binds load, duplicate seq ignored.
+    {
+      fs::path mod6 = base / "mod6";
+      StateModel st;
+      st.configureSongPersistence(mod6.string(), card.string(), internal.string());
+      runCmd(st, "{\"command\":\"create_sequence\",\"name\":\"Sequence 1\",\"bars\":4}");
+      runCmd(st, "{\"command\":\"add_song_step\",\"sequence\":1,\"repeats\":1}");
+      fs::path events = base / "WINGMAN_LOADED_PROJECT_PATH";
+      writeFileAtomic(events.string(),
+                      "1 write-open flags=577 " + projA.string() + "\n");
+      st.syncFromHelperFiles();
+      CHECK(st.toJson().getString("loadedProjectPath").empty(),
+            "0356 helper write-open alone does not bind save");
+      writeFileAtomic(events.string(),
+                      "1 write-open flags=577 " + projA.string() + "\n" +
+                      "2 close-write flags=577 " + projA.string() + "\n");
+      st.syncFromHelperFiles();
+      CHECK(st.toJson().getString("loadedProjectPath") == projA.string() &&
+                stepCount(st) == 1,
+            "0356 helper close-write binds saved project and adopts");
+      writeFileAtomic(events.string(),
+                      "1 write-open flags=577 " + projA.string() + "\n" +
+                      "2 close-write flags=577 " + projA.string() + "\n" +
+                      "3 read-open flags=0 " + projB.string() + "\n" +
+                      "3 read-open flags=0 " + projA.string() + "\n");
+      st.syncFromHelperFiles();
+      CHECK(st.toJson().getString("loadedProjectPath") == projB.string() &&
+                stepCount(st) == 3,
+            "0356 helper read-open loads own Song, duplicate event ignored");
+    }
+
+    // Bound sidecar outside card and internal roots is not written.
+    {
+      fs::path mod7 = base / "mod7";
+      fs::path projO = base / "outside" / "O.xpj";
+      writeProject(projO, 120, "OutOne", 2, "OutTwo", 2);
+      StateModel st;
+      st.configureSongPersistence(mod7.string(), card.string(), internal.string());
+      runCmd(st, "{\"command\":\"create_sequence\",\"name\":\"Sequence 1\",\"bars\":4}");
+      runCmd(st, "{\"command\":\"add_song_step\",\"sequence\":1,\"repeats\":1}");
+      Json save = runCmd(st, "{\"command\":\"save_project\",\"path\":\"" +
+                                 projO.string() + "\"}");
+      CHECK(!save.find("result")->getBool("sidecarSaved") &&
+                save.getString("warning") == "Song save failed" &&
+                st.songSaveFailed() &&
+                !fs::exists(projO.string() + ".wmqol"),
+            "0356 sidecar outside card/internal roots fails plainly");
+    }
+
+    // Shared power-loss safe write: complete replacement, no temp left.
+    {
+      fs::path target = base / "atomic.txt";
+      CHECK(writeFileAtomic(target.string(), "old complete\n") &&
+                writeFileAtomic(target.string(), "new complete\n") &&
+                readText(target) == "new complete\n",
+            "0356 shared atomic write replaces complete file");
+      bool tempLeft = false;
+      for (const auto& e : fs::directory_iterator(base)) {
+        std::string name = e.path().filename().string();
+        if (name.find("atomic.txt.") != std::string::npos) tempLeft = true;
+      }
+      std::string debug = readText(mod / "song-autosave-debug.log");
+      CHECK(!tempLeft &&
+                debug.find("sidecar-write success") != std::string::npos &&
+                debug.find("project-bind-load") != std::string::npos &&
+                debug.find("unsaved-song-restore") != std::string::npos &&
+                debug.find("damaged-sidecar") != std::string::npos,
+            "0356 atomic write leaves no temp, debug log has evidence");
+    }
+
+    for (const char* env : {"WINGMAN_PAD_BANK_STATE_PATH",
+                            "WINGMAN_POPUP_STATE_PATH",
+                            "WINGMAN_SCREEN_STATE_PATH",
+                            "WINGMAN_SURFACE_STATE_PATH",
+                            "WINGMAN_OVERLAY_CMD_PATH",
+                            "WINGMAN_LOADED_PROJECT_PATH",
+                            "WINGMAN_SONG_OVERLAY_STATE_PATH",
+                            "WINGMAN_HELPER_TRIGGER_PATH"})
+      ::unsetenv(env);
+    fs::remove_all(base);
   }
 
   std::printf("%d checks, %d failures\n", checks, failures);

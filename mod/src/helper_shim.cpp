@@ -68,6 +68,7 @@
 #include <mutex>
 #include <thread>
 #include <set>
+#include <map>
 #include <string>
 #include <vector>
 #if defined(__linux__)
@@ -1129,40 +1130,90 @@ void feedPowerTx(const uint8_t* data, size_t len) {
 }
 
 int64_t g_overlayCmdSeq = 0;
-std::string g_lastLoadedProj;
+int64_t g_projectEventSeq = 0;
+struct ProjectFdInfo { std::string path; bool write = false; };
+std::map<int, ProjectFdInfo> g_projectFds;
+std::mutex g_projectMu;
 
-void noteProjectOpen(int fd, const char* path) {
+bool projectPathWanted(const std::string& p) {
+  if (p.size() < 5) return false;
+  std::string low = p;
+  for (char& ch : low) if (ch >= 'A' && ch <= 'Z') ch = char(ch - 'A' + 'a');
+  auto endsWith = [&](const char* ext) {
+    size_t el = strlen(ext);
+    return low.size() >= el && low.compare(low.size() - el, el, ext) == 0;
+  };
+  if (!endsWith(".xpj") && !endsWith(".mpcsample")) return false;
+  return low.find("wingman-decoy.xpj") == std::string::npos &&
+         low.find("tempprojects") == std::string::npos &&
+         low.find(".wmqol") == std::string::npos;
+}
+std::string resolveProjectPath(int dirfd, const char* path) {
+  std::string p(path ? path : "");
+  if (p.empty() || p[0] == '/') return p;
+  char buf[PATH_MAX];
+  if (dirfd != AT_FDCWD) {
+    std::string link = "/proc/self/fd/" + std::to_string(dirfd);
+    ssize_t n = readlink(link.c_str(), buf, sizeof(buf) - 1);
+    if (n > 0) { buf[n] = 0; return std::string(buf) + "/" + p; }
+  }
+  if (getcwd(buf, sizeof(buf))) return std::string(buf) + "/" + p;
+  return p;
+}
+void appendProjectEvent(const std::string& kind, const std::string& detail,
+                        const std::string& path) {
+  // Append-only queue, consumed by sequence in the service. Binding a
+  // save waits for close-write; read-open binds a load.
+  std::lock_guard<std::mutex> lock(g_projectMu);
+  const char* env = getenv("WINGMAN_LOADED_PROJECT_PATH");
+  std::string outPath = (env && *env) ? env : "/tmp/wingman-loaded-project";
+  auto realOpen = realFn<OpenFn>("open");
+  auto realWrite = realFn<WriteFn>("write");
+  auto realClose = realFn<CloseFn>("close");
+  int wfd = realOpen(outPath.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+  if (wfd < 0) return;
+  std::string line = std::to_string(++g_projectEventSeq) + " " + kind + " " +
+                     detail + " " + path + "\n";
+  realWrite(wfd, line.data(), line.size());
+  realClose(wfd);
+}
+void noteProjectOpen(int fd, int dirfd, const char* path, bool write,
+                     const std::string& detail) {
   if (fd < 0 || !path || g_inHook) return;
   try {
-    std::string p(path);
-    if (p.size() < 5) return;
-    std::string low = p;
-    for (char& ch : low) {
-      if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    std::string p = resolveProjectPath(dirfd, path);
+    if (!projectPathWanted(p)) return;
+    {
+      std::lock_guard<std::mutex> lock(g_projectMu);
+      g_projectFds[fd] = ProjectFdInfo{p, write};
     }
-    auto endsWith = [&](const char* ext) {
-      size_t el = strlen(ext);
-      return low.size() >= el && low.compare(low.size() - el, el, ext) == 0;
-    };
-    if (!endsWith(".xpj") && !endsWith(".mpcsample")) return;
-    if (low.find("wingman-decoy.xpj") != std::string::npos ||
-        low.find("tempprojects") != std::string::npos ||
-        low.find(".wmqol") != std::string::npos) return;
-    std::lock_guard<std::mutex> lock(g_powerMu);
-    if (p == g_lastLoadedProj) return;
-    g_lastLoadedProj = p;
-    const char* env = getenv("WINGMAN_LOADED_PROJECT_PATH");
-    std::string outPath = (env && *env) ? env : "/tmp/wingman-loaded-project";
-    std::string tmp = outPath + ".tmp";
-    auto realOpen = realFn<OpenFn>("open");
-    auto realWrite = realFn<WriteFn>("write");
-    auto realClose = realFn<CloseFn>("close");
-    int wfd = realOpen(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (wfd < 0) return;
-    std::string line = p + "\n";
-    realWrite(wfd, line.data(), line.size());
-    realClose(wfd);
-    rename(tmp.c_str(), outPath.c_str());
+    appendProjectEvent(write ? "write-open" : "read-open", detail, p);
+  } catch (...) {}
+}
+void noteProjectOpenFlags(int fd, int dirfd, const char* path, int flags) {
+  bool write = (flags & O_ACCMODE) != O_RDONLY ||
+               (flags & (O_CREAT | O_TRUNC | O_APPEND)) != 0;
+  noteProjectOpen(fd, dirfd, path, write,
+                  "flags=" + std::to_string(flags));
+}
+void noteProjectOpenMode(int fd, const char* path, const char* mode) {
+  std::string m(mode ? mode : "");
+  bool write = m.find_first_of("wa+") != std::string::npos;
+  noteProjectOpen(fd, AT_FDCWD, path, write, "mode=" + m);
+}
+void noteProjectClose(int fd) {
+  if (g_inHook) return;
+  try {
+    ProjectFdInfo info;
+    {
+      std::lock_guard<std::mutex> lock(g_projectMu);
+      auto it = g_projectFds.find(fd);
+      if (it == g_projectFds.end()) return;
+      info = it->second;
+      g_projectFds.erase(it);
+    }
+    appendProjectEvent(info.write ? "close-write" : "close-read",
+                       "fd=" + std::to_string(fd), info.path);
   } catch (...) {}
 }
 
@@ -1582,7 +1633,7 @@ int open(const char* path, int flags, ...) {
                                            : real(path, flags);
   trackSurface(fd, path);
   trackEvdev(fd, path);
-  noteProjectOpen(fd, path);
+  noteProjectOpenFlags(fd, AT_FDCWD, path, flags);
   return fd;
 }
 
@@ -1597,7 +1648,7 @@ int openat(int dirfd, const char* path, int flags, ...) {
                                            : real(dirfd, path, flags);
   trackSurface(fd, path);
   trackEvdev(fd, path);
-  noteProjectOpen(fd, path);
+  noteProjectOpenFlags(fd, dirfd, path, flags);
   return fd;
 }
 
@@ -1614,7 +1665,7 @@ int open64(const char* path, int flags, ...) {
                                            : real(path, flags);
   trackSurface(fd, path);
   trackEvdev(fd, path);
-  noteProjectOpen(fd, path);
+  noteProjectOpenFlags(fd, AT_FDCWD, path, flags);
   return fd;
 }
 int openat64(int dirfd, const char* path, int flags, ...) {
@@ -1628,7 +1679,7 @@ int openat64(int dirfd, const char* path, int flags, ...) {
                                            : real(dirfd, path, flags);
   trackSurface(fd, path);
   trackEvdev(fd, path);
-  noteProjectOpen(fd, path);
+  noteProjectOpenFlags(fd, dirfd, path, flags);
   return fd;
 }
 int __open_2(const char* path, int flags) {
@@ -1636,7 +1687,7 @@ int __open_2(const char* path, int flags) {
   int fd = realFn<OpenFn>("__open_2")(path, flags);
   trackSurface(fd, path);
   trackEvdev(fd, path);
-  noteProjectOpen(fd, path);
+  noteProjectOpenFlags(fd, AT_FDCWD, path, flags);
   return fd;
 }
 int __open64_2(const char* path, int flags) {
@@ -1644,7 +1695,7 @@ int __open64_2(const char* path, int flags) {
   int fd = realFn<OpenFn>("__open64_2")(path, flags);
   trackSurface(fd, path);
   trackEvdev(fd, path);
-  noteProjectOpen(fd, path);
+  noteProjectOpenFlags(fd, AT_FDCWD, path, flags);
   return fd;
 }
 int __openat_2(int dirfd, const char* path, int flags) {
@@ -1652,7 +1703,7 @@ int __openat_2(int dirfd, const char* path, int flags) {
   int fd = realFn<OpenatFn>("__openat_2")(dirfd, path, flags);
   trackSurface(fd, path);
   trackEvdev(fd, path);
-  noteProjectOpen(fd, path);
+  noteProjectOpenFlags(fd, dirfd, path, flags);
   return fd;
 }
 int __openat64_2(int dirfd, const char* path, int flags) {
@@ -1660,7 +1711,7 @@ int __openat64_2(int dirfd, const char* path, int flags) {
   int fd = realFn<OpenatFn>("__openat64_2")(dirfd, path, flags);
   trackSurface(fd, path);
   trackEvdev(fd, path);
-  noteProjectOpen(fd, path);
+  noteProjectOpenFlags(fd, dirfd, path, flags);
   return fd;
 }
 
@@ -1748,14 +1799,28 @@ int faccessat(int dirfd, const char* path, int mode, int flags) {
 FILE* fopen(const char* path, const char* mode) {
   if (askOnceHide(path, AT_FDCWD)) { errno = ENOENT; return nullptr; }
   FILE* f = realFn<FILE* (*)(const char*, const char*)>("fopen")(path, mode);
-  if (f) noteProjectOpen(fileno(f), path);
+  if (f) noteProjectOpenMode(fileno(f), path, mode);
   return f;
 }
 FILE* fopen64(const char* path, const char* mode) {
   if (askOnceHide(path, AT_FDCWD)) { errno = ENOENT; return nullptr; }
   FILE* f = realFn<FILE* (*)(const char*, const char*)>("fopen64")(path, mode);
-  if (f) noteProjectOpen(fileno(f), path);
+  if (f) noteProjectOpenMode(fileno(f), path, mode);
   return f;
+}
+
+int fclose(FILE* f) {
+  int fd = f ? fileno(f) : -1;
+  int rc = realFn<int (*)(FILE*)>("fclose")(f);
+  if (rc == 0 && fd >= 0) noteProjectClose(fd);
+  return rc;
+}
+int fclose64(FILE* f) {
+  int fd = f ? fileno(f) : -1;
+  auto real = realFn<int (*)(FILE*)>("fclose64");
+  int rc = real ? real(f) : realFn<int (*)(FILE*)>("fclose")(f);
+  if (rc == 0 && fd >= 0) noteProjectClose(fd);
+  return rc;
 }
 
 int close(int fd) {
@@ -1783,7 +1848,14 @@ int close(int fd) {
       captureLog("close", fd, nullptr, 0);
     }
   } catch (...) {}
-  return realFn<CloseFn>("close")(fd);
+  int rc = realFn<CloseFn>("close")(fd);
+  if (rc == 0) noteProjectClose(fd);
+  else {
+    // Failed close: drop tracking so a reused fd cannot bind wrongly.
+    std::lock_guard<std::mutex> lock(g_projectMu);
+    g_projectFds.erase(fd);
+  }
+  return rc;
 }
 
 ssize_t read(int fd, void* buf, size_t count) {

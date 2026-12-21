@@ -41,6 +41,7 @@ export function InspectorPanel({ onHide }: { onHide?: () => void }) {
       <span className="muted">{pageLabel}</span>
       {onHide && <button type="button" onClick={onHide}
         aria-label="Hide inspector">Hide inspector</button>}</span></div>
+    {state.songSaveFailed && <p role="alert">Song save failed</p>}
     <p className="muted page-sync-note">
       Companion page <strong>{pageLabel}</strong> · unit page{' '}
       <strong>{PAGES.find((p) => p.id === state.mpcPage)?.label ?? state.mpcPage}</strong>

@@ -404,6 +404,7 @@ Json StateModel::songToJsonUnlocked() const {
   song.set("overlayError", Json::makeString(songOverlayError_));
   song.set("sidecarSyncStatus", Json::makeString(sidecarSyncStatus_));
   song.set("sidecarSyncWarning", Json::makeString(sidecarSyncWarning_));
+  song.set("songSaveFailed", Json::makeBool(songSaveFailed_));
   song.set("projectFingerprint", Json::makeString(computeProjectFingerprintUnlocked()));
   return song;
 }
@@ -554,8 +555,8 @@ bool StateModel::loadPhase3Json(const Json& phase3, std::string* error) {
   std::vector<SequenceState> sequences;
   int maxSeqId = 0;
   if (const Json* arr = phase3.find("sequences")) {
-    if (!arr->isArray() || arr->arr.empty() || arr->arr.size() > 128)
-      return fail("phase3.sequences must be an array of 1-128 sequences");
+    if (!arr->isArray() || arr->arr.size() > 128)
+      return fail("phase3.sequences must be an array of at most 128 sequences");
     for (const Json& sj : arr->arr) {
       if (!sj.isObject()) return fail("phase3 sequence must be an object");
       SequenceState seq;
@@ -820,7 +821,11 @@ bool StateModel::loadPhase3Json(const Json& phase3, std::string* error) {
   songBraceStartBar_ = songBraceStartBar;
   songBraceLengthBars_ = songBraceLengthBars;
   songPlayheadBar_ = songPlayheadBar;
-  if (songSelectedId > 0) songSelectedStepId_ = songSelectedId;
+  songPlayheadPos_ = static_cast<double>(songPlayheadBar_);
+  songSelectedStepId_ = song_.empty() ? 0 : songSelectedId;
+  songPlaying_ = false;
+  playing_ = false;
+  songCurrentStepId_ = 0;
   selectionRange_ = selection;
   if (!findTrack(selectionRange_.track) && !tracks_.empty())
     selectionRange_.track = tracks_.front().id;
@@ -834,8 +839,9 @@ bool StateModel::loadPhase3Json(const Json& phase3, std::string* error) {
   metronomeOnSong_ = onSong;
   metronomeRouting_ = routing;
   metronomeExcludeFromRecordings_ = exclude;
-  nextSequenceId_ = maxSeqId + 1;
-  nextSongStepId_ = maxSongId + 1;
+  if (!sequences_.empty() || maxSeqId > 0)
+    nextSequenceId_ = std::max(nextSequenceId_, maxSeqId + 1);
+  nextSongStepId_ = std::max(nextSongStepId_, maxSongId + 1);
   int64_t v = 0;
   if (intField(phase3, "nextAutomationId", v) && v >= 1)
     nextAutomationId_ = static_cast<int>(v);

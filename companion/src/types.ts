@@ -318,6 +318,7 @@ export interface UnitState {
   songOverlayError?: string;
   sidecarSyncStatus: 'ok' | 'mismatch' | 'missing_fingerprint' | 'damaged' | 'none';
   sidecarSyncWarning: string;
+  songSaveFailed: boolean;
   projectFingerprint: string;
   trackView: TrackViewState;
   quantize: QuantizeState;
@@ -395,15 +396,12 @@ export function defaultTuner(): TunerState {
 }
 
 export function defaultSequences(): SequenceInfo[] {
-  return [1, 2, 3, 4].map((id) => ({
-    id, name: `Sequence ${id}`, bars: id === 2 ? 8 : 4, mutes: {}, solos: {},
-  }));
+  // 0.3.56: no hard-coded Sequence 1 to Sequence 4 when no project loaded.
+  return [];
 }
 export function defaultSong(): SongStep[] {
-  return [
-    { id: 1, sequence: 1, repeats: 2, tempoBpm: 0, cellMutes: [] },
-    { id: 2, sequence: 2, repeats: 1, tempoBpm: 0, cellMutes: [] },
-  ];
+  // 0.3.56: no hard-coded default Song steps.
+  return [];
 }
 export function defaultTrackView(): TrackViewState {
   return { track: 1, startTick: 0, endTick: 384, loopEnabled: false,
@@ -763,7 +761,7 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
         },
       };
     })(),
-    sequences: Array.isArray(s.sequences) && s.sequences.length > 0
+    sequences: Array.isArray(s.sequences)
       ? arr(s.sequences).map((rawSeq, i) => {
           const q = rec(rawSeq);
           const mutes: Record<number, boolean> = {};
@@ -784,12 +782,12 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
             solos,
           };
         })
-      : structuredClone(fallback?.sequences ?? defaultSequences()),
+      : defaultSequences(),
     song: (() => {
       const rawSong = rec(s.song);
       const steps = Array.isArray(rawSong.steps) ? rawSong.steps
         : Array.isArray(s.song) ? s.song : null;
-      if (!steps) return structuredClone(fallback?.song ?? defaultSong());
+      if (!steps) return defaultSong();
       return arr(steps).map((rawStep, i) => {
         const st = rec(rawStep);
         const cm = Array.isArray(st.cellMutes)
@@ -832,6 +830,9 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
     sidecarSyncWarning: typeof s.sidecarSyncWarning === 'string'
       ? s.sidecarSyncWarning
       : (typeof rec(s.song).sidecarSyncWarning === 'string' ? String(rec(s.song).sidecarSyncWarning) : (fallback?.sidecarSyncWarning ?? '')),
+    songSaveFailed: typeof s.songSaveFailed === 'boolean'
+      ? s.songSaveFailed
+      : bool(rec(s.song).songSaveFailed, false),
     projectFingerprint: typeof s.projectFingerprint === 'string'
       ? s.projectFingerprint
       : (typeof rec(s.song).projectFingerprint === 'string' ? String(rec(s.song).projectFingerprint) : (fallback?.projectFingerprint ?? '')),

@@ -17,7 +17,7 @@
 
 namespace wingman {
 
-inline const char* kModVersion = "0.3.55";
+inline const char* kModVersion = "0.3.56";
 inline const char* kTargetFirmware = "1.4.0.8";
 inline const char* kModFolderName = "WingmanQOL";
 inline const char* kSidecarExtension = ".wmqol";
@@ -163,6 +163,9 @@ class Sidecar {
  public:
   static const int kCurrentVersion = 1;
   bool load(const std::string& path, std::string* error = nullptr);
+  // 0.3.56: separates missing (clean none) from damaged/unreadable.
+  bool loadWithStatus(const std::string& path, bool& exists,
+                      std::string* error = nullptr);
   bool save(const std::string& path) const;
   Json& doc() { return doc_; }
   const Json& doc() const { return doc_; }
@@ -632,6 +635,18 @@ class StateModel {
   // multi-track save then fails closed with "safety snapshot failed".
   void setSnapshotDir(std::string d) { snapshotDir_ = std::move(d); }
   std::string loadedProjectPath() const;
+  // 0.3.56 Song persistence. Configure once before serving Companion:
+  // startup restore runs here, before any client can see a pre-restore
+  // empty song. modDir holds remembered-project.txt, unsaved-song.wmqol
+  // and song-autosave-debug.log. Card and internal roots are used only
+  // to store card paths relative to the card root where possible;
+  // internal-memory project paths stay absolute and are remembered.
+  void configureSongPersistence(const std::string& modDir,
+                                const std::string& cardRoot,
+                                const std::string& internalRoot = "/data");
+  bool flushSongAutosave(const std::string& reason, bool force = false);
+  bool songSaveFailed() const;
+  bool songAutosaveDirty() const;
   // 0.3.36: record telemetry/blackbox health events without secrets/audio.
   void recordSlowAction(const std::string& action, double ms);
   void recordAudioDropout();
@@ -703,9 +718,30 @@ class StateModel {
   std::vector<int> appliedStockMutes_;  // assumed stock mute set (diff tracking)
   int64_t lastOverlayCmdSeq_ = 0;
   std::string lastHelperLoadedProject_;
+  std::string lastHelperProjectEvent_;
   std::string sidecarSyncStatus_ = "none";  // ok | mismatch | missing_fingerprint | damaged | none
   std::string sidecarSyncWarning_;
   std::string sidecarFingerprint_;
+  // 0.3.56 Song autosave state. generation_ changes on every Song edit
+  // or selection change that must save; a write snapshots one
+  // generation outside mutex_ and only clears dirty when no newer
+  // generation arrived during the write.
+  std::string persistenceDir_;
+  std::string persistenceCardRoot_;
+  std::string persistenceInternalRoot_ = "/data";
+  std::string rememberedProjectPath_;
+  bool unsavedCurrent_ = false;
+  bool songDirty_ = false;
+  bool songSaveFailed_ = false;
+  bool damagedSidecar_ = false;
+  uint64_t songGeneration_ = 0;
+  uint64_t songSavedGeneration_ = 0;
+  uint64_t songFailedGeneration_ = 0;
+  int64_t songLastEditMs_ = 0;
+  std::string loadFingerprint_;
+  Json currentSidecarDoc_ = Json::makeObject();
+  mutable std::mutex songFlushMutex_;
+  mutable std::mutex songDebugMutex_;
   Json companionUndoHistory_ = Json::makeObject();
   int64_t lastStopPressSeq_ = 0;
   bool stopPressBaselineSet_ = false;
@@ -729,7 +765,7 @@ class StateModel {
   bool followUnit_ = true;
   std::vector<SequenceState> sequences_;
   std::vector<SongStep> song_;
-  int nextSequenceId_ = 5;
+  int nextSequenceId_ = 1;
   int nextSongStepId_ = 1;
   int nextAutomationId_ = 1;
   TrackSelectionState selectionRange_;
@@ -826,6 +862,18 @@ class StateModel {
   bool resolveSongBarUnlocked(int bar, int& stepIdx, int& stepId, int& seqId,
                               double& stepBpm) const;
   std::string computeProjectFingerprintUnlocked() const;
+  void markSongDirtyUnlocked(const std::string& reason);
+  void debugSongAutosave(const std::string& event) const;
+  std::string rememberedProjectFileUnlocked() const;
+  std::string unsavedSongFileUnlocked() const;
+  std::string storedProjectPathUnlocked(const std::string& path) const;
+  std::string resolvedStoredProjectPathUnlocked(const std::string& stored) const;
+  bool writeRememberedProject(const std::string& path);
+  void clearSongForProjectSwitchUnlocked();
+  bool bindLoadedProject(const std::string& path, const std::string& source);
+  bool bindSavedProject(const std::string& path, const std::string& source);
+  bool loadBoundSidecarOrEmpty(const std::string& source);
+  void maybeFlushSongAutosaveDebounced();
   bool readFromSidecarUnlocked(const Sidecar& sidecar, std::string* error = nullptr);
   bool loadProjectFromFileUnlocked(const std::string& path);
   void writeSongOverlayStateUnlocked() const;

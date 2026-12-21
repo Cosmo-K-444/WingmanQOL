@@ -281,18 +281,10 @@ StateModel::StateModel() {
     p.color = kPalette[i - 1];
     pads_.push_back(p);
   }
-  // Phase 3 defaults: four sequences (F17), a short model song chain,
-  // per-sequence mutes all clear (F18).
-  for (int i = 1; i <= 4; ++i) {
-    SequenceState seq;
-    seq.id = i;
-    seq.name = "Sequence " + std::to_string(i);
-    seq.bars = i == 2 ? 8 : 4;
-    for (const TrackState& t : tracks_) seq.mutes[t.id] = false;
-    sequences_.push_back(seq);
-  }
-  song_.push_back(SongStep{nextSongStepId_++, 1, 2});
-  song_.push_back(SongStep{nextSongStepId_++, 2, 1});
+  // 0.3.56 Decision 5: no hard-coded Sequence 1 to Sequence 4 and no
+  // hard-coded default Song steps when no project is loaded. Sequences
+  // loaded from a real project and Song steps restored from a sidecar
+  // are the only startup sequences and steps.
   routing_.set("direction", Json::makeString("unit-to-computer"));
   routing_.set("channels", Json::makeNumber(2));
   routing_.set("buffer", Json::makeNumber(256));
@@ -358,10 +350,13 @@ bool StateModel::writeSaveSnapshot(Logger* logger) const {
   std::string path = snapshotDir_ + "/pre-save-" + std::to_string(now) +
                      ".wmqol";
   Json doc = Json::makeObject();
-  doc.set("version", Json::makeNumber(Sidecar::kCurrentVersion));
-  doc.set("phase2", phase2ToJsonUnlocked());
-  doc.set("phase3", phase3ToJsonUnlocked());
-  doc.set("wingman0336", wingman0336ToJsonUnlocked());
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    doc.set("version", Json::makeNumber(Sidecar::kCurrentVersion));
+    doc.set("phase2", phase2ToJsonUnlocked());
+    doc.set("phase3", phase3ToJsonUnlocked());
+    doc.set("wingman0336", wingman0336ToJsonUnlocked());
+  }
   if (!writeFileAtomic(path, jsonSerialize(doc))) {
     if (logger) logger->error("snapshot: write failed: " + path);
     return false;
@@ -523,7 +518,11 @@ Json StateModel::toJson() const {
   state.set("loadedProjectPath", Json::makeString(loadedProjectPath_));
   state.set("sidecarSyncStatus", Json::makeString(sidecarSyncStatus_));
   state.set("sidecarSyncWarning", Json::makeString(sidecarSyncWarning_));
-  state.set("projectFingerprint", Json::makeString(computeProjectFingerprintUnlocked()));
+  state.set("songSaveFailed", Json::makeBool(songSaveFailed_));
+  state.set("songAutosaveDirty", Json::makeBool(songDirty_));
+  state.set("projectFingerprint", Json::makeString(
+      loadFingerprint_.empty() ? computeProjectFingerprintUnlocked()
+                               : loadFingerprint_));
   state.set("companionUndoHistory", companionUndoHistory_);
   state.set("wingman0336", wingman0336ToJsonUnlocked());
   state.set("blackbox", blackBoxSummaryUnlocked());
@@ -589,7 +588,8 @@ bool StateModel::syncFromHelperFiles() {
   bool changed = dirtyForBroadcast_.exchange(false);
   auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
       std::chrono::system_clock::now().time_since_epoch()).count();
-  std::string pendingSidecarPath;
+  std::string pendingFlushReason;
+  std::vector<std::string> projectEvents;
   {
   std::lock_guard<std::mutex> lock(mutex_);
 
@@ -747,6 +747,7 @@ bool StateModel::syncFromHelperFiles() {
           stopPressBaselineSet_ = true;
         } else if (stopPressSeq > lastStopPressSeq_) {
           lastStopPressSeq_ = stopPressSeq;
+          pendingFlushReason = "transport-stop";
           if (playing_ || songPlaying_) {
             playing_ = false;
             songPlaying_ = false;
@@ -833,8 +834,20 @@ bool StateModel::syncFromHelperFiles() {
         int64_t cmdSeq = std::strtoll(s.substr(0, sp).c_str(), nullptr, 10);
         if (cmdSeq > lastOverlayCmdSeq_) {
           lastOverlayCmdSeq_ = cmdSeq;
-          if (applyOverlayCommandUnlocked(s.substr(sp + 1))) {
+          std::string overlayCmd = s.substr(sp + 1);
+          std::string verb = overlayCmd.substr(0, overlayCmd.find(' '));
+          bool songEdit = verb == "b2_toggle_loop" || verb == "shift_b1_add" ||
+              verb == "shift_b2_dup" || verb == "shift_b3_del" ||
+              verb == "encoder_step" || verb == "mute_cell" ||
+              verb == "mute_track" || verb == "k1_loop_from" ||
+              verb == "k2_loop_steps";
+          if (applyOverlayCommandUnlocked(overlayCmd)) {
             changed = true;
+            if (songEdit) markSongDirtyUnlocked("device-" + verb);
+            if (verb == "overlay_exit" || verb == "b3_back")
+              pendingFlushReason = "song-overlay-exit";
+            if (verb == "transport_stop")
+              pendingFlushReason = "transport-stop";
           }
         }
       }
@@ -842,22 +855,18 @@ bool StateModel::syncFromHelperFiles() {
     }
   }
 
-  // 7. Helper passive project-load watch (/tmp/wingman-loaded-project).
+  // 7. Helper project events (/tmp/wingman-loaded-project): append-only
+  // lines "<seq> <read-open|write-open|close-read|close-write> <detail> <path>".
+  // Legacy single-path lines are treated as read-open for compatibility.
   {
     const char* env = std::getenv("WINGMAN_LOADED_PROJECT_PATH");
     std::string path = (env && *env) ? env : "/tmp/wingman-loaded-project";
     if (FILE* f = std::fopen(path.c_str(), "r")) {
-      char line[1024];
-      if (std::fgets(line, sizeof(line), f)) {
-        std::string proj(line);
-        while (!proj.empty() && (proj.back() == '\n' || proj.back() == '\r')) proj.pop_back();
-        if (!proj.empty() && proj != lastHelperLoadedProject_) {
-          lastHelperLoadedProject_ = proj;
-          if (loadProjectFromFileUnlocked(proj)) {
-            pendingSidecarPath = proj + kSidecarExtension;
-            changed = true;
-          }
-        }
+      char line[2048];
+      while (std::fgets(line, sizeof(line), f)) {
+        std::string ev(line);
+        while (!ev.empty() && (ev.back() == '\n' || ev.back() == '\r')) ev.pop_back();
+        if (!ev.empty()) projectEvents.push_back(ev);
       }
       std::fclose(f);
     }
@@ -866,17 +875,545 @@ bool StateModel::syncFromHelperFiles() {
   if (changed) writeSongOverlayStateUnlocked();
   }  // end mutex_ scope
 
-  if (!pendingSidecarPath.empty()) {
-    std::error_code ec;
-    if (std::filesystem::exists(pendingSidecarPath, ec)) {
-      loadSidecarFile(pendingSidecarPath);
-      std::lock_guard<std::mutex> lock(mutex_);
-      writeSongOverlayStateUnlocked();
+  for (const std::string& ev : projectEvents) {
+    std::istringstream is(ev);
+    int64_t seq = 0;
+    std::string kind, detail;
+    if (!(is >> seq >> kind >> detail) ||
+        (kind != "read-open" && kind != "write-open" &&
+         kind != "close-read" && kind != "close-write")) {
+      // Legacy path-only line.
+      std::string proj = trim(ev);
+      std::string key = "legacy:" + proj;
+      bool seen = false;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        seen = lastHelperProjectEvent_ == key;
+        if (!seen) lastHelperProjectEvent_ = key;
+      }
+      if (!seen && !proj.empty()) {
+        debugSongAutosave("project-read-open legacy path=" + proj);
+        bindLoadedProject(proj, "helper-legacy-read-open");
+        changed = true;
+      }
+      continue;
     }
+    std::string proj;
+    std::getline(is, proj);
+    proj = trim(proj);
+    bool seen = false;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      int64_t lastSeq = lastHelperProjectEvent_.empty()
+          ? 0 : std::strtoll(lastHelperProjectEvent_.c_str(), nullptr, 10);
+      seen = seq <= lastSeq;
+      if (!seen) lastHelperProjectEvent_ = std::to_string(seq);
+    }
+    if (seen || proj.empty()) continue;
+    debugSongAutosave("project-" + kind + " detail=" + detail + " path=" + proj);
+    if (kind == "read-open") {
+      bindLoadedProject(proj, "helper-read-open");
+      changed = true;
+    } else if (kind == "close-write") {
+      bindSavedProject(proj, "helper-close-write");
+      changed = true;
+    }
+    // write-open and close-read are debug evidence only; binding a
+    // save waits for close-write so stock has finished writing.
   }
+  if (!pendingFlushReason.empty()) {
+    if (flushSongAutosave(pendingFlushReason)) changed = true;
+    else changed = true;  // Inspector warning state may have changed
+  }
+  maybeFlushSongAutosaveDebounced();
 
   return changed;
 }
+
+// ------------------------------------------------------------ Song persistence
+namespace {
+int64_t steadyNowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+std::string stripTrailingSlash(std::string p) {
+  while (p.size() > 1 && p.back() == '/') p.pop_back();
+  return p;
+}
+bool isProjectPath(const std::string& p) {
+  return endsWith(p, ".xpj") || endsWith(p, ".mpcsample");
+}
+}  // namespace
+
+void StateModel::debugSongAutosave(const std::string& event) const {
+  // Decision 8 debug code: append-only evidence for later fixes. It
+  // changes no live behaviour and adds no screen text.
+  std::string dir;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    dir = persistenceDir_;
+  }
+  if (dir.empty()) return;
+  std::lock_guard<std::mutex> lock(songDebugMutex_);
+  std::error_code ec;
+  std::filesystem::create_directories(dir, ec);
+  std::ofstream out(dir + "/song-autosave-debug.log", std::ios::app);
+  if (!out) return;
+  auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count();
+  out << now << " " << event << "\n";
+  out.flush();
+}
+
+void StateModel::markSongDirtyUnlocked(const std::string& reason) {
+  bool wasDirty = songDirty_;
+  songDirty_ = true;
+  ++songGeneration_;
+  songLastEditMs_ = steadyNowMs();
+  if (loadedProjectPath_.empty()) unsavedCurrent_ = true;
+  if (!wasDirty) {
+    // Debug outside the model lock is not possible here; the event is
+    // recorded by flush/bind paths. Keep this path allocation-light
+    // for encoder edits.
+    (void)reason;
+  }
+}
+
+bool StateModel::songSaveFailed() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return songSaveFailed_;
+}
+bool StateModel::songAutosaveDirty() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return songDirty_;
+}
+
+std::string StateModel::rememberedProjectFileUnlocked() const {
+  return persistenceDir_.empty() ? "" : persistenceDir_ + "/remembered-project.txt";
+}
+std::string StateModel::unsavedSongFileUnlocked() const {
+  return persistenceDir_.empty() ? "" : persistenceDir_ + "/unsaved-song.wmqol";
+}
+std::string StateModel::storedProjectPathUnlocked(const std::string& path) const {
+  std::string root = stripTrailingSlash(persistenceCardRoot_);
+  if (!root.empty() && path.size() > root.size() &&
+      path.compare(0, root.size(), root) == 0 && path[root.size()] == '/') {
+    return path.substr(root.size() + 1);
+  }
+  return path;  // internal-memory and other absolute paths stay absolute
+}
+std::string StateModel::resolvedStoredProjectPathUnlocked(
+    const std::string& stored) const {
+  std::string p = trim(stored);
+  if (p.empty() || p[0] == '/') return p;
+  std::string root = stripTrailingSlash(persistenceCardRoot_);
+  return root.empty() ? p : root + "/" + p;
+}
+bool StateModel::writeRememberedProject(const std::string& path) {
+  std::string file, stored;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    file = rememberedProjectFileUnlocked();
+    stored = storedProjectPathUnlocked(path);
+    rememberedProjectPath_ = path;
+  }
+  if (file.empty()) return false;
+  bool ok = writeFileAtomic(file, stored + "\n");
+  debugSongAutosave(std::string("remembered-project-write ") +
+                    (ok ? "ok" : "failed") + " path=" + path);
+  if (!ok) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    songSaveFailed_ = true;
+  }
+  return ok;
+}
+
+void StateModel::clearSongForProjectSwitchUnlocked() {
+  song_.clear();
+  songSelectedStepId_ = 0;
+  songCurrentStepId_ = 0;
+  songPlaying_ = false;
+  playing_ = false;
+  songClockActive_ = false;
+  songPlayheadBar_ = 0;
+  songPlayheadPos_ = 0.0;
+  songLoopEnabled_ = true;
+  songBraceStartBar_ = 0;
+  songBraceLengthBars_ = 0;
+  wholeTrackMutes_.clear();
+  companionUndoHistory_ = Json::makeObject();
+  sidecarSyncStatus_ = "none";
+  sidecarSyncWarning_.clear();
+  sidecarFingerprint_.clear();
+  loadFingerprint_.clear();
+  currentSidecarDoc_ = Json::makeObject();
+  damagedSidecar_ = false;
+  songDirty_ = false;
+  ++songGeneration_;
+  songSavedGeneration_ = songGeneration_;
+}
+
+bool StateModel::flushSongAutosave(const std::string& reason, bool force) {
+  std::lock_guard<std::mutex> flushLock(songFlushMutex_);
+  std::string target;
+  std::string data;
+  uint64_t generation = 0;
+  bool unsaved = false;
+  std::string persistenceDir, cardRoot, internalRoot;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    persistenceDir = persistenceDir_;
+    cardRoot = persistenceCardRoot_;
+    internalRoot = persistenceInternalRoot_;
+    if (persistenceDir_.empty()) return true;
+    if (!songDirty_ && !force) return true;
+    generation = songGeneration_;
+    unsaved = loadedProjectPath_.empty();
+    target = unsaved ? unsavedSongFileUnlocked()
+                     : loadedProjectPath_ + kSidecarExtension;
+    Sidecar sidecar;
+    if (!damagedSidecar_) sidecar.doc() = currentSidecarDoc_;
+    // Snapshot under the model lock; file writing happens below,
+    // outside mutex_, playback, audio and encoder paths.
+    sidecar.doc().set("phase2", phase2ToJsonUnlocked());
+    sidecar.doc().set("phase3", phase3ToJsonUnlocked());
+    sidecar.doc().set("wingman0336", wingman0336ToJsonUnlocked());
+    sidecar.doc().set("projectFingerprint", Json::makeString(
+        loadFingerprint_.empty() ? computeProjectFingerprintUnlocked()
+                                 : loadFingerprint_));
+    sidecar.doc().set("companionUndoHistory", companionUndoHistory_);
+    Json out = sidecar.doc();
+    out.set("version", Json::makeNumber(Sidecar::kCurrentVersion));
+    out.set("modVersion", Json::makeString(kModVersion));
+    data = jsonSerialize(out) + "\n";
+    if (unsaved) unsavedCurrent_ = true;
+  }
+  // Existing write policy: unsaved Song stays in the WingmanQOL
+  // folder; bound sidecars use the card PathGuard or internal-memory
+  // InternalGuard. A project path outside both roots is remembered,
+  // but its sidecar write fails plainly instead of writing anywhere.
+  bool writeAllowed = unsaved;
+  if (!writeAllowed && !cardRoot.empty() &&
+      target.size() > cardRoot.size() &&
+      target.compare(0, cardRoot.size(), cardRoot) == 0 &&
+      target[cardRoot.size()] == '/') {
+    PathGuard guard(cardRoot, persistenceDir);
+    writeAllowed = guard.resolveWrite(target.substr(cardRoot.size() + 1))
+                       .has_value();
+  } else if (!writeAllowed && !internalRoot.empty() &&
+             target.size() > internalRoot.size() &&
+             target.compare(0, internalRoot.size(), internalRoot) == 0 &&
+             target[internalRoot.size()] == '/') {
+    InternalGuard guard(internalRoot);
+    writeAllowed = guard.resolveWrite(target.substr(internalRoot.size() + 1))
+                       .has_value();
+  }
+  bool ok = writeAllowed && writeFileAtomic(target, data);
+  if (ok && unsaved) {
+    std::string marker;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      marker = persistenceDir_ + "/unsaved-current.txt";
+    }
+    ok = writeFileAtomic(marker, "unsaved\n");
+  }
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (ok) {
+      songSavedGeneration_ = std::max(songSavedGeneration_, generation);
+      if (songGeneration_ == generation) songDirty_ = false;
+      songSaveFailed_ = false;
+      damagedSidecar_ = false;
+      Json parsed;
+      if (jsonParse(data, parsed) && parsed.isObject())
+        currentSidecarDoc_ = parsed;
+    } else {
+      songSaveFailed_ = true;
+      songFailedGeneration_ = generation;
+      songDirty_ = true;
+    }
+  }
+  debugSongAutosave(std::string("sidecar-write ") + (ok ? "success" : "failure") +
+                    " reason=" + reason + " target=" + target +
+                    (unsaved ? " unsaved=1" : " unsaved=0"));
+  return ok;
+}
+
+void StateModel::maybeFlushSongAutosaveDebounced() {
+  bool due = false;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    due = songDirty_ && persistenceDir_.size() > 0 &&
+          songFailedGeneration_ != songGeneration_ &&
+          steadyNowMs() - songLastEditMs_ >= 2000;
+  }
+  if (due) flushSongAutosave("debounce-2000ms");
+}
+
+bool StateModel::loadBoundSidecarOrEmpty(const std::string& source) {
+  std::string path;
+  bool unsaved = false;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    unsaved = loadedProjectPath_.empty();
+    path = unsaved ? unsavedSongFileUnlocked()
+                   : loadedProjectPath_ + kSidecarExtension;
+  }
+  if (path.empty()) return false;
+  Sidecar sidecar;
+  bool exists = false;
+  std::string error;
+  if (!sidecar.loadWithStatus(path, exists, &error)) {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      std::string keepFingerprint = loadFingerprint_;
+      clearSongForProjectSwitchUnlocked();
+      loadFingerprint_ = keepFingerprint;
+      sidecarSyncStatus_ = "damaged";
+      sidecarSyncWarning_ =
+          "Sidecar file is damaged. Undo history has been turned off.";
+      damagedSidecar_ = true;
+    }
+    debugSongAutosave("damaged-sidecar source=" + source + " path=" + path +
+                      " error=" + error);
+    return false;
+  }
+  if (!exists) {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      // Keep project sequences; only the Wingman Song becomes empty.
+      song_.clear();
+      songSelectedStepId_ = 0;
+      songCurrentStepId_ = 0;
+      songPlaying_ = false;
+      songPlayheadBar_ = 0;
+      songPlayheadPos_ = 0.0;
+      songLoopEnabled_ = true;
+      songBraceStartBar_ = 0;
+      songBraceLengthBars_ = 0;
+      wholeTrackMutes_.clear();
+      companionUndoHistory_ = Json::makeObject();
+      sidecarSyncStatus_ = "none";
+      sidecarSyncWarning_.clear();
+      currentSidecarDoc_ = sidecar.doc();
+      damagedSidecar_ = false;
+      songDirty_ = false;
+    }
+    debugSongAutosave("empty-project-restore source=" + source +
+                      " sidecar=missing path=" + path);
+    return true;
+  }
+  if (unsaved) {
+    // Unsaved song has no project fingerprint to match against.
+    const Json* fp = sidecar.doc().find("projectFingerprint");
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (fp && fp->isString()) loadFingerprint_ = fp->str;
+  }
+  bool ok = readFromSidecar(sidecar, &error);
+  if (!ok) {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      std::string keepFingerprint = loadFingerprint_;
+      clearSongForProjectSwitchUnlocked();
+      loadFingerprint_ = keepFingerprint;
+      sidecarSyncStatus_ = "damaged";
+      sidecarSyncWarning_ =
+          "Sidecar file is damaged. Undo history has been turned off.";
+      damagedSidecar_ = true;
+    }
+    debugSongAutosave("damaged-sidecar source=" + source + " path=" + path +
+                      " error=" + error);
+    return false;
+  }
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    currentSidecarDoc_ = sidecar.doc();
+    damagedSidecar_ = false;
+    songDirty_ = false;
+    songPlaying_ = false;
+    playing_ = false;
+    songCurrentStepId_ = 0;
+    songPlayheadPos_ = static_cast<double>(songPlayheadBar_);
+    if (song_.empty()) songSelectedStepId_ = 0;
+  }
+  debugSongAutosave("sidecar-restore source=" + source + " path=" + path +
+                    " fingerprint-status=" + sidecarSyncStatus_);
+  return true;
+}
+
+bool StateModel::bindLoadedProject(const std::string& path,
+                                   const std::string& source) {
+  if (!isProjectPath(path)) return false;
+  // Flush the old Song first, under its old binding. This prevents a
+  // pending debounce writing the old Song into the new sidecar.
+  flushSongAutosave("project-switch");
+  bool loaded = false;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    clearSongForProjectSwitchUnlocked();
+    loaded = loadProjectFromFileUnlocked(path);
+    loadedProjectPath_ = path;
+    unsavedCurrent_ = false;
+    loadFingerprint_ = computeProjectFingerprintUnlocked();
+    // Stock song steps in the project file do not replace the Wingman
+    // sidecar Song. No sidecar means an empty Wingman Song.
+    song_.clear();
+    songSelectedStepId_ = 0;
+  }
+  {
+    std::string marker;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      marker = persistenceDir_.empty() ? "" : persistenceDir_ + "/unsaved-current.txt";
+    }
+    if (!marker.empty()) { std::error_code ec; std::filesystem::remove(marker, ec); }
+  }
+  debugSongAutosave("project-bind-load source=" + source + " path=" + path +
+                    (loaded ? " parsed=1" : " parsed=0") +
+                    " load-never-adopts=1");
+  loadBoundSidecarOrEmpty(source);
+  writeRememberedProject(path);
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    writeSongOverlayStateUnlocked();
+  }
+  return true;
+}
+
+bool StateModel::bindSavedProject(const std::string& path,
+                                  const std::string& source) {
+  if (!isProjectPath(path)) return false;
+  bool wasUnsaved = false;
+  bool sameProject = false;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    wasUnsaved = loadedProjectPath_.empty() || unsavedCurrent_;
+    sameProject = loadedProjectPath_ == path;
+  }
+  if (!wasUnsaved && !sameProject) {
+    // Save-as from a bound project: flush the old sidecar first, then
+    // adopt the current Song into the new project sidecar.
+    flushSongAutosave("save-as-switch");
+  }
+  // Capture load-time fingerprint facts from the saved project file
+  // where it can be read, without replacing the current Song.
+  std::string fingerprint;
+  {
+    StateModel probe;
+    std::lock_guard<std::mutex> lock(probe.mutex_);
+    if (probe.loadProjectFromFileUnlocked(path)) {
+      probe.loadedProjectPath_ = path;
+      fingerprint = probe.computeProjectFingerprintUnlocked();
+    }
+  }
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    loadedProjectPath_ = path;
+    unsavedCurrent_ = false;
+    if (!fingerprint.empty()) loadFingerprint_ = fingerprint;
+    else if (loadFingerprint_.empty())
+      loadFingerprint_ = computeProjectFingerprintUnlocked();
+    damagedSidecar_ = false;
+    // First-save adoption and save-as must write even when clean.
+    songDirty_ = true;
+    ++songGeneration_;
+    songLastEditMs_ = steadyNowMs();
+  }
+  bool ok = flushSongAutosave(wasUnsaved ? "first-save-adoption" : "save-project",
+                              true);
+  debugSongAutosave(std::string("project-bind-save source=") + source +
+                    " path=" + path + (wasUnsaved ? " adopted-unsaved=1" : "") +
+                    (ok ? " ok=1" : " ok=0"));
+  if (ok && wasUnsaved) {
+    std::string unsavedFile;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      unsavedFile = unsavedSongFileUnlocked();
+    }
+    if (!unsavedFile.empty()) {
+      std::error_code ec;
+      std::filesystem::remove(unsavedFile, ec);
+      std::string marker;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        marker = persistenceDir_ + "/unsaved-current.txt";
+      }
+      std::filesystem::remove(marker, ec);
+    }
+  }
+  writeRememberedProject(path);
+  return ok;
+}
+
+void StateModel::configureSongPersistence(const std::string& modDir,
+                                          const std::string& cardRoot,
+                                          const std::string& internalRoot) {
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    persistenceDir_ = stripTrailingSlash(modDir);
+    persistenceCardRoot_ = stripTrailingSlash(cardRoot);
+    persistenceInternalRoot_ = stripTrailingSlash(internalRoot);
+  }
+  std::error_code ec;
+  std::filesystem::create_directories(modDir, ec);
+  std::string rememberedStored;
+  std::string rememberedFile;
+  std::string unsavedFile;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    rememberedFile = rememberedProjectFileUnlocked();
+    unsavedFile = unsavedSongFileUnlocked();
+  }
+  readFile(rememberedFile, rememberedStored);
+  std::string remembered;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    remembered = resolvedStoredProjectPathUnlocked(rememberedStored);
+    rememberedProjectPath_ = remembered;
+  }
+  bool unsavedExists = !unsavedFile.empty() &&
+                       std::filesystem::exists(unsavedFile, ec) &&
+                       std::filesystem::exists(modDir + "/unsaved-current.txt", ec);
+  if (unsavedExists) {
+    // Unsaved current project wins over a found remembered project.
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      loadedProjectPath_.clear();
+      unsavedCurrent_ = true;
+    }
+    loadBoundSidecarOrEmpty("startup-unsaved");
+    debugSongAutosave("unsaved-song-restore startup=1 remembered=" + remembered);
+    return;
+  }
+  if (!remembered.empty()) {
+    if (std::filesystem::exists(remembered, ec)) {
+      bindLoadedProject(remembered, "startup-remembered");
+      debugSongAutosave("remembered-project-restore path=" + remembered);
+    } else {
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        clearSongForProjectSwitchUnlocked();
+        sequences_.clear();
+        loadedProjectPath_.clear();
+        unsavedCurrent_ = false;
+        rememberedProjectPath_ = remembered;
+        songSaveFailed_ = true;
+      }
+      debugSongAutosave("missing-remembered-project path=" + remembered +
+                        " checked=startup-only");
+    }
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    clearSongForProjectSwitchUnlocked();
+    sequences_.clear();
+    loadedProjectPath_.clear();
+    unsavedCurrent_ = false;
+  }
+  debugSongAutosave("startup-empty no-remembered-project no-unsaved-song");
+}
+
 
 // ------------------------------------------------------------ sidecar
 Json StateModel::phase2ToJsonUnlocked() const {
@@ -1197,13 +1734,17 @@ bool StateModel::resolveSongBarUnlocked(int bar, int& stepIdx, int& stepId,
 
 void StateModel::writeToSidecar(Sidecar& sidecar) const {
   // Only the phase2/phase3/wingman0336/fingerprint/undo keys are touched:
-  // unknown sidecar fields are preserved verbatim.
-  sidecar.doc().set("phase2", phase2ToJson());
-  sidecar.doc().set("phase3", phase3ToJson());
+  // unknown sidecar fields are preserved verbatim. Snapshot under one
+  // lock. Fingerprint is the load-time project facts captured at bind,
+  // so a model-only sequence rename does not make the sidecar mismatch
+  // against itself after reboot.
   std::lock_guard<std::mutex> lock(mutex_);
+  sidecar.doc().set("phase2", phase2ToJsonUnlocked());
+  sidecar.doc().set("phase3", phase3ToJsonUnlocked());
   sidecar.doc().set("wingman0336", wingman0336ToJsonUnlocked());
-  sidecar.doc().set("projectFingerprint",
-                    Json::makeString(computeProjectFingerprintUnlocked()));
+  sidecar.doc().set("projectFingerprint", Json::makeString(
+      loadFingerprint_.empty() ? computeProjectFingerprintUnlocked()
+                               : loadFingerprint_));
   sidecar.doc().set("companionUndoHistory", companionUndoHistory_);
 }
 bool StateModel::readFromSidecar(const Sidecar& sidecar, std::string* error) {
@@ -1217,7 +1758,8 @@ bool StateModel::readFromSidecar(const Sidecar& sidecar, std::string* error) {
   std::string expectedFp;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    expectedFp = computeProjectFingerprintUnlocked();
+    expectedFp = loadFingerprint_.empty()
+        ? computeProjectFingerprintUnlocked() : loadFingerprint_;
   }
   const Json* fpVal = sidecar.doc().find("projectFingerprint");
   std::string sidecarFp = (fpVal && fpVal->isString()) ? fpVal->str : "";
@@ -1226,38 +1768,89 @@ bool StateModel::readFromSidecar(const Sidecar& sidecar, std::string* error) {
   if (phase3 && !loadPhase3Json(*phase3, error)) return false;
   if (w36 && !loadWingman0336Json(*w36, error)) return false;
 
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (sidecarFp.empty()) {
-    sidecarSyncStatus_ = "missing_fingerprint";
-    sidecarSyncWarning_ = "Sidecar fingerprint is missing. Undo history has been turned off.";
-    companionUndoHistory_ = Json::makeObject();
-  } else if (sidecarFp != expectedFp) {
-    sidecarSyncStatus_ = "mismatch";
-    sidecarSyncWarning_ = "Project changed outside WingmanQOL. Song steps loaded where sequences exist; old undo history has been turned off.";
-    companionUndoHistory_ = Json::makeObject();
-  } else {
-    sidecarSyncStatus_ = "ok";
-    sidecarSyncWarning_.clear();
-    const Json* hist = sidecar.doc().find("companionUndoHistory");
-    if (hist && hist->isObject()) {
-      companionUndoHistory_ = *hist;
-    } else {
+  std::string status;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (sidecarFp.empty()) {
+      sidecarSyncStatus_ = "missing_fingerprint";
+      sidecarSyncWarning_ = "Sidecar fingerprint is missing. Undo history has been turned off.";
       companionUndoHistory_ = Json::makeObject();
+    } else if (sidecarFp != expectedFp) {
+      sidecarSyncStatus_ = "mismatch";
+      sidecarSyncWarning_ = "Project changed outside WingmanQOL. Song steps loaded where sequences exist; old undo history has been turned off.";
+      companionUndoHistory_ = Json::makeObject();
+    } else {
+      sidecarSyncStatus_ = "ok";
+      sidecarSyncWarning_.clear();
+      const Json* hist = sidecar.doc().find("companionUndoHistory");
+      companionUndoHistory_ =
+          (hist && hist->isObject()) ? *hist : Json::makeObject();
     }
+    sidecarFingerprint_ = sidecarFp;
+    currentSidecarDoc_ = sidecar.doc();
+    damagedSidecar_ = false;
+    songPlaying_ = false;
+    playing_ = false;
+    songCurrentStepId_ = 0;
+    songPlayheadPos_ = static_cast<double>(songPlayheadBar_);
+    if (song_.empty()) songSelectedStepId_ = 0;
+    status = sidecarSyncStatus_;
   }
-  sidecarFingerprint_ = sidecarFp;
+  debugSongAutosave("fingerprint-" +
+      std::string(status == "ok" ? "match" : status) +
+      " expected=" + expectedFp + " sidecar=" + sidecarFp);
   return true;
 }
 bool StateModel::loadSidecarFile(const std::string& path, std::string* error) {
   Sidecar sc;
-  if (!sc.load(path, error)) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    sidecarSyncStatus_ = "damaged";
-    sidecarSyncWarning_ = "Sidecar file is damaged. Undo history has been turned off.";
-    companionUndoHistory_ = Json::makeObject();
+  bool exists = false;
+  if (!sc.loadWithStatus(path, exists, error)) {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      std::string keepFingerprint = loadFingerprint_;
+      clearSongForProjectSwitchUnlocked();
+      loadFingerprint_ = keepFingerprint;
+      sidecarSyncStatus_ = "damaged";
+      sidecarSyncWarning_ = "Sidecar file is damaged. Undo history has been turned off.";
+      damagedSidecar_ = true;
+    }
+    debugSongAutosave("damaged-sidecar path=" + path);
     return false;
   }
-  return readFromSidecar(sc, error);
+  if (!exists) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    song_.clear();
+    songSelectedStepId_ = 0;
+    songCurrentStepId_ = 0;
+    songPlaying_ = false;
+    songPlayheadBar_ = 0;
+    songPlayheadPos_ = 0.0;
+    songLoopEnabled_ = true;
+    songBraceStartBar_ = 0;
+    songBraceLengthBars_ = 0;
+    wholeTrackMutes_.clear();
+    companionUndoHistory_ = Json::makeObject();
+    sidecarSyncStatus_ = "none";
+    sidecarSyncWarning_.clear();
+    currentSidecarDoc_ = sc.doc();
+    damagedSidecar_ = false;
+    songDirty_ = false;
+    return true;
+  }
+  if (!readFromSidecar(sc, error)) {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      std::string keepFingerprint = loadFingerprint_;
+      clearSongForProjectSwitchUnlocked();
+      loadFingerprint_ = keepFingerprint;
+      sidecarSyncStatus_ = "damaged";
+      sidecarSyncWarning_ = "Sidecar file is damaged. Undo history has been turned off.";
+      damagedSidecar_ = true;
+    }
+    debugSongAutosave("damaged-sidecar path=" + path);
+    return false;
+  }
+  return true;
 }
 
 
@@ -1551,6 +2144,7 @@ bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
     return true;
   }
   if (cmd == "shift_b1_add") {
+    if (sequences_.empty()) return false;
     int seqId = sequence_;
     if (!findSequence(seqId) && !sequences_.empty()) seqId = sequences_.front().id;
     SongStep st;
@@ -2181,6 +2775,9 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
   std::string warning;
   Json result;  // Null unless a command returns analysis/detail
   bool hasResult = false;
+  std::string pendingLoadProject;
+  std::string pendingSaveProject;
+  bool pendingSaveSnapshot = false;
 
   auto needConfirm = [&]() {
     if (!cmd.getBool("confirm", false)) {
@@ -2678,9 +3275,9 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
         std::string p = cmd.getString("path", "");
         if (p.empty()) { ok = false; error = "path required"; }
         else {
-          if (!loadProjectFromFileUnlocked(p)) {
-            loadedProjectPath_ = p;
-          }
+          // Bind after unlocking: flush old Song, load chosen project,
+          // then its sidecar or empty. Load never adopts unsaved Song.
+          pendingLoadProject = p;
           modelUpdated = true;
         }
       }
@@ -2698,20 +3295,10 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
                  Json::makeBool(save.requiresSafetySnapshot));
       result.set("safetySnapshot", Json::makeBool(false));
       hasResult = true;
-      if (save.warning) {
-        warning = save.message;
-        // 0.3.34 item 31: automatic safety snapshot before a
-        // multi-track save, no confirm gate; block only when the
-        // snapshot fails.
-        bool snapshot = writeSaveSnapshot(logger);
-        result.set("safetySnapshot", Json::makeBool(snapshot));
-        if (!snapshot) {
-          ok = false;
-          error = "safety snapshot failed before multi-track stock save";
-        } else modelUpdated = true;
-      } else {
-        modelUpdated = true;
-      }
+      if (save.warning) warning = save.message;
+      pendingSaveSnapshot = save.warning;
+      pendingSaveProject = cmd.getString("path", loadedProjectPath_);
+      modelUpdated = true;
     } else if (name == "set_routing") {
       const Json* r = cmd.find("routing");
       if (!r || !r->isObject()) { ok = false; error = "routing object required"; }
@@ -3302,16 +3889,50 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
     }
   }
 
-  if (ok && name == "load_project") {
-    std::string scPath;
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      if (!loadedProjectPath_.empty()) scPath = loadedProjectPath_ + kSidecarExtension;
+  // 0.3.56 Song autosave triggers. Playback movement and track
+  // selection alone do not mark dirty. Selected step and playhead
+  // selection do save with debounce.
+  if (ok && modelUpdated) {
+    static const char* kSongEditCommands[] = {
+        "create_sequence", "rename_sequence", "duplicate_sequence",
+        "delete_sequence", "set_song_chain", "add_song_step",
+        "remove_song_step", "move_song_step", "update_song_step",
+        "duplicate_song_step", "clear_song", "set_song_loop",
+        "seek_song_playhead", "set_song_selected", "set_mutes",
+        "clear_mutes", "set_companion_undo_history"};
+    for (const char* edit : kSongEditCommands) {
+      if (name == edit) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        markSongDirtyUnlocked(std::string("companion-") + name);
+        break;
+      }
     }
-    std::error_code ec;
-    if (!scPath.empty() && std::filesystem::exists(scPath, ec)) {
-      loadSidecarFile(scPath);
+  }
+  if (ok && !pendingLoadProject.empty()) {
+    bindLoadedProject(pendingLoadProject, "companion-load-project");
+  }
+  if (ok && name == "save_project") {
+    bool snapshotOk = true;
+    if (pendingSaveSnapshot) {
+      snapshotOk = writeSaveSnapshot(logger);
+      if (hasResult) result.set("safetySnapshot", Json::makeBool(snapshotOk));
     }
+    if (!snapshotOk) {
+      ok = false;
+      error = "safety snapshot failed before multi-track stock save";
+    } else if (!pendingSaveProject.empty()) {
+      bool sidecarOk = bindSavedProject(pendingSaveProject,
+                                        "companion-save-project");
+      if (hasResult) result.set("sidecarSaved", Json::makeBool(sidecarOk));
+      if (!sidecarOk) warning = "Song save failed";
+    } else {
+      bool sidecarOk = flushSongAutosave("save-project-unsaved", true);
+      if (hasResult) result.set("sidecarSaved", Json::makeBool(sidecarOk));
+      if (!sidecarOk) warning = "Song save failed";
+    }
+  }
+  if (ok && (name == "stop" || name == "stop_all")) {
+    flushSongAutosave("transport-stop");
   }
 
   if (modelUpdated) {
