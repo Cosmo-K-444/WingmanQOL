@@ -270,10 +270,16 @@ Consolidated 0.3.34 build per the 0.3.34 prompt: all 44 proving gates removed, C
 - Settings label "Number of recovery copies to keep before overwrite": 10 to 100, default 20.
 - Recovery history: dated copies in the WingmanQOL folder, not constant overwrite of one file.
 - No small comments or explanations under those Settings labels.
-- Autosave small dot in the Companion header and Song overlay header.
-- Dot colours: amber writing, green success briefly, red failure until the next success.
+- Autosave small dot in Companion only, at the far left, top corner of the header.
+- Dot diameter is 8 pixels; idle state reserves the empty dot space, with no layout shift.
+- No autosave dot on the device, in the Song overlay, on stock pages, or in Mirror.
+- Dot colours: amber writing, green success for 1 second, red unresolved failure.
+- One dot aggregates project recovery and sidecar Song save.
+- Red remains until the failed write type succeeds and survives service restart and reboot.
+- Hover shows "Autosave", the project name, the sidecar name, and the writing, success, or failure state only.
 - No autosave progress bar blocking use.
 - Settings Log shows everything.
+- Settings Log keeps the newest 500 dated text messages and survives Companion reload, service restart, and reboot.
 - Autosave covers project recovery plus sidecar Song save.
 - Startup prompt chooses recovery or the saved project.
 - Unsaved current work keeps priority; the remembered saved project does not auto-load over it.

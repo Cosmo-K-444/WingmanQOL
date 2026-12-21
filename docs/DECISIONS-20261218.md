@@ -185,12 +185,23 @@ No generic decision-needed label without exact evidence.
 
 ### Autosave indicator and Settings (21 Dec 2026)
 
-- Autosave shows a small dot indicator.
-- The dot appears in the Companion header and the Song overlay header.
+- Autosave shows a small dot indicator in Companion only.
+- The dot sits at the far left, top corner of the Companion header.
+- Dot diameter is 8 pixels.
+- Idle state reserves the empty dot space, with no layout shift.
+- No autosave dot appears on the device, in the Song overlay, on stock pages, or in Mirror.
 - Amber dot means autosave is writing.
-- Green dot briefly means autosave succeeded.
-- Red dot means autosave failed and stays until the next success.
+- Green dot means autosave succeeded and shows for 1 second.
+- One dot aggregates project recovery and sidecar Song save.
+- Red dot means an unresolved autosave failure remains.
+- Red remains until the failed write type succeeds.
+- Red survives service restart and reboot.
+- Hover shows "Autosave", the project name, the sidecar name, and the writing, success, or failure state.
+- Hover progress is state only, with no percentage.
 - Autosave does not show a progress bar blocking use.
 - Settings Log shows everything.
+- Settings Log keeps the newest 500 text messages.
+- Every Settings Log message includes date and time.
+- Settings Log survives Companion reload, service restart, and reboot.
 - Settings labels are exactly "Timing in between autosave", "Number of recovery copies to keep before overwrite", and "Idle time before autosave, for crash recovery".
 - No small comments or explanations are added under those Settings labels.
