@@ -1,7 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useStore } from '../store';
 import Knob from './Knob';
 import { CompactMirror } from './RoutingMirror';
+import { PalettePicker } from './PalettePicker';
+import { DEFAULT_TRACK_COLOR } from '../palette';
 import { PAGES, padsInDisplayOrder } from '../types';
 
 export function PadsPanel() {
@@ -22,7 +24,7 @@ const panLabel = (pan: number) =>
   pan === 0 ? 'C' : pan < 0 ? `L${Math.round(-pan * 100)}` : `R${Math.round(pan * 100)}`;
 
 /** Right inspector: contextual to the current page and selection. */
-export function InspectorPanel({ onHide }: { onHide?: () => void }) {
+export function InspectorPanel({ onHide: _onHide }: { onHide?: () => void }) {
   const state = useStore((s) => s.state);
   const selectedTrack = useStore((s) => s.selectedTrack);
   const selectedPad = useStore((s) => s.selectedPad);
@@ -30,72 +32,196 @@ export function InspectorPanel({ onHide }: { onHide?: () => void }) {
   const setPadVolume = useStore((s) => s.setPadVolume);
   const selectTrack = useStore((s) => s.selectTrack);
   const selectPad = useStore((s) => s.selectPad);
+  const updateSongStep = useStore((s) => s.updateSongStep);
+  const renameSequence = useStore((s) => s.renameSequence);
   const page = state.companionPage;
   const pageLabel = PAGES.find((p) => p.id === page)?.label ?? page;
   const track = state.tracks.find((t) => t.id === selectedTrack) ?? state.tracks[0];
   const pad = state.pads.find((p) => p.id === selectedPad) ?? state.pads[0];
   const trackPages = ['tracks', 'step-edit', 'mixer'].includes(page);
   const padPages = ['sample', 'chop', 'tuner-key'].includes(page);
+
+  const song = state.song;
+  const sel = page === 'song' ? (song.find((x) => x.id === state.songSelected) ?? song[0]) : undefined;
+  const selIdx = sel ? song.findIndex((x) => x.id === sel.id) : -1;
+  const selSeq = sel ? state.sequences.find((q) => q.id === sel.sequence) : undefined;
+  const selSeqBars = selSeq ? selSeq.bars : 0;
+  const selStepBars = sel ? selSeqBars * sel.repeats : 0;
+
+  const [seqNameDraft, setSeqNameDraft] = useState(selSeq?.name ?? '');
+  useEffect(() => {
+    setSeqNameDraft(selSeq?.name ?? '');
+  }, [selSeq?.id, selSeq?.name]);
+
+  const [tempoEditing, setTempoEditing] = useState(false);
+  const [tempoDraft, setTempoDraft] = useState('');
+  const [tempoErr, setTempoErr] = useState<string | null>(null);
+  useEffect(() => {
+    setTempoEditing(false);
+    setTempoDraft('');
+    setTempoErr(null);
+  }, [sel?.id]);
+
+  const commitTempoDraft = (raw: string) => {
+    if (!sel) return;
+    const trimmed = raw.trim().replace(/\s*BPM\s*$/i, '');
+    if (trimmed === '' || trimmed === '0' || /^transport/i.test(trimmed)) {
+      setTempoErr(null);
+      updateSongStep(sel.id, { tempoBpm: 0 });
+      setTempoEditing(false);
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 20 || parsed > 300) {
+      setTempoErr('20–300');
+      setTempoEditing(false);
+      return;
+    }
+    setTempoErr(null);
+    updateSongStep(sel.id, { tempoBpm: parsed });
+    setTempoEditing(false);
+  };
+
   return <aside className="panel inspector-panel" aria-label="Inspector">
     <div className="panel-head"><h2>Inspector</h2><span className="row">
-      <span className="muted">{pageLabel}</span>
-      {onHide && <button type="button" onClick={onHide}
-        aria-label="Hide inspector">Hide inspector</button>}</span></div>
+      <span className="muted">{pageLabel}</span></span></div>
     {state.songSaveFailed && <p role="alert">Song save failed</p>}
-    <p className="muted page-sync-note">
-      Companion page <strong>{pageLabel}</strong> · unit page{' '}
-      <strong>{PAGES.find((p) => p.id === state.mpcPage)?.label ?? state.mpcPage}</strong>
-      {' '}· sync applied: {String(state.pageSyncApplied)} (model only until
-      the unit page hooks are pinned).
-    </p>
-    {/* Mirror: its own section, always visible in the inspector,
-        separate from the contextual inspector content below. */}
+
+    {page === 'song' && (
+      <div className="inspector">
+        <div className="inspector-selected-card" aria-label="Selected step">
+          <h3>Selected step</h3>
+          {sel ? (
+            <>
+              <div className="inspector-kv">
+                <span>Step</span>
+                <strong>{selIdx + 1} of {song.length}</strong>
+              </div>
+              <label className="inspector-kv inspector-edit-row">
+                <span>Sequence</span>
+                <select
+                  value={selSeq ? sel.sequence : ''}
+                  onChange={(e) => {
+                    const nextId = Number(e.target.value);
+                    if (Number.isInteger(nextId) && nextId >= 1) {
+                      updateSongStep(sel.id, { sequence: nextId });
+                    }
+                  }}
+                >
+                  {!selSeq && <option value="" disabled>Missing {sel.sequence}</option>}
+                  {state.sequences.map((q) => (
+                    <option key={q.id} value={q.id}>{q.id}. {q.name}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="inspector-kv inspector-edit-row">
+                <span>Name</span>
+                <input
+                  type="text"
+                  value={seqNameDraft}
+                  disabled={!selSeq}
+                  onChange={(e) => setSeqNameDraft(e.target.value)}
+                  onBlur={() => {
+                    if (selSeq && seqNameDraft.trim() && seqNameDraft.trim() !== selSeq.name) {
+                      renameSequence(selSeq.id, seqNameDraft.trim());
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') e.currentTarget.blur();
+                    if (e.key === 'Escape') {
+                      setSeqNameDraft(selSeq?.name ?? '');
+                      e.currentTarget.blur();
+                    }
+                  }}
+                />
+              </label>
+              <label className="inspector-kv inspector-edit-row">
+                <span>Repeats</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={64}
+                  value={sel.repeats}
+                  onChange={(e) => updateSongStep(sel.id, {
+                    repeats: Math.max(1, Math.min(64, Number(e.target.value) || 1)),
+                  })}
+                />
+              </label>
+              <label className="inspector-kv inspector-edit-row">
+                <span>Tempo</span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  aria-label="Tempo"
+                  value={tempoEditing
+                    ? tempoDraft
+                    : sel.tempoBpm > 0
+                      ? `${sel.tempoBpm} BPM`
+                      : `Transport (${Math.round(state.transport.bpm)} BPM)`}
+                  onFocus={(e) => {
+                    setTempoErr(null);
+                    setTempoEditing(true);
+                    setTempoDraft(sel.tempoBpm > 0 ? String(sel.tempoBpm) : '');
+                    const target = e.currentTarget;
+                    window.requestAnimationFrame(() => target.select());
+                  }}
+                  onChange={(e) => {
+                    setTempoDraft(e.target.value);
+                    if (tempoErr) setTempoErr(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') e.currentTarget.blur();
+                    if (e.key === 'Escape') {
+                      setTempoErr(null);
+                      setTempoEditing(false);
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  onBlur={(e) => {
+                    if (tempoEditing) commitTempoDraft(e.currentTarget.value);
+                  }}
+                />
+              </label>
+              {tempoErr && <small style={{ color: 'var(--danger)', fontSize: 11 }}>{tempoErr}</small>}
+              <div className="inspector-kv">
+                <span>Bars</span>
+                <strong>{selStepBars} ({selSeqBars} × {sel.repeats})</strong>
+              </div>
+              <PalettePicker
+                label="Step colour"
+                value={sel.color || (track?.color || DEFAULT_TRACK_COLOR)}
+                onSelect={(hex) => updateSongStep(sel.id, { color: hex })}
+              />
+            </>
+          ) : (
+            <div className="inspector-kv"><span>Step</span><strong>0 of 0</strong></div>
+          )}
+        </div>
+      </div>
+    )}
+
+    {/* Mirror: its own section, always visible in the inspector. */}
     <section className="inspector-mirror" aria-label="Mirror">
-      <div className="inspector-mirror-head"><h3>Mirror</h3>
-        <span className="muted">unit screen + remote</span></div>
+      <div className="inspector-mirror-head"><h3>Mirror</h3></div>
       <CompactMirror />
     </section>
-    {page === 'song' && (() => {
-      const song = state.song;
-      const sel = song.find((x) => x.id === state.songSelected) ?? song[0];
-      const idx = sel ? song.findIndex((x) => x.id === sel.id) : -1;
-      const seq = sel ? state.sequences.find((q) => q.id === sel.sequence) : undefined;
-      const seqBars = seq ? seq.bars : 0;
-      const stepBars = sel ? seqBars * sel.repeats : 0;
-      return (
-        <div className="inspector">
-          <div className="inspector-selected-card" aria-label="Selected step">
-            <h3>Selected step</h3>
-            {sel ? (
-              <>
-                <div className="inspector-kv">
-                  <span>Step</span>
-                  <strong>{idx + 1} of {song.length}</strong>
-                </div>
-                <div className="inspector-kv">
-                  <span>Sequence</span>
-                  <strong>{sel.sequence}. {seq ? seq.name : `Missing Seq ${sel.sequence}`}</strong>
-                </div>
-                <div className="inspector-kv">
-                  <span>Repeats</span>
-                  <strong>{sel.repeats}</strong>
-                </div>
-                <div className="inspector-kv">
-                  <span>Bars</span>
-                  <strong>{stepBars} ({seqBars} × {sel.repeats})</strong>
-                </div>
-                <div className="inspector-kv">
-                  <span>Tempo (BPM)</span>
-                  <strong>{sel.tempoBpm > 0 ? `${sel.tempoBpm} BPM` : `Transport (${Math.round(state.transport.bpm)} BPM)`}</strong>
-                </div>
-              </>
-            ) : (
-              <p className="muted">No step selected.</p>
-            )}
+
+    {page === 'song' && track && (
+      <div className="inspector">
+        <div className="inspector-selected-card" aria-label="Track">
+          <h3>Track</h3>
+          <div className="inspector-kv">
+            <span>{track.id}</span>
+            <strong>{track.name}</strong>
           </div>
+          <PalettePicker
+            label="Track colour"
+            value={track.color || DEFAULT_TRACK_COLOR}
+            onSelect={(hex) => setTrack(track.id, { color: hex })}
+          />
         </div>
-      );
-    })()}
+      </div>
+    )}
     {trackPages && track && <div className="inspector">
       <label>Track <select value={track.id} onChange={(e) => selectTrack(Number(e.target.value))}>
         {state.tracks.map((t) => <option key={t.id} value={t.id}>{t.id}. {t.name}</option>)}</select></label>
@@ -198,9 +324,11 @@ export function MixerPanel() {
         <strong>Track {track.id}: {track.name}</strong>
         <input value={renameDraft} onChange={(e) => setRenameDraft(e.target.value)} placeholder="Track name" style={{ width: '8rem' }} />
         <button type="button" className="src-sampqol" onClick={() => renameTrack(track.id, renameDraft)}>Rename</button>
-        <input type="color" value={track.color || '#4da3dd'} onChange={(e) => {
-          void command({ type: 'set_track_color', track: track.id, color: e.target.value }, (s) => s);
-        }} aria-label="Track colour" />
+        <PalettePicker
+          label="Track colour"
+          value={track.color || DEFAULT_TRACK_COLOR}
+          onSelect={(hex) => setTrack(track.id, { color: hex })}
+        />
         <label className="inline">Mute Group
           <select value={track.muteGroup} onChange={(e) => void command({ type: 'set_track_meta', track: track.id, muteGroup: Number(e.target.value) }, (s) => s)}>
             {[0, 1, 2, 3, 4].map((g) => <option key={g} value={g}>{g === 0 ? 'None' : `Group ${g}`}</option>)}

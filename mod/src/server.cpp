@@ -12,6 +12,7 @@
 // the path guard: actual mod folder (explicit modDir, 0.3.16) and
 // .wmqol sidecars only.
 #include "wingman/wingman.hpp"
+#include "wingman/peak_cache.hpp"
 #include <arpa/inet.h>
 #include <dlfcn.h>
 #include <netinet/in.h>
@@ -808,6 +809,47 @@ std::string Service::route(const std::string& method, const std::string& path,
     std::string kitHome = query.count("kitHome") ? query.at("kitHome") : "Kits";
     return jsonResponse(200, media::scanExpansions(
         guard_.root(), internalGuard_.root(), cur, kitHome));
+  }
+  if (path == "/api/arrange/peaks" && method == "GET") {
+    static ArrangePeakCache s_peakCache;
+    std::string rel = query.count("path") ? query.at("path") : "";
+    std::string rootKind = query.count("root") ? query.at("root") : "card";
+    if (rel.empty()) return jsonResponse(400, errorJson("path required"));
+    std::optional<std::string> abs;
+    if (std::filesystem::path(rel).is_absolute()) {
+      // Allow absolute path only when inside card root or internal root.
+      std::string cr = guard_.root();
+      std::string ir = internalGuard_.root();
+      if (!cr.empty() && rel.rfind(cr, 0) == 0) {
+        abs = guard_.resolveRead(rel.substr(cr.size() + (rel.size() > cr.size() && rel[cr.size()] == '/' ? 1 : 0)));
+      } else if (!ir.empty() && rel.rfind(ir, 0) == 0) {
+        abs = internalGuard_.resolveRead(rel.substr(ir.size() + (rel.size() > ir.size() && rel[ir.size()] == '/' ? 1 : 0)));
+      }
+    } else {
+      abs = rootKind == "internal" ? internalGuard_.resolveRead(rel) : guard_.resolveRead(rel);
+    }
+    if (!abs) return jsonResponse(403, errorJson("path refused"));
+    uint64_t pg = state_.peakProjectGen();
+    if (s_peakCache.projectGeneration() != pg) {
+      s_peakCache.setProjectGeneration(pg);
+    }
+    PeakEntry pe = s_peakCache.lookupOrQueue(*abs, rel);
+    Json res = Json::makeObject();
+    res.set("ok", Json::makeBool(pe.status == "ready" || pe.status == "pending"));
+    res.set("status", Json::makeString(pe.status));
+    res.set("path", Json::makeString(pe.path));
+    res.set("size", Json::makeNumber(static_cast<double>(pe.size)));
+    res.set("mtimeNs", Json::makeNumber(static_cast<double>(pe.mtimeNs)));
+    res.set("sampleRate", Json::makeNumber(static_cast<double>(pe.sampleRate)));
+    res.set("channels", Json::makeNumber(static_cast<double>(pe.channels)));
+    res.set("frames", Json::makeNumber(static_cast<double>(pe.frames)));
+    res.set("peaksPerSample", Json::makeNumber(static_cast<double>(kArrangePeaksPerSample)));
+    res.set("maxCachedSamples", Json::makeNumber(static_cast<double>(kArrangeMaxCachedSamples)));
+    res.set("maxQueueDepth", Json::makeNumber(static_cast<double>(kArrangeMaxQueueDepth)));
+    Json arr = Json::makeArray();
+    for (uint8_t v : pe.peaks) arr.arr.push_back(Json::makeNumber(v));
+    res.set("peaks", arr);
+    return jsonResponse(200, res);
   }
   if (path == "/api/files/sample-info" && method == "GET") {
     std::string rel = query.count("path") ? query.at("path") : "";

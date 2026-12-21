@@ -11,6 +11,7 @@
 #include "wingman/wingman.hpp"
 #include "wingman/helper.hpp"
 #include "wingman/song_overlay.hpp"
+#include "wingman/peak_cache.hpp"
 #include "wingman/remote_screen.hpp"
 #include "wingman/feedback.hpp"
 #include <cstdlib>
@@ -4392,6 +4393,145 @@ int main() {
                             "WINGMAN_SONG_OVERLAY_STATE_PATH",
                             "WINGMAN_HELPER_TRIGGER_PATH"})
       ::unsetenv(env);
+    fs::remove_all(base);
+  }
+
+  // 0.3.57: ACVS header skip, real .xpj fields, initial Song steps, missing-seq 0 bars,
+  // step/track colour gradient, fractional beat seek, and streaming WAV peak extractor.
+  {
+    namespace fs = std::filesystem;
+    fs::path base = fs::temp_directory_path() / "wingman-0357-tests";
+    fs::remove_all(base);
+    fs::path card = base / "card";
+    fs::path mod = card / "WingmanQOL";
+    fs::path internal = base / "internal";
+    fs::path projDir = card / "Projects";
+    fs::path dataDir = projDir / "RealDemo_[ProjectData]";
+    fs::create_directories(mod);
+    fs::create_directories(internal);
+    fs::create_directories(dataDir);
+
+    // Tiny synthetic 16-bit mono PCM WAV (256 frames, peak ~0.5 on first half, 1.0 on second half).
+    fs::path wavPath = dataDir / "kick.wav";
+    {
+      std::vector<uint8_t> wav;
+      auto pushU16 = [&](uint16_t v) { wav.push_back(v & 0xff); wav.push_back((v >> 8) & 0xff); };
+      auto pushU32 = [&](uint32_t v) { for (int i = 0; i < 4; ++i) wav.push_back((v >> (i * 8)) & 0xff); };
+      const uint32_t frames = 256;
+      const uint32_t dataBytes = frames * 2;
+      wav.insert(wav.end(), {'R', 'I', 'F', 'F'});
+      pushU32(36 + dataBytes);
+      wav.insert(wav.end(), {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '});
+      pushU32(16); pushU16(1); pushU16(1); pushU32(44100); pushU32(88200); pushU16(2); pushU16(16);
+      wav.insert(wav.end(), {'d', 'a', 't', 'a'});
+      pushU32(dataBytes);
+      for (uint32_t i = 0; i < frames; ++i) {
+        int16_t s = (i < frames / 2) ? 16384 : 32767;
+        pushU16(static_cast<uint16_t>(s));
+      }
+      std::ofstream ofs(wavPath, std::ios::binary);
+      ofs.write(reinterpret_cast<const char*>(wav.data()), static_cast<std::streamsize>(wav.size()));
+    }
+    wingman::PeakEntry pe;
+    CHECK(wingman::extractWavPeaksStreaming(wavPath.string(), pe) &&
+              pe.status == "ready" &&
+              pe.peaks.size() == wingman::kArrangePeaksPerSample &&
+              pe.peaks[10] >= 120 && pe.peaks[10] <= 135 &&
+              pe.peaks[240] >= 250,
+          "0357 streaming WAV peak extractor produces 256 normalized peaks");
+
+    // Synthetic ACVS 5-line header .xpj using exact verified real field names.
+    fs::path proj = projDir / "RealDemo.xpj";
+    std::string acvsBody =
+        "ACVS\n1.4.0.8\nSerialisableProjectData\njson\nLinux\n"
+        "{\"data\":{\"masterTempo\":128.0,\"tracks\":["
+        "{\"name\":\"Kit A\",\"volume\":0.9,\"pan\":0.5,\"mute\":false,"
+        "\"program\":{\"type\":0,\"padNoteMap\":{\"noteForPad\":{\"value0\":36}},"
+        "\"drum\":{\"instruments\":[{\"layersv\":[{\"active\":true,\"sampleFile\":\"kick.wav\"}]}]}}}"
+        "],\"sequences\":["
+        "{\"key\":1,\"value\":{\"name\":\"Seq A02\",\"lengthBars\":4,\"bpm\":92.0,\"tempoEnable\":true,"
+        "\"trackClipMaps\":[[{\"key\":\"Kit A\",\"value\":{\"eventList\":{\"events\":["
+        "{\"type\":3,\"time\":960,\"muted\":false,\"note\":{\"note\":36,\"velocity\":0.75,\"length\":240}}"
+        "]}}}]]}},"
+        "{\"key\":0,\"value\":{\"name\":\"Seq A01\",\"lengthBars\":8,\"bpm\":86.0,\"tempoEnable\":true,"
+        "\"trackClipMaps\":[[{\"key\":\"Kit A\",\"value\":{\"eventList\":{\"events\":["
+        "{\"type\":3,\"time\":0,\"muted\":false,\"note\":{\"note\":36,\"velocity\":1.0,\"length\":480}},"
+        "{\"type\":2,\"time\":0,\"muted\":false,\"automation\":{\"note\":36,\"value\":0.5}}"
+        "]}}}]]}}"
+        "],\"songs\":["
+        "{\"name\":\"Main\",\"ignoreTempo\":false,\"items\":["
+        "{\"item.sequenceIndex\":0,\"item.repeats\":2},"
+        "{\"item.sequenceIndex\":1,\"item.repeats\":1},"
+        "{\"item.sequenceIndex\":9,\"item.repeats\":1}"
+        "]},"
+        "{\"name\":\"Ignored Second Song\",\"ignoreTempo\":false,\"items\":["
+        "{\"item.sequenceIndex\":0,\"item.repeats\":4}]}"
+        "]}}";
+    writeFileAtomic(proj.string(), acvsBody);
+
+    // No sidecar: initial steps from first stock song only, BPM copied, missing seq = 0 bars, dirty.
+    StateModel sm;
+    sm.configureSongPersistence(mod.string(), card.string(), internal.string());
+    runCmd(sm, "{\"command\":\"load_project\",\"confirm\":true,\"path\":\"" + proj.string() + "\"}");
+    Json j = sm.toJson();
+    Json* seqs = j.find("sequences");
+    Json* steps = j.find("song")->find("steps");
+    CHECK(seqs && seqs->arr.size() == 2 &&
+              seqs->arr[0].getString("name") == "Seq A01" &&
+              seqs->arr[0].getNumber("bars") == 8 &&
+              seqs->arr[1].getString("name") == "Seq A02" &&
+              seqs->arr[1].getNumber("bars") == 4,
+          "0357 ACVS header skipped, reversed sequences[].key sorted ascending, lengthBars parsed");
+    CHECK(seqs->arr[0].find("trackNotes")->find("1")->arr.size() == 1 &&
+              seqs->arr[0].find("trackNotes")->find("1")->arr[0].getNumber("velocity") == 1.0 &&
+              seqs->arr[1].find("trackNotes")->find("1")->arr.size() == 1 &&
+              seqs->arr[1].find("trackNotes")->find("1")->arr[0].getNumber("velocity") == 0.75,
+          "0357 trackClipMaps type=3 notes parsed per sequence with 0.0-1.0 velocity");
+    CHECK(j.find("tracks")->arr[0].find("noteSamples")->find("36") != nullptr &&
+              j.find("tracks")->arr[0].find("noteSamples")->getString("36").find("kick.wav") != std::string::npos,
+          "0357 layersv sampleFile mapped to MIDI note via padNoteMap.noteForPad");
+    CHECK(steps && steps->arr.size() == 3 &&
+              steps->arr[0].getNumber("sequence") == 1 &&
+              steps->arr[0].getNumber("repeats") == 2 &&
+              steps->arr[0].getNumber("tempoBpm") == 86 &&
+              steps->arr[1].getNumber("sequence") == 2 &&
+              steps->arr[1].getNumber("tempoBpm") == 92 &&
+              steps->arr[2].getBool("missingSequence") &&
+              steps->arr[2].getNumber("bars") == 0 &&
+              j.find("song")->getNumber("totalBars") == 20 &&
+              sm.songAutosaveDirty(),
+          "0357 initial stock steps copied with sequence BPM, missing seq kept at 0 bars, marked dirty");
+
+    // Step colour persists through update_song_step and sidecar.
+    int s1 = static_cast<int>(steps->arr[0].getNumber("id"));
+    Json upd = runCmd(sm, "{\"command\":\"update_song_step\",\"songStepId\":" + std::to_string(s1) + ",\"color\":\"#00BFAF\"}");
+    CHECK(upd.getBool("ok") && sm.toJson().find("song")->find("steps")->arr[0].getString("color") == "#00BFAF",
+          "0357 update_song_step saves #rrggbb step colour");
+
+    // Fractional beat seek works.
+    Json sk = runCmd(sm, "{\"command\":\"seek_song_playhead\",\"bar\":2.25}");
+    CHECK(sk.getBool("ok") && std::fabs(sm.toJson().find("song")->getNumber("playheadPos") - 2.25) < 0.001,
+          "0357 seek_song_playhead preserves beat fraction");
+
+    // Damaged sidecar shows initial stock steps and stays untouched before first edit.
+    fs::path projDmg = projDir / "DmgDemo.xpj";
+    writeFileAtomic(projDmg.string(), acvsBody);
+    writeFileAtomic(projDmg.string() + ".wmqol", "{corrupt!");
+    StateModel dm;
+    dm.configureSongPersistence(mod.string(), card.string(), internal.string());
+    runCmd(dm, "{\"command\":\"load_project\",\"confirm\":true,\"path\":\"" + projDmg.string() + "\"}");
+    std::string dmgRaw;
+    CHECK(dm.toJson().find("song")->find("steps")->arr.size() == 3 &&
+              !dm.songAutosaveDirty() &&
+              readFile(projDmg.string() + ".wmqol", dmgRaw) && dmgRaw == "{corrupt!",
+          "0357 damaged sidecar shows initial stock steps without overwriting file");
+
+    // Device linear gradient check: Track 1 = 100%, Track 16 = 55%, equal steps.
+    CHECK(std::fabs(wingman::overlay::trackBrightnessFactor(1) - 1.0) < 0.0001 &&
+              std::fabs(wingman::overlay::trackBrightnessFactor(16) - 0.55) < 0.0001 &&
+              std::fabs((wingman::overlay::trackBrightnessFactor(1) - wingman::overlay::trackBrightnessFactor(2)) - 0.03) < 0.0001,
+          "0357 linear track gradient is 100% Track 1 to 55% Track 16 in equal 3% steps");
+
     fs::remove_all(base);
   }
 

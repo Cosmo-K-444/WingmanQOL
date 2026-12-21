@@ -303,16 +303,33 @@ int textWidth(const std::string& s, int scale = 1, bool bold = false) {
   return static_cast<int>(s.size()) * 4 * scale - scale;
 }
 
-const Rgba kRowColors[8] = {
-    {132, 46, 46, 255},   // T01 red
-    {166, 76, 18, 255},   // T02 orange
-    {125, 91, 24, 255},   // T03 amber
-    {112, 108, 24, 255},  // T04 olive
-    {76, 112, 34, 255},   // T05 green
-    {32, 86, 44, 255},    // T06 forest
-    {22, 108, 94, 255},   // T07 teal
-    {24, 96, 124, 255},   // T08 blue
-};
+Rgba parseHexColor(const std::string& hex, Rgba fallback) {
+  if (hex.size() != 7 || hex[0] != '#') return fallback;
+  auto hexVal = [](char c) -> int {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+  };
+  int r1 = hexVal(hex[1]), r2 = hexVal(hex[2]);
+  int g1 = hexVal(hex[3]), g2 = hexVal(hex[4]);
+  int b1 = hexVal(hex[5]), b2 = hexVal(hex[6]);
+  if (r1 < 0 || r2 < 0 || g1 < 0 || g2 < 0 || b1 < 0 || b2 < 0) return fallback;
+  return {static_cast<uint8_t>((r1 << 4) | r2),
+          static_cast<uint8_t>((g1 << 4) | g2),
+          static_cast<uint8_t>((b1 << 4) | b2), 255};
+}
+
+// Default red base (#FF3636 from fixed 70-colour palette) when no saved track colour exists.
+constexpr Rgba kDefaultTrackBase{255, 54, 54, 255};
+
+Rgba applyTrackGradient(Rgba base, int trackId) {
+  double f = trackBrightnessFactor(trackId);
+  return {static_cast<uint8_t>(std::max(0, std::min(255, static_cast<int>(std::lround(base.r * f))))),
+          static_cast<uint8_t>(std::max(0, std::min(255, static_cast<int>(std::lround(base.g * f))))),
+          static_cast<uint8_t>(std::max(0, std::min(255, static_cast<int>(std::lround(base.b * f))))),
+          255};
+}
 
 void renderTopAndBottomBars(const SongOverlayState& st, uint8_t* buf) {
   const Rgba barBg{34, 36, 43, 255};
@@ -423,13 +440,13 @@ void renderSongOverlayRgba(const SongOverlayState& st, uint8_t* rgbaOut) {
   const int gw = kWidth - gx - 4;
   const int barsAcross = std::max(4, st.barsAcross);
 
-  // Compute step bar spans
+  // Compute step bar spans (missing-sequence steps count 0 bars).
   struct Span { int startBar; int bars; };
   std::vector<Span> spans;
   spans.reserve(st.steps.size());
   int acc = 0;
   for (const auto& sp : st.steps) {
-    int b = std::max(1, sp.bars) * std::max(1, sp.repeats);
+    int b = sp.missingSequence ? 0 : (std::max(0, sp.bars) * std::max(1, sp.repeats));
     spans.push_back({acc, b});
     acc += b;
   }
@@ -464,8 +481,8 @@ void renderSongOverlayRgba(const SongOverlayState& st, uint8_t* rgbaOut) {
     drawText(rgbaOut, x0 + 3, 48, std::to_string(sb + 1), muted, 1);
   }
 
-  // Yellow loop brace spanning braceStartStep .. braceStartStep + braceSteps
-  if (stepCount > 0) {
+  // Loop brace: green when Loop on, grey when Loop off (editable while off).
+  if (stepCount > 0 && acc > 0) {
     int bStart = std::max(0, std::min(st.braceStartStep, stepCount - 1));
     int bEnd = std::max(bStart + 1, std::min(stepCount, bStart + std::max(1, st.braceSteps)));
     int lb = spans[bStart].startBar;
@@ -475,7 +492,8 @@ void renderSongOverlayRgba(const SongOverlayState& st, uint8_t* rgbaOut) {
     if (visE > visS) {
       int x0 = gx + ((visS - winStartBar) * gw) / barsAcross;
       int x1 = gx + ((visE - winStartBar) * gw) / barsAcross;
-      fillRect(rgbaOut, x0, 58, std::max(2, x1 - x0), 2, yellow);
+      Rgba braceCol = st.loopEnabled ? Rgba{46, 204, 113, 255} : Rgba{120, 126, 138, 255};
+      fillRect(rgbaOut, x0, 58, std::max(2, x1 - x0), 2, braceCol);
     }
   }
 
@@ -488,26 +506,29 @@ void renderSongOverlayRgba(const SongOverlayState& st, uint8_t* rgbaOut) {
   for (int r = 0; r < 8; ++r) {
     int tid = scroll + r + 1;
     int y = 62 + r * 15;
-    Rgba rowCol = kRowColors[(tid - 1) % 8];
+    bool trackMuted = false;
+    bool hasNotes = true;
+    std::string trColor;
+    for (const auto& tr : st.tracks) {
+      if (tr.id == tid) {
+        trackMuted = tr.mute;
+        hasNotes = tr.hasNotes;
+        trColor = tr.color;
+        break;
+      }
+    }
+    Rgba baseCol = parseHexColor(trColor, kDefaultTrackBase);
+    Rgba rowCol = applyTrackGradient(baseCol, tid);
     bool isSelTrack = (tid == st.selectedTrack);
     fillRect(rgbaOut, 2, y + 1, 31, 13, isSelTrack ? yellow : Rgba{static_cast<uint8_t>(rowCol.r / 2), static_cast<uint8_t>(rowCol.g / 2), static_cast<uint8_t>(rowCol.b / 2), 255});
     char tbuf[8];
     std::snprintf(tbuf, sizeof(tbuf), "T%02d", tid);
     drawText(rgbaOut, 6, y + 5, tbuf, isSelTrack ? black : white, 1);
 
-    bool trackMuted = false;
-    bool hasNotes = true;
-    for (const auto& tr : st.tracks) {
-      if (tr.id == tid) {
-        trackMuted = tr.mute;
-        hasNotes = tr.hasNotes;
-        break;
-      }
-    }
-
     for (int i = 0; i < stepCount; ++i) {
       int sb = spans[i].startBar;
       int eb = sb + spans[i].bars;
+      if (spans[i].bars <= 0) continue;
       if (eb <= winStartBar || sb >= winStartBar + barsAcross) continue;
       int visS = std::max(sb, winStartBar);
       int visE = std::min(eb, winStartBar + barsAcross);
@@ -521,18 +542,25 @@ void renderSongOverlayRgba(const SongOverlayState& st, uint8_t* rgbaOut) {
                        (std::find(st.steps[i].cellMutes.begin(), st.steps[i].cellMutes.end(), tid) !=
                         st.steps[i].cellMutes.end());
       if (cellMuted) {
-        fillRect(rgbaOut, x0, y + 1, bw, 13, {22, 24, 30, 255});
-        strokeRect(rgbaOut, x0, y + 1, bw, 13, {105, 110, 122, 255});
+        // Distinct muted look: dark charcoal + dashed-looking grey border, unmistakable vs Track 16 55%.
+        fillRect(rgbaOut, x0, y + 1, bw, 13, {18, 20, 26, 255});
+        strokeRect(rgbaOut, x0, y + 1, bw, 13, {118, 124, 138, 255});
+        for (int dx = x0 + 2; dx < x1 - 2; dx += 6) {
+          fillRect(rgbaOut, dx, y + 1, 2, 1, {24, 26, 32, 255});
+          fillRect(rgbaOut, dx, y + 13, 2, 1, {24, 26, 32, 255});
+        }
       } else {
         fillRect(rgbaOut, x0, y + 1, bw, 13, rowCol);
       }
 
       char sbuf[8];
       std::snprintf(sbuf, sizeof(sbuf), "S%02d", st.steps[i].sequence);
-      if (bw >= 18) drawText(rgbaOut, x0 + 3, y + 5, sbuf, cellMuted ? muted : white, 1);
+      int lum = (rowCol.r * 299 + rowCol.g * 587 + rowCol.b * 114) / 1000;
+      Rgba textCol = cellMuted ? muted : (lum > 165 ? black : white);
+      if (bw >= 18) drawText(rgbaOut, x0 + 3, y + 5, sbuf, textCol, 1);
       // Mini activity ticks
       for (int tx = x0 + 20; tx < x1 - 3; tx += 4) {
-        fillRect(rgbaOut, tx, y + 6, 1, 3, cellMuted ? muted : white);
+        fillRect(rgbaOut, tx, y + 6, 1, 3, textCol);
       }
     }
   }
@@ -590,11 +618,12 @@ std::string serializeOverlayState(const SongOverlayState& st) {
       if (i > 0) os << ",";
       os << sp.cellMutes[i];
     }
-    os << "\n";
+    os << "|" << sp.color << "|" << (sp.missingSequence ? 1 : 0) << "\n";
   }
   for (const auto& tr : st.tracks) {
     os << "track=" << tr.id << "|" << (tr.mute ? 1 : 0) << "|"
-       << (tr.solo ? 1 : 0) << "|" << (tr.hasNotes ? 1 : 0) << "|" << tr.name << "\n";
+       << (tr.solo ? 1 : 0) << "|" << (tr.hasNotes ? 1 : 0) << "|" << tr.name
+       << "|" << tr.color << "\n";
   }
   return os.str();
 }
@@ -647,6 +676,8 @@ bool parseOverlayState(const std::string& text, SongOverlayState& out) {
             if (tid >= 1) sp.cellMutes.push_back(tid);
           }
         }
+        if (parts.size() >= 8) sp.color = parts[7];
+        if (parts.size() >= 9) sp.missingSequence = (std::atoi(parts[8].c_str()) != 0);
         next.steps.push_back(std::move(sp));
       }
     } else if (k == "track") {
@@ -665,6 +696,7 @@ bool parseOverlayState(const std::string& text, SongOverlayState& out) {
         tr.solo = (std::atoi(parts[2].c_str()) != 0);
         tr.hasNotes = (std::atoi(parts[3].c_str()) != 0);
         tr.name = parts[4];
+        if (parts.size() >= 6) tr.color = parts[5];
         next.tracks.push_back(std::move(tr));
       }
     }

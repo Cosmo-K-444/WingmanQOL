@@ -208,18 +208,20 @@ export function KitLoopBrace({
   leftPct,
   widthPct,
   label,
+  className = '',
   onStartHandlePointerDown,
   onEndHandlePointerDown,
 }: {
   leftPct: number;
   widthPct: number;
   label: string;
+  className?: string;
   onStartHandlePointerDown: React.PointerEventHandler<HTMLDivElement>;
   onEndHandlePointerDown: React.PointerEventHandler<HTMLDivElement>;
 }) {
   return (
-    <div className="song-brace" style={{ left: `${leftPct}%`, width: `${widthPct}%` }}>
-      <span>{label}</span>
+    <div className={`song-brace${className ? ` ${className}` : ''}`} style={{ left: `${leftPct}%`, width: `${widthPct}%` }}>
+      {label ? <span>{label}</span> : null}
       <div
         className="song-brace-handle start"
         title="Drag loop brace start"

@@ -120,7 +120,7 @@ bool isCompanionPage(const std::string& page) {
   return false;
 }
 std::string companionPageLabel(const std::string& page) {
-  if (page == "song") return "Song";
+  if (page == "song") return "Song Arrange";
   if (page == "tracks") return "Tracks";
   if (page == "step-edit") return "Sequence";
   if (page == "phase3") return "Phase 3";
@@ -214,6 +214,21 @@ bool songStepExtras(const Json& cmd, SongStep& step, std::string& error) {
       error = "mode must be loop or once";
       return false;
     }
+  }
+  if (cmd.has("color")) {
+    std::string col = cmd.getString("color", "");
+    if (!col.empty()) {
+      bool valid = col.size() == 7 && col[0] == '#';
+      for (size_t i = 1; valid && i < 7; ++i) {
+        char c = col[i];
+        valid = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+      }
+      if (!valid) {
+        error = "color must be empty or #rrggbb";
+        return false;
+      }
+    }
+    step.color = col;
   }
   if (const Json* cm = cmd.find("cellMutes")) {
     if (!cm->isArray()) {
@@ -348,6 +363,8 @@ Json StateModel::sequencesToJsonUnlocked() const {
     j.set("id", Json::makeNumber(seq.id));
     j.set("name", Json::makeString(seq.name));
     j.set("bars", Json::makeNumber(seq.bars));
+    j.set("bpm", Json::makeNumber(seq.bpm));
+    j.set("tempoEnable", Json::makeBool(seq.tempoEnable));
     j.set("current", Json::makeBool(seq.id == sequence_));
     Json mutes = Json::makeObject();
     for (const auto& kv : seq.mutes)
@@ -357,6 +374,21 @@ Json StateModel::sequencesToJsonUnlocked() const {
     for (const auto& kv : seq.solos)
       solos.set(std::to_string(kv.first), Json::makeBool(kv.second));
     j.set("solos", solos);
+    Json tn = Json::makeObject();
+    for (const auto& kv : seq.trackNotes) {
+      Json notesArr = Json::makeArray();
+      for (const SequenceNote& n : kv.second) {
+        if (n.muted) continue;
+        Json nj = Json::makeObject();
+        nj.set("pitch", Json::makeNumber(n.pitch));
+        nj.set("velocity", Json::makeNumber(n.velocity));
+        nj.set("startTick", Json::makeNumber(static_cast<double>(n.startTick)));
+        nj.set("lengthTicks", Json::makeNumber(static_cast<double>(n.lengthTicks)));
+        notesArr.arr.push_back(nj);
+      }
+      tn.set(std::to_string(kv.first), notesArr);
+    }
+    j.set("trackNotes", tn);
     arr.arr.push_back(j);
   }
   return arr;
@@ -378,6 +410,7 @@ Json StateModel::songToJsonUnlocked() const {
     j.set("repeats", Json::makeNumber(step.repeats));
     j.set("hold", Json::makeBool(step.hold));
     j.set("tempoBpm", Json::makeNumber(step.tempoBpm));
+    j.set("color", Json::makeString(step.color));
     j.set("mode", Json::makeString(step.mode == "once" ? "once" : "loop"));
     Json cm = Json::makeArray();
     for (int tid : step.cellMutes) cm.arr.push_back(Json::makeNumber(tid));
@@ -1736,25 +1769,29 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
         songBraceLengthBars_ = static_cast<int>(v);
       }
     } else if (name == "seek_song_playhead") {
-      int64_t bar = 0;
-      if (!intField(cmd, "bar", bar) || bar < 0) {
+      double barPos = 0.0;
+      if (!finiteNumber(cmd, "bar", barPos) || barPos < 0.0) {
         ok = false;
         error = "bar >= 0 required";
         return true;
       }
       int totalBars = computeSongTotalBarsUnlocked();
-      int clamped = totalBars > 0
-                        ? std::max(0, std::min(static_cast<int>(bar), totalBars - 1))
-                        : 0;
-      songPlayheadBar_ = clamped;
-      songPlayheadPos_ = static_cast<double>(clamped);
+      double clampedPos = totalBars > 0
+                              ? std::max(0.0, std::min(barPos, static_cast<double>(totalBars)))
+                              : 0.0;
+      // Snap display/playhead bar to floor while keeping exact beat fraction.
+      int clampedBar = totalBars > 0
+                           ? std::max(0, std::min(static_cast<int>(std::floor(clampedPos)), totalBars - 1))
+                           : 0;
+      songPlayheadBar_ = clampedBar;
+      songPlayheadPos_ = clampedPos;
       int idx = 0, stepId = 0, seqId = 1;
       double stepBpm = bpm_;
-      if (resolveSongBarUnlocked(clamped, idx, stepId, seqId, stepBpm)) {
+      if (resolveSongBarUnlocked(clampedBar, idx, stepId, seqId, stepBpm)) {
         songSelectedStepId_ = stepId;
         if (songPlaying_) {
           songCurrentStepId_ = stepId;
-          songSeekTargetBar_.store(clamped);
+          songSeekTargetBar_.store(clampedBar);
         }
       }
     } else if (name == "set_song_selected") {

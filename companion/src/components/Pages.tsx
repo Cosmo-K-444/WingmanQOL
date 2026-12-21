@@ -10,59 +10,41 @@ import { decodeAndEncodeWav } from '../audio';
 import { NOTE_NAMES } from '../types';
 import {
   HorizontalSlider,
-  KitArrangeBlock,
   KitArrangeLane,
   KitBanner,
   KitButton,
   KitCard,
   KitContextMenu,
   KitDialog,
-  KitDragHandle,
   KitLoopBrace,
-  KitNumberInput,
   KitPlayhead,
-  KitSelect,
-  KitSongStepCard,
-  KitTimelineRuler,
   type ContextMenuItem,
 } from './kit';
+import { ArrangeLaneCanvas, useArrangePeakFetcher } from './ArrangeLaneCanvas';
+import { DEFAULT_TRACK_COLOR, contrastTextColor } from '../palette';
 
 const recObj = (v: unknown): Record<string, unknown> =>
   (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
-// Distinct fallback visual for MIDI-only / uncached tracks: thin vertical note-velocity bars.
-// Never synthesizes fake waveforms from random shapes, ids, or names.
-function CellVelocityBars({ notes, bars }: { notes: { startTick: number; velocity: number }[]; bars: number }) {
-  const totalTicks = Math.max(1, bars * 16 * 24);
-  if (notes.length === 0) return null;
-  return (
-    <svg viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true">
-      {notes.slice(0, 64).map((n, i) => {
-        const x = Math.max(1, Math.min(98, (n.startTick / totalTicks) * 100));
-        const h = Math.max(4, Math.min(26, (Math.max(1, n.velocity) / 127) * 26));
-        return (
-          <rect
-            key={`${i}-${n.startTick}`}
-            x={x}
-            y={30 - h}
-            width={1.5}
-            height={h}
-            rx={0.5}
-            fill="rgba(126,200,250,.85)"
-          />
-        );
-      })}
-    </svg>
-  );
+const SONG_CTL_WIDTH = 256;
+const MISSING_CHIP_MIN_PX = 48;
+
+function formatSubBarLabel(barIdx: number, sub: number, subdiv: 1 | 4 | 8): string {
+  const barNum = barIdx + 1;
+  if (subdiv === 1 || sub === 0) return String(barNum);
+  if (subdiv === 4) return `${barNum}.${sub + 1}`;
+  const beat = Math.floor(sub / 2) + 1;
+  const half = sub % 2 === 1;
+  return half ? `${barNum}.${beat}.3` : `${barNum}.${beat}`;
 }
 
 export function SongPanel() {
   const state = useStore((s) => s.state);
+  const unitUrl = useStore((s) => s.unitUrl);
   const addSongStepAtPlayhead = useStore((s) => s.addSongStepAtPlayhead);
   const duplicateSongStep = useStore((s) => s.duplicateSongStep);
   const removeSongStep = useStore((s) => s.removeSongStep);
   const moveSongStep = useStore((s) => s.moveSongStep);
-  const updateSongStep = useStore((s) => s.updateSongStep);
   const clearSong = useStore((s) => s.clearSong);
   const playSongFromPlayhead = useStore((s) => s.playSongFromPlayhead);
   const stopSong = useStore((s) => s.stopSong);
@@ -76,23 +58,51 @@ export function SongPanel() {
 
   const song = state.song;
   const selected = song.find((x) => x.id === state.songSelected) ?? song[0];
-  const selectedIndex = selected ? song.findIndex((x) => x.id === selected.id) : -1;
 
-  const { totalBars, stepSpans } = useMemo(() => {
+  const { totalBars, stepSpans, usedSeqIds } = useMemo(() => {
     let offset = 0;
+    const used = new Set<number>();
     const spans = song.map((step) => {
       const seq = state.sequences.find((q) => q.id === step.sequence);
-      const seqBars = seq ? seq.bars : 0;
+      const isMissing = Boolean(step.missingSequence || !seq);
+      const seqBars = (!isMissing && seq) ? seq.bars : 0;
       const stepBars = seqBars * step.repeats;
       const startBar = offset;
       offset += stepBars;
-      return { step, seq, seqBars, stepBars, startBar };
+      if (seq && !isMissing) used.add(seq.id);
+      return { step, seq, isMissing, seqBars, stepBars, startBar };
     });
-    return { totalBars: offset, stepSpans: spans };
+    return { totalBars: offset, stepSpans: spans, usedSeqIds: used };
   }, [song, state.sequences]);
 
-  const selSpan = selectedIndex >= 0 ? stepSpans[selectedIndex] : undefined;
   const tracks = state.tracks.slice(0, 16);
+  const projectKey = state.loadedProjectPath || state.projectFingerprint || 'unsaved';
+  const peakVersion = useArrangePeakFetcher(unitUrl, projectKey, tracks, state.sequences, usedSeqIds);
+
+  // Independent Companion zoom: 2 to 64 bars across (device stays 4, 8, 16, 32).
+  const [barsAcross, setBarsAcross] = useState<number>(16);
+  const scrollWrapRef = useRef<HTMLDivElement | null>(null);
+  const [viewportWidth, setViewportWidth] = useState<number>(720);
+  const [scrollLeft, setScrollLeft] = useState<number>(0);
+
+  useEffect(() => {
+    const el = scrollWrapRef.current;
+    if (!el) return;
+    const update = () => {
+      const w = Math.max(240, el.clientWidth - SONG_CTL_WIDTH);
+      setViewportWidth(w);
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const pxPerBar = Math.max(6, viewportWidth / Math.max(2, Math.min(64, barsAcross)));
+  const timelineWidthPx = Math.max(viewportWidth, Math.round(totalBars * pxPerBar));
+
+  // Dynamic bar number row subdivisions based on visible bars/px.
+  const subdiv: 1 | 4 | 8 = pxPerBar >= 180 ? 8 : pxPerBar >= 76 ? 4 : 1;
 
   // Context menu state (step menu OR arrange cell menu)
   const [menu, setMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
@@ -108,12 +118,17 @@ export function SongPanel() {
     };
   }, [menu]);
 
-  // Step card + Drag handle pointer drag-and-drop (starts after 6px movement)
+  // Timeline chip drag-and-drop: active after 6px, full chip copy follows pointer, original dimmed.
   const [dragState, setDragState] = useState<{
     stepId: number;
-    fromHandle: boolean;
+    label: string;
+    bg: string;
+    fg: string;
+    width: number;
     startX: number;
     startY: number;
+    curX: number;
+    curY: number;
     active: boolean;
     overIdx: number | null;
   } | null>(null);
@@ -138,15 +153,14 @@ export function SongPanel() {
         const el = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-step-index]') as HTMLElement | null;
         overIdx = el && el.dataset.stepIndex !== undefined ? Number(el.dataset.stepIndex) : null;
       }
-      if (active !== dragState.active || overIdx !== dragState.overIdx) {
-        setDragState((prev) => (prev ? { ...prev, active, overIdx } : null));
-      }
+      setDragState((prev) => (prev ? { ...prev, curX: e.clientX, curY: e.clientY, active, overIdx } : null));
     };
     const onUp = () => {
       clearLongPress();
       if (dragState.active && dragState.overIdx !== null && dragState.overIdx >= 0 && dragState.overIdx < song.length) {
         moveSongStep(dragState.stepId, dragState.overIdx);
-      } else if (!dragState.active && !dragState.fromHandle) {
+      } else if (!dragState.active) {
+        // Chip click selects step only — does NOT move playhead.
         selectSongStep(dragState.stepId);
       }
       setDragState(null);
@@ -176,9 +190,7 @@ export function SongPanel() {
           label: 'Clear All',
           danger: true,
           disabled: song.length === 0,
-          onSelect: () => {
-            setClearConfirmOpen(true);
-          },
+          onSelect: () => setClearConfirmOpen(true),
         },
       ],
     });
@@ -197,7 +209,7 @@ export function SongPanel() {
     });
   };
 
-  // Loop brace drag state
+  // Loop brace drag state (editable even when Loop is off).
   const braceTrackRef = useRef<HTMLDivElement | null>(null);
   const [braceDraft, setBraceDraft] = useState<{ start: number; length: number } | null>(null);
   const effectiveBraceStart = totalBars > 0 ? Math.min(braceDraft?.start ?? state.songBraceStartBar, Math.max(0, totalBars - 1)) : 0;
@@ -206,7 +218,7 @@ export function SongPanel() {
     ? (rawBraceLen > 0 ? Math.min(rawBraceLen, totalBars - effectiveBraceStart) : totalBars - effectiveBraceStart)
     : 0;
   const braceStartPct = totalBars > 0 ? (effectiveBraceStart / totalBars) * 100 : 0;
-  const braceWidthPct = totalBars > 0 ? (effectiveBraceLen / totalBars) * 100 : 100;
+  const braceWidthPct = totalBars > 0 ? (effectiveBraceLen / totalBars) * 100 : 0;
 
   const startBraceDrag = (edge: 'start' | 'end') => (e: React.PointerEvent<HTMLDivElement>) => {
     if (totalBars <= 0) return;
@@ -246,37 +258,8 @@ export function SongPanel() {
   // Track volume slider local drag draft (one command on commit)
   const [volDrafts, setVolDrafts] = useState<Record<number, number>>({});
 
-  // Selected step Tempo editor state: exact wording "Transport (<bpm> BPM)" when 0.
-  const [tempoEditing, setTempoEditing] = useState(false);
-  const [tempoDraft, setTempoDraft] = useState('');
-  const [tempoErr, setTempoErr] = useState<string | null>(null);
-  useEffect(() => {
-    setTempoEditing(false);
-    setTempoDraft('');
-    setTempoErr(null);
-  }, [selected?.id]);
-
-  const commitTempoDraft = (raw: string) => {
-    if (!selected) return;
-    const trimmed = raw.trim().replace(/\s*BPM\s*$/i, '');
-    if (trimmed === '' || trimmed === '0' || /^transport/i.test(trimmed)) {
-      setTempoErr(null);
-      updateSongStep(selected.id, { tempoBpm: 0 });
-      setTempoEditing(false);
-      return;
-    }
-    const parsed = Number(trimmed);
-    if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 20 || parsed > 300) {
-      setTempoErr('Tempo must be 20–300 BPM, or 0/blank for Transport BPM.');
-      setTempoEditing(false);
-      return;
-    }
-    setTempoErr(null);
-    updateSongStep(selected.id, { tempoBpm: parsed });
-    setTempoEditing(false);
-  };
-
-  // Smooth live playhead position synced with service songPlayheadPos
+  // Smooth live playhead position synced with service songPlayheadPos.
+  // Separate overlay element so playback never redraws waveform canvases!
   const [displayBar, setDisplayBar] = useState<number>(state.songPlayheadPos);
   const displayBarRef = useRef<number>(state.songPlayheadPos);
   const prevPlayingRef = useRef<boolean>(state.songPlaying);
@@ -292,8 +275,7 @@ export function SongPanel() {
       displayBarRef.current = target;
       setDisplayBar(target);
     } else {
-      const blended = displayBarRef.current + (target - displayBarRef.current) * 0.2;
-      displayBarRef.current = blended;
+      displayBarRef.current = displayBarRef.current + (target - displayBarRef.current) * 0.2;
     }
   }, [state.songPlayheadPos, state.songPlayheadBar, state.songPlaying, state.loadedProjectPath]);
 
@@ -305,7 +287,7 @@ export function SongPanel() {
       const dt = Math.min(0.1, (now - prev) / 1000);
       prev = now;
       const cur = displayBarRef.current;
-      const activeSpan = stepSpans.find((sp) => cur >= sp.startBar && cur < sp.startBar + sp.stepBars) ?? stepSpans[0];
+      const activeSpan = stepSpans.find((sp) => !sp.isMissing && cur >= sp.startBar && cur < sp.startBar + sp.stepBars) ?? stepSpans[0];
       const activeBpm = (activeSpan && activeSpan.step.tempoBpm > 0)
         ? activeSpan.step.tempoBpm
         : state.transport.bpm;
@@ -326,9 +308,51 @@ export function SongPanel() {
     return () => cancelAnimationFrame(raf);
   }, [state.songPlaying, state.transport.bpm, state.songLoopEnabled, totalBars, stepSpans, effectiveBraceStart, effectiveBraceLen]);
 
-  const playheadLeftPct = totalBars > 0
-    ? Math.max(0, Math.min(100, (displayBar / totalBars) * 100))
+  const playheadLeftPx = totalBars > 0
+    ? Math.max(0, Math.min(totalBars * pxPerBar, displayBar * pxPerBar))
     : 0;
+
+  // Ctrl+wheel zooms centred on playhead; plain wheel scrolls normally.
+  const applyZoom = (nextBarsAcross: number) => {
+    const clamped = Math.max(2, Math.min(64, Math.round(nextBarsAcross)));
+    if (clamped === barsAcross) return;
+    const el = scrollWrapRef.current;
+    const playBar = displayBarRef.current;
+    const nextPxPerBar = Math.max(6, viewportWidth / clamped);
+    setBarsAcross(clamped);
+    if (el) {
+      const targetLeft = Math.max(0, playBar * nextPxPerBar - viewportWidth / 2);
+      window.requestAnimationFrame(() => {
+        el.scrollLeft = targetLeft;
+        setScrollLeft(el.scrollLeft);
+      });
+    }
+  };
+
+  // Visible bar ticks (start at bar 0 in timeline area only, include final right edge).
+  const barTicks = useMemo(() => {
+    const ticks: { leftPx: number; label: string; isBar: boolean; isEnd?: boolean }[] = [];
+    if (totalBars <= 0) return ticks;
+    const visStart = Math.max(0, Math.floor(scrollLeft / pxPerBar) - 1);
+    const visEnd = Math.min(totalBars, Math.ceil((scrollLeft + viewportWidth) / pxPerBar) + 1);
+    for (let b = visStart; b < visEnd; b++) {
+      for (let sub = 0; sub < subdiv; sub++) {
+        const barVal = b + sub / subdiv;
+        ticks.push({
+          leftPx: Math.round(barVal * pxPerBar),
+          label: formatSubBarLabel(b, sub, subdiv),
+          isBar: sub === 0,
+        });
+      }
+    }
+    ticks.push({
+      leftPx: Math.round(totalBars * pxPerBar),
+      label: String(totalBars + 1),
+      isBar: true,
+      isEnd: true,
+    });
+    return ticks;
+  }, [totalBars, pxPerBar, scrollLeft, viewportWidth, subdiv]);
 
   return (
     <div className="song-page">
@@ -339,20 +363,25 @@ export function SongPanel() {
         <KitBanner tone="warn">{state.sidecarSyncWarning}</KitBanner>
       )}
 
-      <KitCard ariaLabel="Song">
+      <KitCard ariaLabel="Song Arrange">
         <div
+          className="song-arr-head"
           onContextMenu={(e) => {
             e.preventDefault();
             openStepMenu(e.clientX, e.clientY);
           }}
         >
-          <div className="song-head">
-            <div className="song-head-left">
-              <h2 title="Drag a step to arrange the song. Right-click a step for Add, Delete, Duplicate, and Clear All. Keyboard: Ctrl + Z undo, Ctrl + Shift + Z or Ctrl + Y redo.">
-                Song
-              </h2>
-              <span className="song-summary">{song.length} steps · {totalBars} bars total</span>
-            </div>
+          <h2>Song Arrange</h2>
+          <div className="song-header-controls">
+            <KitButton
+              variant="toggle"
+              className={`song-loop-btn${state.songLoopEnabled ? ' on' : ' off'}`}
+              active={state.songLoopEnabled}
+              aria-pressed={state.songLoopEnabled}
+              onClick={() => setSongLoop({ loopEnabled: !state.songLoopEnabled })}
+            >
+              Loop
+            </KitButton>
             <KitButton
               variant="song-play"
               className={`song-play-btn${state.songPlaying ? ' playing' : ''}`}
@@ -365,182 +394,44 @@ export function SongPanel() {
             >
               {state.songPlaying ? '■' : '▶'}
             </KitButton>
-          </div>
-
-          {song.length === 0 ? (
-            <div className="song-steps-empty">No steps in song. Right-click to Add.</div>
-          ) : (
-            <div className="song-steps-strip" role="list" aria-label="Song steps">
-              {stepSpans.map(({ step, seq, seqBars }, idx) => (
-                <KitSongStepCard
-                  key={step.id}
-                  index={idx}
-                  name={seq ? seq.name : `Missing Seq ${step.sequence}`}
-                  bars={seqBars}
-                  repeats={step.repeats}
-                  tempoBpm={step.tempoBpm}
-                  transportBpm={state.transport.bpm}
-                  missing={Boolean(step.missingSequence || !seq)}
-                  selected={selected?.id === step.id}
-                  playing={state.songPlaying && state.songCurrent === step.id}
-                  dragging={Boolean(dragState?.active && dragState.stepId === step.id)}
-                  dropTarget={Boolean(dragState?.active && dragState.overIdx === idx && dragState.stepId !== step.id)}
-                  onPointerDown={(e) => {
-                    if (e.button === 2) return;
-                    clearLongPress();
-                    if (e.pointerType === 'touch') {
-                      const cx = e.clientX, cy = e.clientY;
-                      longPressTimer.current = window.setTimeout(() => {
-                        setDragState(null);
-                        openStepMenu(cx, cy, step.id);
-                      }, 500);
-                    }
-                    setDragState({
-                      stepId: step.id,
-                      fromHandle: false,
-                      startX: e.clientX,
-                      startY: e.clientY,
-                      active: false,
-                      overIdx: null,
-                    });
-                  }}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    openStepMenu(e.clientX, e.clientY, step.id);
-                  }}
-                />
-              ))}
-            </div>
-          )}
-        </div>
-      </KitCard>
-
-      <KitCard ariaLabel="Selected step">
-        <h2
-          title={selected && selSpan
-            ? `Step ${selectedIndex + 1} of ${song.length}: ${selSpan.seqBars} bars × ${selected.repeats} repeats = ${selSpan.stepBars} bars, starting at bar ${selSpan.startBar + 1}. New sequence and Rename are in the Seq section on the Sequence page.`
-            : 'No step selected. New sequence and Rename are in the Seq section on the Sequence page.'}
-        >
-          Selected step
-        </h2>
-        {selected ? (
-          <div className="song-editor-grid">
-            <label className="song-editor-field">
-              Sequence
-              <KitSelect
-                value={selected.sequence}
-                onChange={(e) => updateSongStep(selected.id, { sequence: Number(e.target.value) })}
-              >
-                {state.sequences.map((q) => (
-                  <option key={q.id} value={q.id}>{q.id}. {q.name}</option>
-                ))}
-              </KitSelect>
-            </label>
-            <label className="song-editor-field">
-              Repeats
-              <KitNumberInput
-                min={1}
-                max={64}
-                value={selected.repeats}
-                onChange={(e) => updateSongStep(selected.id, {
-                  repeats: Math.max(1, Math.min(64, Number(e.target.value) || 1)),
-                })}
-              />
-            </label>
-            <label className="song-editor-field">
-              Tempo (BPM)
+            <label className="song-zoom-ctrl">
+              <span>Zoom</span>
               <input
-                type="text"
-                inputMode="numeric"
-                aria-label="Selected step Tempo (BPM)"
-                value={tempoEditing
-                  ? tempoDraft
-                  : selected.tempoBpm > 0
-                    ? `${selected.tempoBpm} BPM`
-                    : `Transport (${Math.round(state.transport.bpm)} BPM)`}
-                onFocus={(e) => {
-                  setTempoErr(null);
-                  setTempoEditing(true);
-                  setTempoDraft(selected.tempoBpm > 0 ? String(selected.tempoBpm) : '');
-                  const target = e.currentTarget;
-                  window.requestAnimationFrame(() => target.select());
-                }}
-                onChange={(e) => {
-                  setTempoDraft(e.target.value);
-                  if (tempoErr) setTempoErr(null);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.currentTarget.blur();
-                  } else if (e.key === 'Escape') {
-                    setTempoErr(null);
-                    setTempoEditing(false);
-                    e.currentTarget.blur();
-                  }
-                }}
-                onBlur={(e) => {
-                  if (tempoEditing) commitTempoDraft(e.currentTarget.value);
-                }}
+                type="range"
+                min={2}
+                max={64}
+                step={1}
+                value={barsAcross}
+                aria-label="Zoom"
+                onChange={(e) => applyZoom(Number(e.target.value))}
               />
-              {tempoErr && <small className="danger-text" style={{ color: 'var(--danger)', fontSize: 11 }}>{tempoErr}</small>}
             </label>
-            <KitDragHandle
-              ariaLabel="Drag selected step onto song steps"
-              onPointerDown={(e) => {
-                if (e.button === 2) return;
-                e.preventDefault();
-                setDragState({
-                  stepId: selected.id,
-                  fromHandle: true,
-                  startX: e.clientX,
-                  startY: e.clientY,
-                  active: false,
-                  overIdx: null,
-                });
-              }}
-            />
-          </div>
-        ) : (
-          <p className="muted">No step selected.</p>
-        )}
-      </KitCard>
-
-      <KitCard ariaLabel="Arrange">
-        <div className="song-arr-head">
-          <h2 title="All 16 tracks, every step and repeat. M is mute, S is solo, slider is volume.">
-            Arrange
-          </h2>
-          <div className="row">
-            <KitButton
-              variant="toggle"
-              active={state.songLoopEnabled}
-              aria-pressed={state.songLoopEnabled}
-              onClick={() => setSongLoop({ loopEnabled: true })}
-            >
-              Loop
-            </KitButton>
-            <KitButton
-              variant="toggle"
-              active={!state.songLoopEnabled}
-              aria-pressed={!state.songLoopEnabled}
-              onClick={() => setSongLoop({ loopEnabled: false })}
-            >
-              Play Once
-            </KitButton>
           </div>
         </div>
 
-        <div className="song-arr-wrap">
-          <div className="song-arr-inner" style={{ width: `${Math.max(580, totalBars * 36)}px` }}>
+        <div
+          ref={scrollWrapRef}
+          className="song-arr-wrap"
+          onScroll={(e) => setScrollLeft(e.currentTarget.scrollLeft)}
+          onWheel={(e) => {
+            if (e.ctrlKey) {
+              e.preventDefault();
+              const delta = e.deltaY > 0 ? 2 : -2;
+              applyZoom(barsAcross + delta);
+            }
+          }}
+        >
+          <div className="song-arr-inner" style={{ width: `${SONG_CTL_WIDTH + timelineWidthPx}px` }}>
+            {/* Loop brace row: green when Loop on, grey when Loop off, no overlapped text */}
             <div className="song-arr-row song-brace-row">
-              <div />
-              <div ref={braceTrackRef} className="song-brace-track">
+              <div className="song-arr-ctl-sticky" />
+              <div ref={braceTrackRef} className="song-brace-track" style={{ width: `${timelineWidthPx}px` }}>
                 {totalBars > 0 && (
                   <KitLoopBrace
                     leftPct={braceStartPct}
                     widthPct={braceWidthPct}
-                    label={`Bars ${effectiveBraceStart + 1}–${effectiveBraceStart + effectiveBraceLen}`}
+                    label=""
+                    className={state.songLoopEnabled ? 'on' : 'off'}
                     onStartHandlePointerDown={startBraceDrag('start')}
                     onEndHandlePointerDown={startBraceDrag('end')}
                   />
@@ -548,52 +439,133 @@ export function SongPanel() {
               </div>
             </div>
 
-            <div className="song-arr-row song-ruler-row">
-              <div />
-              <KitTimelineRuler>
-                {stepSpans.map(({ step, seq, stepBars, startBar }, idx) => {
-                  const pct = totalBars > 0 ? (stepBars / totalBars) * 100 : 0;
-                  return (
-                    <div
-                      key={step.id}
-                      className={`song-ruler-seg${selected?.id === step.id ? ' sel' : ''}`}
-                      style={{ width: `${pct}%` }}
-                      onClick={(e) => {
-                        if (stepBars <= 0) return;
-                        const rect = e.currentTarget.getBoundingClientRect();
-                        const frac = rect.width > 0 ? Math.max(0, Math.min(0.9999, (e.clientX - rect.left) / rect.width)) : 0;
-                        const clickedBar = startBar + Math.floor(frac * stepBars);
-                        seekSongPlayhead(clickedBar);
-                      }}
-                    >
-                      <span className="bar-no">Bars {startBar + 1}–{startBar + stepBars}</span>
-                      <span className="seg-name">{idx + 1}. {seq?.name ?? `Seq ${step.sequence}`} ×{step.repeats}</span>
-                    </div>
-                  );
-                })}
-              </KitTimelineRuler>
+            {/* Timeline chips row: sequence name only, dynamic width, click selects only, drag reorders */}
+            <div
+              className="song-arr-row song-chips-row"
+              onContextMenu={(e) => {
+                e.preventDefault();
+                openStepMenu(e.clientX, e.clientY);
+              }}
+            >
+              <div className="song-arr-ctl-sticky" />
+              <div className="song-chips-track" style={{ width: `${timelineWidthPx}px` }}>
+                {song.length === 0 ? (
+                  <div className="song-steps-empty-inline" />
+                ) : (
+                  stepSpans.map(({ step, seq, isMissing, stepBars, startBar }, idx) => {
+                    const leftPx = Math.round(startBar * pxPerBar);
+                    const widthPx = isMissing
+                      ? MISSING_CHIP_MIN_PX
+                      : Math.max(12, Math.round(stepBars * pxPerBar));
+                    const chipBg = step.color || DEFAULT_TRACK_COLOR;
+                    const chipFg = contrastTextColor(chipBg);
+                    const isSel = selected?.id === step.id;
+                    const isPlaying = state.songPlaying && state.songCurrent === step.id;
+                    const isDragging = Boolean(dragState?.active && dragState.stepId === step.id);
+                    const isDropTarget = Boolean(dragState?.active && dragState.overIdx === idx && dragState.stepId !== step.id);
+                    const chipLabel = seq && !isMissing ? seq.name : `Missing ${step.sequence}`;
+                    return (
+                      <div
+                        key={step.id}
+                        data-step-index={idx}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={chipLabel}
+                        className={`song-chip${isSel ? ' sel' : ''}${isPlaying ? ' playing' : ''}${isMissing ? ' missing' : ''}${isDragging ? ' dragging' : ''}${isDropTarget ? ' drop-target' : ''}`}
+                        style={{
+                          position: 'absolute',
+                          left: `${leftPx}px`,
+                          width: `${widthPx}px`,
+                          background: isMissing ? undefined : chipBg,
+                          color: isMissing ? undefined : chipFg,
+                        }}
+                        onPointerDown={(e) => {
+                          if (e.button === 2) return;
+                          clearLongPress();
+                          if (e.pointerType === 'touch') {
+                            const cx = e.clientX, cy = e.clientY;
+                            longPressTimer.current = window.setTimeout(() => {
+                              setDragState(null);
+                              openStepMenu(cx, cy, step.id);
+                            }, 500);
+                          }
+                          setDragState({
+                            stepId: step.id,
+                            label: chipLabel,
+                            bg: chipBg,
+                            fg: chipFg,
+                            width: widthPx,
+                            startX: e.clientX,
+                            startY: e.clientY,
+                            curX: e.clientX,
+                            curY: e.clientY,
+                            active: false,
+                            overIdx: null,
+                          });
+                        }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          openStepMenu(e.clientX, e.clientY, step.id);
+                        }}
+                      >
+                        <span className="song-chip-name">{chipLabel}</span>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+
+            {/* Dynamic bar number row below timeline chips: click snaps playhead to nearest beat */}
+            <div className="song-arr-row song-bar-row">
+              <div className="song-arr-ctl-sticky" />
+              <div
+                className="song-bar-track"
+                style={{ width: `${timelineWidthPx}px` }}
+                onClick={(e) => {
+                  if (totalBars <= 0) return;
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const localX = Math.max(0, e.clientX - rect.left);
+                  const beatSnapped = Math.max(0, Math.min(totalBars, Math.round((localX / pxPerBar) * 4) / 4));
+                  seekSongPlayhead(beatSnapped);
+                }}
+              >
+                {barTicks.map((t, i) => (
+                  <span
+                    key={`${t.leftPx}-${i}`}
+                    className={`song-bar-tick${t.isBar ? ' bar' : ' sub'}${t.isEnd ? ' end' : ''}`}
+                    style={{ left: `${t.leftPx}px` }}
+                  >
+                    {t.label}
+                  </span>
+                ))}
+              </div>
             </div>
 
             <div className="song-arr-lanes-box">
+              {/* Static grid lines inside timeline area only (bar 0 through final right edge) */}
               {totalBars > 0 && (
                 <div className="song-arr-row" style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 0 }}>
                   <div />
-                  <div className="song-arr-grid-lines">
-                    {Array.from({ length: totalBars * 4 }, (_, bi) => (
+                  <div className="song-arr-grid-lines" style={{ width: `${timelineWidthPx}px` }}>
+                    {barTicks.map((t, i) => (
                       <div
-                        key={bi}
-                        className={`song-arr-grid-line${bi % 4 === 0 ? ' bar' : ''}`}
-                        style={{ left: `${(bi / (totalBars * 4)) * 100}%` }}
+                        key={`gl-${t.leftPx}-${i}`}
+                        className={`song-arr-grid-line${t.isBar ? ' bar' : ''}`}
+                        style={{ left: `${t.leftPx}px` }}
                       />
                     ))}
                   </div>
                 </div>
               )}
+
+              {/* Moving playhead overlay separated from static lane canvases */}
               {totalBars > 0 && (
                 <div className="song-arr-row" style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 4 }}>
                   <div />
-                  <div style={{ position: 'relative' }}>
-                    <KitPlayhead leftPct={playheadLeftPct} />
+                  <div style={{ position: 'relative', width: `${timelineWidthPx}px` }}>
+                    <KitPlayhead leftPct={(playheadLeftPx / timelineWidthPx) * 100} />
                   </div>
                 </div>
               )}
@@ -647,53 +619,30 @@ export function SongPanel() {
                       </>
                     }
                     blocks={
-                      <>
-                        {stepSpans.flatMap(({ step, seq, seqBars, startBar }) => {
-                          if (totalBars <= 0 || seqBars <= 0) return [];
-                          const repWidthPct = (seqBars / totalBars) * 100;
-                          const isCellMuted = step.cellMutes.includes(t.id);
-                          return Array.from({ length: step.repeats }, (_, repIdx) => {
-                            const repStartBar = startBar + repIdx * seqBars;
-                            return (
-                              <KitArrangeBlock
-                                key={`${step.id}-r${repIdx}`}
-                                widthPct={repWidthPct}
-                                selected={selected?.id === step.id}
-                                dimmed={isCellMuted}
-                                empty={!seq || t.notes.length === 0}
-                                ariaLabel={`${t.name} step ${step.id} repeat ${repIdx + 1}`}
-                                onClick={(e) => {
-                                  const rect = e.currentTarget.getBoundingClientRect();
-                                  const frac = rect.width > 0 ? Math.max(0, Math.min(0.9999, (e.clientX - rect.left) / rect.width)) : 0;
-                                  const bar = repStartBar + Math.floor(frac * seqBars);
-                                  selectSongStep(step.id);
-                                  seekSongPlayhead(bar);
-                                }}
-                                onContextMenu={(e) => {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  openCellMenu(e.clientX, e.clientY, step.id, t.id, isCellMuted);
-                                }}
-                                onPointerDown={(e) => {
-                                  if (e.pointerType === 'touch') {
-                                    clearLongPress();
-                                    const cx = e.clientX, cy = e.clientY;
-                                    longPressTimer.current = window.setTimeout(() => {
-                                      openCellMenu(cx, cy, step.id, t.id, isCellMuted);
-                                    }, 500);
-                                  }
-                                }}
-                                onPointerUp={clearLongPress}
-                                onPointerLeave={clearLongPress}
-                              >
-                                {seq && t.notes.length > 0 && (
-                                  <CellVelocityBars notes={t.notes} bars={seqBars} />
-                                )}
-                              </KitArrangeBlock>
-                            );
-                          });
-                        })}
-                      </>
+                      <ArrangeLaneCanvas
+                        projectKey={projectKey}
+                        track={t}
+                        stepSpans={stepSpans}
+                        totalBars={totalBars}
+                        pxPerBar={pxPerBar}
+                        scrollLeft={scrollLeft}
+                        viewportWidth={viewportWidth}
+                        selectedStepId={selected?.id}
+                        playingStepId={state.songPlaying ? state.songCurrent : undefined}
+                        peakVersion={peakVersion}
+                        onSelectCell={(hit) => {
+                          selectSongStep(hit.stepId);
+                          seekSongPlayhead(Math.round(hit.barFloat * 4) / 4);
+                        }}
+                        onCellContextMenu={(x, y, hit) => openCellMenu(x, y, hit.stepId, t.id, hit.isCellMuted)}
+                        onCellLongPressStart={(x, y, hit) => {
+                          clearLongPress();
+                          longPressTimer.current = window.setTimeout(() => {
+                            openCellMenu(x, y, hit.stepId, t.id, hit.isCellMuted);
+                          }, 500);
+                        }}
+                        onCellLongPressEnd={clearLongPress}
+                      />
                     }
                   />
                 );
@@ -702,6 +651,25 @@ export function SongPanel() {
           </div>
         </div>
       </KitCard>
+
+      {dragState?.active && (
+        <div
+          className="song-chip song-chip-drag-ghost"
+          aria-hidden="true"
+          style={{
+            position: 'fixed',
+            left: `${dragState.curX - dragState.width / 2}px`,
+            top: `${dragState.curY - 14}px`,
+            width: `${dragState.width}px`,
+            background: dragState.bg,
+            color: dragState.fg,
+            pointerEvents: 'none',
+            zIndex: 999,
+          }}
+        >
+          <span className="song-chip-name">{dragState.label}</span>
+        </div>
+      )}
 
       {menu && (
         <KitContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />

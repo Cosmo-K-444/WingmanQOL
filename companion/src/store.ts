@@ -14,7 +14,7 @@ export type Mode = 'disconnected' | 'connected';
 /** This companion build. Shown right of "Companion" in the
  * header and compared with the unit mod version: a mismatch
  * means this tab is stale and must be hard-reloaded. */
-export const COMPANION_VERSION = '0.3.56';
+export const COMPANION_VERSION = '0.3.57';
 
 /** Last command verdict, shown in the result banner. */
 export interface LastResult extends CommandResult { at: number; }
@@ -154,7 +154,7 @@ interface Store {
   removeSongStep: (stepId: number) => void;
   moveSongStep: (stepId: number, toIndex: number) => void;
   updateSongStep: (stepId: number,
-    patch: { repeats?: number; tempoBpm?: number; sequence?: number; cellMutes?: number[] }) => void;
+    patch: { repeats?: number; tempoBpm?: number; sequence?: number; cellMutes?: number[]; color?: string }) => void;
   toggleCellMute: (stepId: number, trackId: number) => void;
   setSongLoop: (patch: { loopEnabled?: boolean; braceStartBar?: number; braceLengthBars?: number }) => void;
   seekSongPlayhead: (bar: number) => void;
@@ -1288,6 +1288,7 @@ export const useStore = create<Store>((set, get) => ({
           id: nextId, name: `Sequence ${nextId}`, bars: s.transport.bars,
           mutes: Object.fromEntries(s.tracks.map((t) => [t.id, t.mute])),
           solos: Object.fromEntries(s.tracks.map((t) => [t.id, t.solo])),
+          trackNotes: {},
         });
       }
       return s;
@@ -1428,15 +1429,15 @@ export const useStore = create<Store>((set, get) => ({
     });
   },
   seekSongPlayhead: (bar) => {
-    const snapped = Math.max(0, Math.floor(bar));
+    const snapped = Math.max(0, Math.round(bar * 4) / 4);
     void get().command({ type: 'seek_song_playhead', bar: snapped }, (s) => {
-      s.songPlayheadBar = snapped;
+      s.songPlayheadBar = Math.floor(snapped);
       s.songPlayheadPos = snapped;
       let offset = 0;
       for (const st of s.song) {
         const q = s.sequences.find((x) => x.id === st.sequence);
-        const span = (q ? q.bars : 1) * st.repeats;
-        if (snapped < offset + span) {
+        const span = (q ? q.bars : 0) * st.repeats;
+        if (span > 0 && snapped < offset + span) {
           s.songSelected = st.id;
           if (s.songPlaying) s.songCurrent = st.id;
           break;

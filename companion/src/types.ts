@@ -54,6 +54,8 @@ export interface Track {
   color: string;
   /** Sample path assigned to the track, if any (service `sample`). */
   sample: string;
+  /** MIDI note -> WAV sample path map from stock .xpj layersv.sampleFile. */
+  noteSamples: Record<number, string>;
   trackType: string;
   midiClock: boolean;
   muteGroup: number;
@@ -70,7 +72,7 @@ export type PageId = 'song' | 'tracks' | 'sample' | 'step-edit' | 'mixer'
   | 'file' | 'routing' | 'mirror' | 'phase3' | 'settings';
 
 export const PAGES: { id: PageId; label: string }[] = [
-  { id: 'song', label: 'Song' },
+  { id: 'song', label: 'Song Arrange' },
   { id: 'tracks', label: 'Tracks' },
   { id: 'sample', label: 'Sample' },
   { id: 'step-edit', label: 'Sequence' },
@@ -89,15 +91,26 @@ export const PAGES: { id: PageId; label: string }[] = [
 export const isPageId = (v: unknown): v is PageId =>
   typeof v === 'string' && PAGES.some((p) => p.id === v);
 
+export interface SequenceNote {
+  pitch: number;
+  velocity: number; // 0-1
+  startTick: number; // 96 PPQ
+  lengthTicks: number;
+}
 export interface SequenceInfo {
   id: number; name: string; bars: number;
+  bpm?: number;
+  tempoEnable?: boolean;
   mutes: Record<number, boolean>;
   solos: Record<number, boolean>;
+  trackNotes: Record<number, SequenceNote[]>;
 }
 export interface SongStep {
   id: number; sequence: number; repeats: number;
   /** F17 per-step tempo; 0 = follow the transport BPM. */
   tempoBpm: number;
+  /** Per-step colour (#rrggbb from fixed 70-colour palette; empty = default). */
+  color?: string;
   /** Arrange per-step silenced 1-based track IDs (mutes all repeats in step). */
   cellMutes: number[];
   /** True when the step's sequence id no longer exists in the project. */
@@ -563,6 +576,17 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
       name: str(t.name, fb?.name ?? `Track ${id}`),
       color: str(t.color, fb?.color ?? ''),
       sample: typeof t.sample === 'string' ? t.sample : (fb?.sample ?? ''),
+      noteSamples: (() => {
+        const out: Record<number, string> = {};
+        if (t.noteSamples && typeof t.noteSamples === 'object' && !Array.isArray(t.noteSamples)) {
+          for (const [k, v] of Object.entries(t.noteSamples as Rec)) {
+            const note = Number(k);
+            if (Number.isInteger(note) && typeof v === 'string' && v) out[note] = v;
+          }
+          return out;
+        }
+        return fb?.noteSamples ?? out;
+      })(),
       trackType: str(t.trackType, fb?.trackType ?? 'drum'),
       midiClock: bool(t.midiClock, fb?.midiClock ?? false),
       muteGroup: Math.max(0, Math.round(num(t.muteGroup, fb?.muteGroup ?? 0))),
@@ -774,12 +798,30 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
             const trackId = Number(k);
             if (Number.isInteger(trackId) && typeof v === 'boolean') solos[trackId] = v;
           }
+          const trackNotes: Record<number, SequenceNote[]> = {};
+          for (const [k, v] of Object.entries(rec(q.trackNotes))) {
+            const trackId = Number(k);
+            if (!Number.isInteger(trackId) || !Array.isArray(v)) continue;
+            trackNotes[trackId] = v.map((rawN) => {
+              const n = rec(rawN);
+              const rv = num(n.velocity, 0.8);
+              return {
+                pitch: clamp(Math.round(num(n.pitch, 36)), 0, 127),
+                velocity: clamp(rv > 1 ? rv / 127 : rv, 0, 1),
+                startTick: Math.max(0, Math.round(num(n.startTick, 0))),
+                lengthTicks: Math.max(1, Math.round(num(n.lengthTicks, 24))),
+              };
+            });
+          }
           return {
             id: Math.max(1, Math.round(num(q.id, i + 1))),
             name: str(q.name, `Sequence ${i + 1}`),
             bars: clamp(Math.round(num(q.bars, 4)), 1, 64),
+            bpm: typeof q.bpm === 'number' && Number.isFinite(q.bpm) ? q.bpm : undefined,
+            tempoEnable: typeof q.tempoEnable === 'boolean' ? q.tempoEnable : undefined,
             mutes,
             solos,
+            trackNotes,
           };
         })
       : defaultSequences(),
@@ -800,6 +842,7 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
           sequence: Math.max(1, Math.round(num(st.sequence, 1))),
           repeats: clamp(Math.round(num(st.repeats, 1)), 1, 64),
           tempoBpm: clamp(Math.round(num(st.tempoBpm, 0)), 0, 300),
+          color: typeof st.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(st.color) ? st.color : '',
           cellMutes: Array.from(new Set(cm)).sort((a, b) => a - b),
           missingSequence: typeof st.missingSequence === 'boolean' ? st.missingSequence : undefined,
         };

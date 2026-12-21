@@ -13,19 +13,29 @@ struct OverlayStep {
   int id = 0;
   int sequence = 1;
   std::string name;
-  int bars = 4;
+  int bars = 0;
   int repeats = 1;
   int tempoBpm = 0;
+  std::string color;
+  bool missingSequence = false;
   std::vector<int> cellMutes;
 };
 
 struct OverlayTrack {
   int id = 1;
   std::string name;
+  std::string color;
   bool mute = false;
   bool solo = false;
   bool hasNotes = true;
 };
+
+// Linear gradient brightness matching Companion exactly:
+// Track 1 = 100% (1.00), Track 16 = 55% (0.55), equal steps (3% per track).
+inline double trackBrightnessFactor(int trackId) {
+  int tid = trackId < 1 ? 1 : (trackId > 16 ? 16 : trackId);
+  return 1.0 - 0.03 * static_cast<double>(tid - 1);
+}
 
 struct SongOverlayState {
   bool open = false;

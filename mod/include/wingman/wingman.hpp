@@ -17,7 +17,7 @@
 
 namespace wingman {
 
-inline const char* kModVersion = "0.3.56";
+inline const char* kModVersion = "0.3.57";
 inline const char* kTargetFirmware = "1.4.0.8";
 inline const char* kModFolderName = "WingmanQOL";
 inline const char* kSidecarExtension = ".wmqol";
@@ -478,6 +478,14 @@ struct SampleState {
   double rms = 0;
   bool hasSample() const { return !path.empty(); }
 };
+struct SequenceNote {
+  int pitch = 36;
+  double velocity = 0.8;   // 0.0-1.0
+  int64_t startTick = 0;   // 96 PPQ
+  int64_t lengthTicks = 24;
+  bool muted = false;
+};
+
 struct TrackState {
   int id = 0;
   std::string name;
@@ -485,8 +493,9 @@ struct TrackState {
   double pan = 0;          // -1..+1
   bool mute = false;
   bool solo = false;
-  std::string color;       // hex, e.g. "#e74c3c"
+  std::string color;       // hex, e.g. "#FF3636"
   std::string sample;      // track-level sample path, may be empty
+  std::map<int, std::string> noteSamples;  // MIDI note -> WAV path
   std::string trackType = "drum";  // drum|keygroup|plugin|midi|cv|audio
   bool midiClock = false;
   int muteGroup = 0;
@@ -505,8 +514,11 @@ struct SequenceState {
   int id = 0;
   std::string name;
   int bars = 4;
+  double bpm = 0.0;
+  bool tempoEnable = false;
   std::map<int, bool> mutes;  // track id -> muted (F18 recall)
   std::map<int, bool> solos;  // track id -> soloed (F18 recall)
+  std::map<int, std::vector<SequenceNote>> trackNotes;  // track id -> notes
 };
 struct SongStep {
   int id = 0;
@@ -514,6 +526,7 @@ struct SongStep {
   int repeats = 1;
   bool hold = false;          // legacy F17 field kept for backwards-compatible deserialization
   int tempoBpm = 0;           // F17 per-step tempo; 0 = follow transport
+  std::string color;          // #rrggbb from fixed 70-colour palette, empty = default
   std::string mode = "loop";  // legacy F17 field kept for backwards-compatible deserialization
   std::vector<int> cellMutes; // per-step silenced 1-based track IDs (mutes all repeats in step)
 };
@@ -616,6 +629,7 @@ class StateModel {
   // precise unpinned reason until its hook is pinned with evidence.
   Json applyCommand(const Json& command, Logger* logger = nullptr);
   bool songOverlayOpen() const;
+  uint64_t peakProjectGen() const { return peakProjectGen_; }
   std::string buildSongOverlayMirrorBatch(uint64_t since, uint64_t* generationOut) const;
   void setBadge(bool on) { badge_ = on; }
   bool badge() const { return badge_; }
@@ -765,6 +779,9 @@ class StateModel {
   bool followUnit_ = true;
   std::vector<SequenceState> sequences_;
   std::vector<SongStep> song_;
+  std::vector<SongStep> initialStockSong_;
+  bool hasInitialStockSong_ = false;
+  uint64_t peakProjectGen_ = 1;
   int nextSequenceId_ = 1;
   int nextSongStepId_ = 1;
   int nextAutomationId_ = 1;

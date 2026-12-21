@@ -27,6 +27,7 @@ add_library(wingman_core STATIC
   src/midi.cpp
   src/remote_screen.cpp
   src/song_overlay.cpp
+  src/peak_cache.cpp
   src/helper.cpp)
 set_target_properties(wingman_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(wingman_core PUBLIC include)
