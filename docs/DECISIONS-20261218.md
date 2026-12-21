@@ -327,3 +327,41 @@ No generic decision-needed label without exact evidence.
 - BPM is shown when entering the Song page, without editing first.
 - Decision needed: the exact left-to-right order of Loop, Zoom, and the play button in the Arrange header.
 - Decision needed: the exact chip action for choosing which sequence a step plays, because chip click selects only and chip drag reorders.
+
+### Initial Song steps and UI scope order (21 Dec 2026)
+
+- Bug noted: loading a project can show an empty Arranger at STEP 0/0 and BAR 0 OF 0, even though sequences are in the song.
+- Stock has Song mode, and stock Song steps are stored inside the project file.
+- Analysis proved Wingman Song steps come from the Wingman sidecar only on project load.
+- Stock Song steps read from the project file are thrown away during load binding.
+- No sidecar Song therefore leaves Wingman Arranger empty, even when the stock project song contains sequences.
+- STEP 0/0 means the service Song has zero Song steps, not only a Companion display fault.
+- Fix scope choice B: build initial Wingman Song steps from the stock project song when no sidecar exists.
+- Initial steps keep stock step order, sequence, repeats, and tempo.
+- A readable Wingman sidecar wins over the stock project song.
+- Sequence-only choice A: a project with sequences but no stock Song stays empty in Wingman Arranger.
+- No Wingman Song step is invented for each loose sequence.
+- Decision 1 choice A: initial steps on first load are marked dirty and autosave to a new sidecar after 2000 milliseconds.
+- First load means loading a project with a stock Song and no Wingman sidecar beside it yet.
+- Later loads use the sidecar Song once that sidecar exists.
+- Decision 2 choice B: a damaged sidecar shows initial stock steps.
+- The damaged sidecar file stays untouched until the first real Wingman edit.
+- Initial steps shown for a damaged sidecar do not autosave before that first edit.
+- Decision 3 choice A: a step pointing to a missing sequence is kept and marked missing.
+- Total bars and overlay bars for a missing-sequence step must agree.
+- Nothing is deleted silently for a missing sequence.
+- Decision 4 choice A: only the first stock song is used when a project contains more than one stock song.
+- First-stock-song-only behaviour is stated plainly in the build report.
+- No song picker is added in this fix.
+- Empty new project stays empty, with no hard-coded Sequence 1 to Sequence 4.
+- Load still never adopts a previous unsaved Song.
+- Debug logging records initial steps applied or not applied, with the reason.
+- Reference comparison is method only, with no reference code copied.
+- The reference sidecar stores extra settings only and does not store Song steps, so it never builds initial Song steps from a stock song.
+- Reference sidecar saving is immediate per edit, load clears to defaults then reads the loaded sidecar or stays at defaults, and first save adopts in-memory extra settings.
+- Order choice B: the initial Song steps fix is added to the UI changes build scope.
+- No build starts from this order decision alone.
+- Decision needed: exact left-to-right order of Loop, Zoom, and the play button in the Arrange header.
+- Decision needed: exact chip action for choosing which sequence a step plays.
+- Decision needed: New Sequence place, because the Inspector Sequence row only renames.
+- Narrow layout remains a later decision.

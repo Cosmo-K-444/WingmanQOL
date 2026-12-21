@@ -391,3 +391,27 @@ Consolidated 0.3.34 build per the 0.3.34 prompt: all 44 proving gates removed, C
 - Play button in the Arrange header, next to the right of the Loop button.
 - Decision needed: exact left-to-right order of Loop, Zoom, and the play button in the Arrange header.
 - Decision needed: exact chip action for choosing which sequence a step plays.
+
+### UI changes scope with initial Song steps fix (21 Dec 2026)
+
+- The initial Song steps fix is added to the UI changes build scope.
+- No build starts from this scope order alone.
+- Bug included in scope: loading a project can show an empty Arranger at STEP 0/0 and BAR 0 OF 0, even though sequences are in the song.
+- Stock Song mode stores stock Song steps inside the project file.
+- Current proven route loads Wingman Song steps from the sidecar only and throws away stock Song steps read from the project file.
+- Fix choice B: build initial Wingman Song steps from the stock project song when no sidecar exists.
+- Initial steps keep stock step order, sequence, repeats, and tempo.
+- A readable Wingman sidecar wins over the stock project song.
+- Sequence-only choice A: sequences with no stock Song stay empty in Wingman Arranger.
+- Decision 1 choice A: initial steps on first load are marked dirty and autosave to a new sidecar after 2000 milliseconds.
+- Decision 2 choice B: a damaged sidecar shows initial stock steps, the damaged file stays untouched until the first real Wingman edit, and no autosave happens before that edit.
+- Decision 3 choice A: a step pointing to a missing sequence is kept, marked missing, and total bars and overlay bars agree.
+- Decision 4 choice A: only the first stock song is used, stated plainly in the build report, with no song picker in this fix.
+- Empty new project stays empty and load never adopts a previous unsaved Song.
+- Debug logging records initial steps applied or not applied, with the reason.
+- Reference comparison is method only, with no reference code copied.
+- The UI changes already listed under later builds form the rest of this scope.
+- Decision needed: exact left-to-right order of Loop, Zoom, and the play button in the Arrange header.
+- Decision needed: exact chip action for choosing which sequence a step plays.
+- Decision needed: New Sequence place.
+- Narrow layout remains a later decision.
