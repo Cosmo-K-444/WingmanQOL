@@ -140,6 +140,22 @@ bool LevelGrowthDetector::feed(const LevelFrame& f) {
   // Rising streak on the louder of the two channels' RMS.
   double rms = std::max(f.inRmsDb, f.outRmsDb);
   double peak = std::max(f.inPeakDbfs, f.outPeakDbfs);
+  if (!seeded_) {
+    // First frame establishes baseline only (no false jump from -120 dB floor).
+    seeded_ = true;
+    prevRms_ = rms;
+    streakStartRms_ = rms;
+    prevClip_ = f.clipCount;
+    risingStreak = 0;
+    clipStreak_ = 0;
+    if (peak >= peakDbfsThreshold) {
+      overloadActive_ = true;
+      overloadStartMs_ = f.tMs;
+    } else {
+      overloadActive_ = false;
+    }
+    return false;
+  }
   if (rms > prevRms_) {
     if (risingStreak == 0) streakStartRms_ = prevRms_;
     ++risingStreak;
@@ -190,6 +206,7 @@ bool LevelGrowthDetector::feed(const LevelFrame& f) {
 }
 
 void LevelGrowthDetector::reset() {
+  seeded_ = false;
   risingStreak = 0;
   signDetected = false;
   signDetail.clear();

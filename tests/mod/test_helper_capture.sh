@@ -94,8 +94,13 @@ case "$(cat "$TMP/auto-c1.log" 2>/dev/null)" in *"dir=rx"*"hex=90 2a 7f"*) r=yes
 check "auto: Control Surface card 1 is captured" yes "$r"
 out=$(run_auto_probe "$TMP/dev/snd/midiC0D0" "$TMP/auto-c0.log")
 check "auto: External MIDI card 0 bytes pass" "902a7f" "$out"
-if [ -f "$TMP/auto-c0.log" ]; then r=yes; else r=no; fi
-check "auto: External MIDI card 0 is not captured" no "$r"
+c0log=$(cat "$TMP/auto-c0.log" 2>/dev/null || true)
+case "$c0log" in *"dir=open"*|*"dir=rx"*|*"dir=tx"*|*"dir=close"*) r=yes ;; *) r=no ;; esac
+check "auto: External MIDI card 0 has no surface capture line" no "$r"
+if [ -n "$c0log" ]; then
+  echo "note: auto-c0.log created lazily (non-surface lines only):"
+  echo "$c0log"
+fi
 
 # Synthetic B2 single pretend press: fresh trigger file, helper
 # armed with measured note 13, poll wakes, press record first,

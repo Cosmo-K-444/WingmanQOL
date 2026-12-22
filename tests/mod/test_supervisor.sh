@@ -338,7 +338,7 @@ mkdir -p "$TMP/helpmod/logs"
 printf 'helper-bytes' > "$TMP/helpmod/libwingman-helper.so"
 cat > "$TMP/fake-helper-stock" <<EOF
 #!/bin/sh
-echo "helper preload=\$LD_PRELOAD synth=\$WINGMAN_HELPER_SYNTH_B2 note=\$WINGMAN_HELPER_B2_NOTE surface=\$WINGMAN_HELPER_SURFACE_PATH ask=\$WINGMAN_HELPER_ASK_ONCE reboot=\$WINGMAN_HELPER_REBOOT_B2" >> "$TMP/helper-launch.log"
+echo "helper preload=\$LD_PRELOAD synth=\$WINGMAN_HELPER_SYNTH_B2 note=\$WINGMAN_HELPER_B2_NOTE surface=\$WINGMAN_HELPER_SURFACE_PATH ask=\$WINGMAN_HELPER_ASK_ONCE reboot=[\${WINGMAN_HELPER_REBOOT_B2:-unset}]" >> "$TMP/helper-launch.log"
 exit 0
 EOF
 chmod +x "$TMP/fake-helper-stock"
@@ -389,15 +389,13 @@ WINGMAN_SETARCH="$TMP/stubbin/setarch" wm_launch_stock_direct "$TMP/helpmod" \
   "$TMP/helpmod/logs/surface-capture.log" 1.4.0.8 abc123 >/dev/null 2>&1
 case "$(cat "$TMP/helper-launch.log")" in *"synth=1"*) r=yes ;; *) r=no ;; esac
 check "synthetic_surface setting arms general control" yes "$r"
-# Ask-once + Reboot B2 (0.3.25): absent keys default ON because
-# installs preserve settings.conf from before the keys existed;
-# false is the off switch; invalid fails closed to off. Only
-# the relaunched (direct) stock gets the env flags.
+# Ask-once (0.3.25+; reboot_b2 removed from supervisor-lib.sh):
+# absent key defaults ON because installs preserve settings.conf
+# from before the key existed; false is the off switch; invalid
+# fails closed to off. Only relaunched (direct) stock gets ask.
 printf 'helper.enabled=true\nhelper.synthetic_surface=true\n' > "$TMP/helpmod/settings.conf"
 check "absent helper.ask_once defaults on" on \
   "$(wm_ask_once_mode "$TMP/helpmod/settings.conf")"
-check "absent helper.reboot_b2 disabled in code" disabled \
-  "$(wm_reboot_b2_mode "$TMP/helpmod/settings.conf")"
 # 0.3.29 crash fix: popup-read defaults OFF (0.3.28 armed
 # route crashed stock at startup); explicit true only opts in.
 check "absent helper.popup_read defaults off (0.3.29 crash fix)" off \
@@ -406,13 +404,11 @@ check "absent helper.popup_read defaults off (0.3.29 crash fix)" off \
 WINGMAN_SETARCH="$TMP/stubbin/setarch" wm_launch_stock_direct "$TMP/helpmod" \
   "$TMP/fake-helper-stock" "$TMP/preload.so" \
   "$TMP/helpmod/logs/surface-capture.log" 1.4.0.8 abc123 >/dev/null 2>&1
-case "$(cat "$TMP/helper-launch.log")" in *"ask=1 reboot=0"*) r=yes ;; *) r=no ;; esac
-check "absent keys pass ask-once on, reboot env always off" yes "$r"
-printf 'helper.ask_once=false\nhelper.reboot_b2=false\n' > "$TMP/helpmod/settings.conf"
+case "$(cat "$TMP/helper-launch.log")" in *"ask=1 reboot=[unset]"*) r=yes ;; *) r=no ;; esac
+check "absent key passes ask-once on and leaves reboot env unset" yes "$r"
+printf 'helper.ask_once=false\n' > "$TMP/helpmod/settings.conf"
 check "helper.ask_once=false off switch" off \
   "$(wm_ask_once_mode "$TMP/helpmod/settings.conf")"
-check "helper.reboot_b2=false disabled" disabled \
-  "$(wm_reboot_b2_mode "$TMP/helpmod/settings.conf")"
 printf 'helper.popup_read=false\n' > "$TMP/helpmod/settings.conf"
 check "helper.popup_read=false off" off \
   "$(wm_popup_read_mode "$TMP/helpmod/settings.conf")"
@@ -422,31 +418,29 @@ check "helper.popup_read=true explicit opt-in on" on \
 printf 'helper.popup_read=maybe\n' > "$TMP/helpmod/settings.conf"
 check "invalid helper.popup_read fails closed" invalid \
   "$(wm_popup_read_mode "$TMP/helpmod/settings.conf")"
-printf 'helper.ask_once=false\nhelper.reboot_b2=false\n' > "$TMP/helpmod/settings.conf"
+printf 'helper.ask_once=false\n' > "$TMP/helpmod/settings.conf"
 : > "$TMP/helper-launch.log"
 WINGMAN_SETARCH="$TMP/stubbin/setarch" wm_launch_stock_direct "$TMP/helpmod" \
   "$TMP/fake-helper-stock" "$TMP/preload.so" \
   "$TMP/helpmod/logs/surface-capture.log" 1.4.0.8 abc123 >/dev/null 2>&1
-case "$(cat "$TMP/helper-launch.log")" in *"ask=0 reboot=0"*) r=yes ;; *) r=no ;; esac
-check "false keys pass ask-once/reboot-b2 env off" yes "$r"
-printf 'helper.ask_once=maybe\nhelper.reboot_b2=yes\n' > "$TMP/helpmod/settings.conf"
+case "$(cat "$TMP/helper-launch.log")" in *"ask=0 reboot=[unset]"*) r=yes ;; *) r=no ;; esac
+check "false key passes ask-once off and leaves reboot env unset" yes "$r"
+printf 'helper.ask_once=maybe\n' > "$TMP/helpmod/settings.conf"
 check "invalid helper.ask_once fails closed" invalid \
   "$(wm_ask_once_mode "$TMP/helpmod/settings.conf")"
-check "invalid helper.reboot_b2 disabled" disabled \
-  "$(wm_reboot_b2_mode "$TMP/helpmod/settings.conf")"
 : > "$TMP/helper-launch.log"
 WINGMAN_SETARCH="$TMP/stubbin/setarch" wm_launch_stock_direct "$TMP/helpmod" \
   "$TMP/fake-helper-stock" "$TMP/preload.so" \
   "$TMP/helpmod/logs/surface-capture.log" 1.4.0.8 abc123 >/dev/null 2>&1
-case "$(cat "$TMP/helper-launch.log")" in *"ask=0 reboot=0"*) r=yes ;; *) r=no ;; esac
-check "invalid keys pass ask-once/reboot-b2 env off" yes "$r"
-printf 'helper.ask_once=true\nhelper.reboot_b2=false\n' > "$TMP/helpmod/settings.conf"
+case "$(cat "$TMP/helper-launch.log")" in *"ask=0 reboot=[unset]"*) r=yes ;; *) r=no ;; esac
+check "invalid key passes ask-once off and leaves reboot env unset" yes "$r"
+printf 'helper.ask_once=true\n' > "$TMP/helpmod/settings.conf"
 : > "$TMP/helper-launch.log"
 WINGMAN_SETARCH="$TMP/stubbin/setarch" wm_launch_stock_direct "$TMP/helpmod" \
   "$TMP/fake-helper-stock" "$TMP/preload.so" \
   "$TMP/helpmod/logs/surface-capture.log" 1.4.0.8 abc123 >/dev/null 2>&1
-case "$(cat "$TMP/helper-launch.log")" in *"ask=1 reboot=0"*) r=yes ;; *) r=no ;; esac
-check "ask-once and reboot-b2 switches are independent" yes "$r"
+case "$(cat "$TMP/helper-launch.log")" in *"ask=1 reboot=[unset]"*) r=yes ;; *) r=no ;; esac
+check "explicit ask-once true passes ask=1 and leaves reboot env unset" yes "$r"
 # Splash via stock splash control, bounded.
 printf 'png-bytes' > "$TMP/helpmod/wingman-splash.png"
 cat > "$TMP/stubbin/az0x-splashctl" <<EOF
@@ -476,15 +470,15 @@ check "animated splash --keep frames, final --drop releases" \
 show-image --keep --wait $TMP/helpmod/splash-frames/frame-01.png
 show-image --drop --wait $TMP/helpmod/splash-frames/frame-25.png" \
   "$(cat "$TMP/splashctl.log")"
-grep -q "splash 0.3.35 ctl label=frame-1/3 mode=--keep wait=--wait frame=frame-00.png rc=0 output=\[ctl-ok" \
+grep -q "splash 0.3.60 ctl label=frame-1/3 mode=--keep wait=--wait frame=frame-00.png rc=0 output=\[ctl-ok" \
   "$TMP/helpmod/logs/supervisor.log" && r=yes || r=no
 check "splash ctl stderr captured and logged per frame" yes "$r"
-grep -q "splash 0.3.35 ctl label=frame-3/3 mode=--drop wait=--wait frame=frame-25.png rc=0" \
+grep -q "splash 0.3.60 ctl label=frame-3/3 mode=--drop wait=--wait frame=frame-25.png rc=0" \
   "$TMP/helpmod/logs/supervisor.log" && r=yes || r=no
 check "splash final frame --drop logged" yes "$r"
 [ -e "$TMP/splash.marker" ] && r=yes || r=no
 check "animated splash marker consumed after attempt" yes "$r"
-grep -q "splash 0.3.35 result=animated frames_sent=3/3 first_rc=0" \
+grep -q "splash 0.3.60 result=animated frames_sent=3/3 first_rc=0" \
   "$TMP/helpmod/logs/supervisor.log" && r=yes || r=no
 check "animated splash result logged with frame count" yes "$r"
 # Marker present (stock restart same boot): quick static only.
@@ -520,7 +514,7 @@ check "splash failure full stderr logged with rc" yes "$r"
 grep -q "label=animated-failed-fallback mode=--drop wait=--wait frame=wingman-splash.png rc=0" \
   "$TMP/helpmod/logs/supervisor.log" && r=yes || r=no
 check "splash static fallback --drop releases ownership" yes "$r"
-grep -q "splash 0.3.35 result=animated-failed frames_sent=0/3 first_rc=3" \
+grep -q "splash 0.3.60 result=animated-failed frames_sent=0/3 first_rc=3" \
   "$TMP/helpmod/logs/supervisor.log" && r=yes || r=no
 check "animated failure logged with control rc" yes "$r"
 # Socket absent: nothing sent, marker not consumed, rc non-zero.
@@ -532,7 +526,7 @@ check "splash socket absent returns failure" bad "$r"
 check "splash socket absent sends nothing" "" "$(cat "$TMP/splashctl.log")"
 [ -e "$TMP/splash.marker" ] && r=yes || r=no
 check "splash socket absent does not consume marker" no "$r"
-grep -q "splash 0.3.35 result=not-shown reason=socket-absent" \
+grep -q "splash 0.3.60 result=not-shown reason=socket-absent" \
   "$TMP/helpmod/logs/supervisor.log" && r=yes || r=no
 check "splash socket absent logged with reason" yes "$r"
 # Temp decoy protection: move stock temp, install decoy, fail-closed.
@@ -929,7 +923,7 @@ PATH="$TMP/stubbin:$PATH" WINGMAN_NO_SYSTEMD_RUN=1 \
 check "autorun layout boot launches plain stock once" 1 \
   "$(wc -l < "$TMP/plain-launch.log" | tr -d ' ')"
 case "$(cat "$TMP/layoutcard/autorun/WingmanQOL/logs/supervisor.log")" in
-  *"version=0.3.35"*"mod_dir=$TMP/layoutcard/autorun/WingmanQOL"*"ask-once should skip second prompt"*"stray incomplete root WingmanQOL detected"*) r=yes ;;
+  *"version=0.3.60"*"mod_dir=$TMP/layoutcard/autorun/WingmanQOL"*"ask-once should skip second prompt"*"stray incomplete root WingmanQOL detected"*) r=yes ;;
   *) r=no ;;
 esac
 check "autorun logs chosen autorun layout, stray, Yes-first/No-second" yes "$r"

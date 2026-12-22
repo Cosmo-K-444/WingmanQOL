@@ -79,6 +79,7 @@ struct LevelGrowthDetector {
   std::string signDetail;
 
  private:
+  bool seeded_ = false;
   double prevRms_ = -120;
   double streakStartRms_ = -120;
   long prevClip_ = 0;

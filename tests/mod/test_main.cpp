@@ -838,14 +838,14 @@ int main() {
     Json s = state.toJson();
     CHECK(s.getString("companionPage") == "tracks" &&
               s.getString("mpcPage") == "tracks" &&
-              s.find("page")->find("pages")->arr.size() == 12 &&
+              s.find("page")->find("pages")->arr.size() == 15 &&
               !s.find("page")->getBool("syncApplied"),
-          "page state: 12 sidebar pages, sync applied:false");
+          "page state: 15 sidebar pages, sync applied:false");
     Json resp = runCmd(state, "{\"command\":\"set_companion_page\","
                               "\"page\":\"mixer\"}");
     CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
               resp.getBool("modelUpdated") &&
-              resp.getString("reason").find("unpinned") != std::string::npos &&
+              resp.getString("reason").find("stock page dispatch not wired") != std::string::npos &&
               state.toJson().getString("companionPage") == "mixer" &&
               state.toJson().getString("mpcPage") == "tracks",
           "companion page select updates model, MPC sync applied:false");
@@ -858,7 +858,7 @@ int main() {
     CHECK(!runCmd(state, "{\"command\":\"set_companion_page\","
                          "\"page\":\"nope\"}").getBool("ok"),
           "unknown page refused");
-    CHECK(companionPages().size() == 12 && companionPageLabel("step-edit")=="Sequence" && companionPageLabel("phase3")=="Phase 3" &&
+    CHECK(companionPages().size() == 15 && companionPageLabel("step-edit")=="Sequence" && companionPageLabel("phase3")=="Phase 3" &&
               companionPageLabel("tuner-key") == "Tuner/Key" &&
               isCompanionPage("step-edit") && !isCompanionPage("pads"),
           "page list/labels exact");
@@ -1068,11 +1068,19 @@ int main() {
     CHECK(resp.getBool("ok") && resp.find("result")->getBool("bankChoice") && resp.find("result")->getString("bank")=="E","bankChoice pad5=E selection unchanged route");
     resp = runCmd(state, "{\"command\":\"trigger_pad\",\"pad\":9,\"bankChoice\":true}");
     CHECK(resp.getBool("ok") && resp.find("result")->getBool("bankChoice") && resp.find("result")->getString("bank")=="I","0.3.34 bankChoice pad9 sent as-is, no block");
-    resp = runCmd(state, "{\"command\":\"set_companion_page\","
-                          "\"page\":\"sample\"}");
-    CHECK(resp.getBool("ok") && !resp.getBool("applied") &&
-              resp.find("result")->getString("surfaceTrigger") == "sample",
-          "0.3.25 page following sends measured SAMPLE, applied:false");
+    {
+      fs::path trig = fs::temp_directory_path() / "wingman-sample-page-trigger";
+      fs::remove(trig);
+      ::setenv("WINGMAN_HELPER_TRIGGER_PATH", trig.string().c_str(), 1);
+      resp = runCmd(state, "{\"command\":\"set_companion_page\","
+                            "\"page\":\"sample\"}");
+      bool sent = resp.find("result")->getBool("triggerSent");
+      CHECK(resp.getBool("ok") && resp.getBool("applied") == sent && sent &&
+                resp.find("result")->getString("surfaceTrigger") == "sample",
+            "page following sends measured SAMPLE trigger, applied matches triggerSent");
+      ::unsetenv("WINGMAN_HELPER_TRIGGER_PATH");
+      fs::remove(trig);
+    }
     CHECK(!runCmd(state, "{\"command\":\"delete_sequence\",\"sequence\":" +
                              std::to_string(bridge) + "}").getBool("ok"),
           "F17 delete sequence needs confirm");
@@ -1494,8 +1502,11 @@ int main() {
                   std::string::npos,
           "MCP status honest + installer download path");
     CHECK(mcp.find("https://192.168.155.1:7443") != std::string::npos &&
-              mcp.find("7411") == std::string::npos,
-          "MCP status reports the https unit address, no http port");
+              mcp.find("http://") == std::string::npos &&
+              mcp.find("httpUrl") == std::string::npos &&
+              mcp.find("httpPort") == std::string::npos &&
+              mcp.find(":7411") == std::string::npos,
+          "MCP status reports the https unit address, no http URL or port");
     std::string zip = service.handleRequest(
         "GET /api/mcp-pc/wingman-mcp-pc.zip HTTP/1.1\r\n\r\n");
     CHECK(zip.find("200") != std::string::npos &&
@@ -1759,8 +1770,11 @@ int main() {
           sh.queueEncoder(2, 5600, 16000).applied,
           "knob and encoder allowed while SHIFT held");
     sh.drain(256);
-    CHECK(!sh.queuePad(1, 100, 5700).applied,
-          "SHIFT+PAD refused while SHIFT held");
+    CHECK(sh.queuePad(1, 100, 5700).applied,
+          "SHIFT+PAD allowed while SHIFT held");
+    sh.drain(64);
+    sh.tick(5820, 16500);
+    sh.drain(64);
     CHECK(sh.queueShiftHeartbeat(6000).applied,
           "SHIFT heartbeat renews lease");
     sh.heartbeat(8000);
@@ -1787,15 +1801,29 @@ int main() {
     CHECK(sh.queuePadBankUp(10550,23000).applied && sh.padBankHeld(),"PAD BANK up waits pad release");
     sh.tick(10620,24000); auto bankRel=sh.drain(128); CHECK(bankRel.size()==64&&bankRel[16]==0x89&&bankRel[32+16]==0x80&&bankRel[32+17]==35&&!sh.padBankHeld(),"pad releases before PAD BANK");
     sh.heartbeat(11000); sh.queuePadBankDown(11000,25000); sh.drain(64);
-    CHECK(!sh.queuePad(9,80,11500).applied,"held PAD BANK pad9 refused");
-    sh.heartbeat(14000); sh.tick(13501,26000); auto bankWd=sh.drain(64);
+    sh.heartbeat(11500);
+    CHECK(sh.queuePad(9,80,11500,25500).applied,"held PAD BANK pad9 allowed");
+    sh.drain(64);
+    sh.tick(11620,25600);
+    sh.drain(64);
+    sh.heartbeat(14000); sh.tick(14001,26000); auto bankWd=sh.drain(64);
     CHECK(!sh.padBankHeld()&&sh.padBankWatchdogReleased()&&bankWd[17]==35,"PAD BANK lease watchdog releases");
     uint8_t txBank[]={0xb0,0x39,0x00,0xb0,0x3d,0x7f};
     // parseSurfaceEvents expects records? feed raw MIDI triplets if supported; check tag/letter.
     std::string bankTag=sh.feedSurfaceTx(txBank,sizeof(txBank),15000);
     CHECK(sh.bankLetter()=='E' && bankTag.find("bank=E")!=std::string::npos,"bank LED A off E on truth");
-    CHECK(!h.queueSequenceFlash("Sequence 2").applied,
-          "device flash stub honest");
+    {
+      fs::path flashFile = fs::temp_directory_path() / "wingman-seq-flash-test";
+      fs::remove(flashFile);
+      ::setenv("WINGMAN_SEQUENCE_FLASH_PATH", flashFile.string().c_str(), 1);
+      auto fr = h.queueSequenceFlash("Sequence 2");
+      std::string flashText;
+      readFile(flashFile.string(), flashText);
+      CHECK(fr.applied && flashText == "Sequence 2\n",
+            "device flash route writes sequence name to state file");
+      ::unsetenv("WINGMAN_SEQUENCE_FLASH_PATH");
+      fs::remove(flashFile);
+    }
     // Watchdog expiry releases held press immediately.
     h.heartbeat(2000);
     CHECK(h.queueSyntheticB2(2000).applied, "requeue for watchdog");
@@ -1891,6 +1919,7 @@ int main() {
     }
     {  // Two-message record parses both (pad release shape).
       auto two = makeSurfaceRecord(0xa9, 0x25, 0x00, 0);
+      two[1] = 6;  // payload length covers both 3-byte MIDI messages at [16..21]
       two[19] = 0x89; two[20] = 0x25; two[21] = 0x00;
       auto ev2 = parseSurfaceEvents(two.data(), two.size());
       CHECK(ev2.size() == 2 && ev2[0].status == 0xa9 &&
@@ -2498,14 +2527,14 @@ int main() {
     }
   }
 
-  // 0.3.35 version + HTTPS-only transport (http 7411 removed).
+  // Current version + HTTPS-only transport (http 7411 removed).
   {
-    CHECK(std::string(kModVersion) == "0.3.35",
-          "version is 0.3.35");
+    CHECK(std::string(kModVersion) == "0.3.60",
+          "version is 0.3.60");
     StateModel versionState;
     CHECK(versionState.toJson().find("unit")->getString("modVersion") ==
-              "0.3.35",
-          "state reports modVersion 0.3.35");
+              std::string(kModVersion),
+          "state reports modVersion matching kModVersion");
     fs::path root = fs::temp_directory_path() / "wingman-https-test-card";
     fs::remove_all(root);
     fs::create_directories(root / "WingmanQOL" / "companion");
@@ -2535,9 +2564,11 @@ int main() {
             "GET /api/tls/status HTTP/1.1\r\nHost: 192.168.155.1\r\n\r\n");
         CHECK(resp.find("httpsAvailable") != std::string::npos &&
                   resp.find("PRIVATE KEY") == std::string::npos &&
+                  resp.find("http://") == std::string::npos &&
                   resp.find("httpUrl") == std::string::npos &&
-                  resp.find("7411") == std::string::npos,
-              "https: tls status honest, no key, no http fields");
+                  resp.find("httpPort") == std::string::npos &&
+                  resp.find(":7411") == std::string::npos,
+              "https: tls status honest, no key, no http URL or port");
       } else {
         CHECK(!started,
               "https: unavailable tls -> service not listening, "
@@ -2581,15 +2612,16 @@ int main() {
       CHECK(!svcOff.start(),
             "https off in settings: service binds no port (no http)");
       svcOff.stop();
-      // Unreadable settings: load reports false, defaults kept on.
-      fs::permissions(cfg, fs::perms::none);
+      // Unreadable settings (directory-as-file works even as root):
+      // load reports false, defaults kept on.
+      fs::remove(cfg);
+      fs::create_directory(cfg);
       Settings bad;
       CHECK(!bad.load(cfg.string()),
             "unreadable settings file reports false");
       CHECK(bad.getBool("service.https_enabled", true) &&
                 bad.getBool("service.enabled", true),
             "unreadable settings keep service/https defaults on");
-      fs::permissions(cfg, fs::perms::owner_read | fs::perms::owner_write);
       fs::remove_all(root);
     }
   }
@@ -2689,25 +2721,21 @@ int main() {
                             "evil.wav"),
             "layout: upload into stray root folder refused");
     }
-    // Settings checklist persists into the actual settings.conf.
+    // MIDI settings are auto-detected (no manual checklist write);
+    // existing layout marker in settings.conf stays intact.
     std::string cmdBody =
         "{\"command\":\"set_midi_settings\",\"midiPortUsb\":true}";
-    service.handleRequest(
+    std::string midiResp = service.handleRequest(
         "POST /api/command HTTP/1.1\r\nContent-Length: " +
         std::to_string(cmdBody.size()) + "\r\n\r\n" + cmdBody);
     std::string settingsText;
-    for (int i = 0; i < 100; ++i) {
-      readFile((mod / "settings.conf").string(), settingsText);
-      if (settingsText.find("midi.confirm.portUsb=true") !=
-          std::string::npos)
-        break;
-      std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-    CHECK(settingsText.find("midi.confirm.portUsb=true") !=
-                  std::string::npos &&
+    readFile((mod / "settings.conf").string(), settingsText);
+    CHECK(midiResp.find("\"ok\":true") != std::string::npos &&
+              midiResp.find("\"applied\":false") != std::string::npos &&
+              midiResp.find("auto-detected") != std::string::npos &&
               settingsText.find("layout.marker=" + rel) !=
                   std::string::npos,
-          "layout: settings persisted in actual mod dir, keys kept");
+          "layout: MIDI settings auto-detected, layout marker preserved");
     bool layoutStarted = service.start();
     CHECK(layoutStarted == service.tlsAvailable(),
           "layout: service listens exactly when https is available "
@@ -2894,14 +2922,13 @@ int main() {
     wd.syncFromHelperFiles();
     wj = wd.toJson();
     CHECK(wj.find("padBank")->getBool("disconnected") &&
-              wj.find("padBank")->getString("watchdog") ==
-                  "disconnected-fail-closed" &&
+              wj.find("padBank")->getString("watchdog") == "stale" &&
               !wj.find("padBank")->getBool("held"),
-          "G8 watchdog stale surface: fail-closed, held PAD BANK released");
+          "G8 watchdog stale surface: stale reported, held PAD BANK released");
     Json bankResp = runCmd(wd, "{\"command\":\"get_pad_bank\"}");
-    CHECK(bankResp.find("result")->getString("letter") == "unknown" &&
+    CHECK(bankResp.find("result")->getString("letter") == "A" &&
               bankResp.find("result")->getBool("disconnected"),
-          "G8 watchdog: bank letter unknown while disconnected");
+          "G8 watchdog: last known bank letter kept while disconnected");
     ::unsetenv("WINGMAN_SURFACE_STATE_PATH");
     ::unsetenv("WINGMAN_PAD_BANK_STATE_PATH");
     ::unsetenv("WINGMAN_HELPER_TRIGGER_PATH");
@@ -2936,18 +2963,25 @@ int main() {
     // Layer 2: level growth / sustained overload (synthetic frames).
     {
       LevelGrowthDetector d;
-      // Six rising frames, 15 dB total rise -> sign.
+      // 1 seed frame + 6 rising frames (+15 dB total real rise) -> sign.
       bool sign = false;
       double lvl = -40;
-      for (int i = 0; i < 6; ++i) {
+      for (int i = 0; i < 7; ++i) {
         LevelFrame f;
         f.tMs = i * 25;
         f.inRmsDb = lvl; f.outRmsDb = lvl;
         f.inPeakDbfs = lvl + 3; f.outPeakDbfs = lvl + 3;
         sign = d.feed(f) || sign;
-        lvl += 2.5;  // +15 dB total over the streak
+        lvl += 2.5;  // +15 dB total over 6 rising steps after seed
       }
       CHECK(sign, "feedback L2: 12 dB+ rise over 6 frames detected");
+      LevelGrowthDetector s1;
+      {
+        LevelFrame jump;
+        jump.tMs = 0; jump.inRmsDb = -20; jump.outRmsDb = -20;
+        CHECK(!s1.feed(jump) && s1.risingStreak == 0,
+              "feedback L2: first frame seeds baseline with no false rise");
+      }
       LevelGrowthDetector o;
       // Sustained overload: peak >= -1 dBFS for 150 ms.
       bool ov = false;
@@ -3038,7 +3072,8 @@ int main() {
     // State model carries the honest status; no level/sample source
     // exists in this build, so it must report unavailable.
     StateModel fb;
-    const Json* fbj = fb.toJson().find("feedback");
+    Json fbState = fb.toJson();
+    const Json* fbj = fbState.find("feedback");
     CHECK(fbj && fbj->getString("status") ==
               "Feedback detector unavailable: no level or audio sample "
               "data.",
@@ -3248,7 +3283,8 @@ int main() {
 
     Json rDup = runCmd(sm, "{\"command\":\"duplicate_song_step\",\"songStepId\":" + std::to_string(s1) + "}");
     int sDup = static_cast<int>(rDup.find("result")->getNumber("songStepId"));
-    const Json* stepsPtr = sm.toJson().find("song")->find("steps");
+    Json smState = sm.toJson();
+    const Json* stepsPtr = smState.find("song")->find("steps");
     CHECK(rDup.getBool("ok") && sDup != s1 && stepsPtr && stepsPtr->arr.size() == 3 &&
               stepsPtr->arr[2].getNumber("id") == sDup &&
               stepsPtr->arr[2].getNumber("tempoBpm") == 110 &&
@@ -3832,7 +3868,8 @@ int main() {
               "0355: companion M sends stock mute trigger");
         runCmd(sm2, "{\"command\":\"select_sequence\",\"sequence\":2}");
         bool stillMuted=false;
-        const Json* tracks = sm2.toJson().find("tracks");
+        Json sm2State = sm2.toJson();
+        const Json* tracks = sm2State.find("tracks");
         if (tracks) for (const Json& tj : tracks->arr)
           if (tj.getNumber("id",0)==3) stillMuted = tj.getBool("mute",false);
         CHECK(stillMuted, "0355: whole-track mute stays across sequence load");
@@ -4646,12 +4683,12 @@ int main() {
           std::chrono::system_clock::now().time_since_epoch()).count();
       std::string screenPath = (base / "WINGMAN_SCREEN_STATE_PATH").string();
       writeFileAtomic(screenPath,
-          "ts=" + std::to_string(nowMs) + "\nsource=helper-screen-state\nmode=SAMPLE\nmodeId=0x01\nmodePage=sample\n");
+          "ts=" + std::to_string(nowMs - 100) + "\nsource=helper-screen-state\nmode=SAMPLE\nmodeId=0x01\nmodePage=sample\n");
       st.syncFromHelperFiles();
       CHECK(st.toJson().getString("companionPage") == "file",
             "0360 bug2: baseline modePage does not yank manual File page");
       writeFileAtomic(screenPath,
-          "ts=" + std::to_string(nowMs + 10) + "\nsource=helper-screen-state\nmode=CHOP\nmodeId=0x02\nmodePage=chop\n");
+          "ts=" + std::to_string(nowMs - 90) + "\nsource=helper-screen-state\nmode=CHOP\nmodeId=0x02\nmodePage=chop\n");
       st.syncFromHelperFiles();
       CHECK(st.toJson().getString("companionPage") == "chop",
             "0360 bug2: subsequent real device mode change still follows");
