@@ -4087,7 +4087,7 @@ int main() {
     fs::path internal = base / "internal";
     fs::create_directories(mod);
     fs::create_directories(card / "Projects");
-    fs::create_directories(internal / "Projects");
+    fs::create_directories(internal / "MPC Documents");
     // Keep helper-file sync away from any live /tmp helper files.
     for (const char* env : {"WINGMAN_PAD_BANK_STATE_PATH",
                             "WINGMAN_POPUP_STATE_PATH",
@@ -4138,7 +4138,7 @@ int main() {
     };
     fs::path projA = card / "Projects" / "A.xpj";
     fs::path projB = card / "Projects" / "B.xpj";
-    fs::path projI = internal / "Projects" / "I.xpj";
+    fs::path projI = internal / "MPC Documents" / "I.xpj";
     writeProject(projA, 120, "Intro", 2, "Main Beat", 4);
     writeProject(projB, 130, "Bee", 1, "Cee", 3);
     writeProject(projI, 140, "Inn", 2, "Out", 2);
@@ -4755,10 +4755,10 @@ int main() {
       st.flushSongAutosave("0360-sidecar-name-test", true);
       StateModel stReload;
       stReload.configureSongPersistence(mod.string(), card.string(), internal.string());
-      CHECK(stReload.toJson().find("sequences")->arr[0].getString("name") == "Seq Alpha" &&
+      CHECK(stReload.toJson().find("sequences")->arr[0].getString("name") == "Sequence 01" &&
                 stReload.toJson().find("tracks")->arr.size() == 16 &&
                 stReload.toJson().find("tracks")->arr[0].getString("name") == "HipHop-Kit",
-            "0360 bug6: sidecar sequence name never overrides parsed project name");
+            "0361 explicit Wingman rename override displays, copied project name not stored");
 
       // Corrupt project clears previous sequences and logs failure reason.
       runCmd(stReload, "{\"command\":\"load_project\",\"confirm\":true,\"path\":\"" + projBad.string() + "\"}");
@@ -5143,6 +5143,8 @@ int main() {
     (void)svc61.state().applyCommand(pj(
         "{\"type\":\"set_row_label_mode\",\"mode\":\"A\"}"));
     // Item 13: sidecar omits copied sequence names and keeps explicit renames.
+    (void)svc61.state().applyCommand(pj(
+        "{\"type\":\"create_sequence\",\"name\":\"Seq Alpha\",\"bars\":4}"));
     (void)svc61.state().applyCommand(pj(
         "{\"type\":\"rename_sequence\",\"sequence\":1,\"name\":\"MyVerse\"}"));
     Json p3 = svc61.state().phase3ToJson();

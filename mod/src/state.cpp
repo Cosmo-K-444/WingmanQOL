@@ -4478,7 +4478,19 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
       error = "safety snapshot failed before multi-track stock save";
       sidecarWriteErr = error;
     } else if (!pendingSaveProject.empty()) {
-      sidecarOk = flushSongAutosave("save-project-diag", true, &sidecarWriteErr);
+      // Diagnostics only for stock save: no synthetic keys are sent and
+      // stock saved is never claimed. Sidecar adoption/flush beside the
+      // named project keeps first-save Song adoption working.
+      sidecarPathAttempted = pendingSaveProject + kSidecarExtension;
+      sidecarOk = bindSavedProject(pendingSaveProject,
+                                   "companion-save-project");
+      if (!sidecarOk) sidecarWriteErr = "sidecar write failed: " + sidecarPathAttempted;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        loadedProj = loadedProjectPath_;
+        folderWritable = isProjectFolderWritableUnlocked(loadedProj);
+        readOnlyDemo = isReadOnlyDemoProjectUnlocked(loadedProj);
+      }
     } else {
       sidecarOk = flushSongAutosave("save-project-unsaved", true, &sidecarWriteErr);
     }
