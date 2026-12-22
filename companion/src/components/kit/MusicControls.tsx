@@ -146,15 +146,17 @@ export function KitSongStepCard({
 
 export function KitArrangeLane({
   dimmed,
+  selected,
   controls,
   blocks,
 }: {
   dimmed?: boolean;
+  selected?: boolean;
   controls: ReactNode;
   blocks: ReactNode;
 }) {
   return (
-    <div className={`song-arr-lane${dimmed ? ' dimmed' : ''}`}>
+    <div className={`song-arr-lane${dimmed ? ' dimmed' : ''}${selected ? ' selected' : ''}`}>
       <div className="song-arr-ctl">{controls}</div>
       <div className="song-arr-blocks">{blocks}</div>
     </div>
@@ -205,22 +207,22 @@ export function KitArrangeBlock({
 }
 
 export function KitLoopBrace({
-  leftPct,
-  widthPct,
+  leftPx,
+  widthPx,
   label,
   className = '',
   onStartHandlePointerDown,
   onEndHandlePointerDown,
 }: {
-  leftPct: number;
-  widthPct: number;
+  leftPx: number;
+  widthPx: number;
   label: string;
   className?: string;
   onStartHandlePointerDown: React.PointerEventHandler<HTMLDivElement>;
   onEndHandlePointerDown: React.PointerEventHandler<HTMLDivElement>;
 }) {
   return (
-    <div className={`song-brace${className ? ` ${className}` : ''}`} style={{ left: `${leftPct}%`, width: `${widthPct}%` }}>
+    <div className={`song-brace${className ? ` ${className}` : ''}`} style={{ left: `${leftPx}px`, width: `${widthPx}px` }}>
       {label ? <span>{label}</span> : null}
       <div
         className="song-brace-handle start"
@@ -236,8 +238,8 @@ export function KitLoopBrace({
   );
 }
 
-export function KitPlayhead({ leftPct }: { leftPct: number }) {
-  return <div className="song-playhead" style={{ left: `${leftPct}%` }} aria-hidden />;
+export function KitPlayhead({ leftPx }: { leftPx: number }) {
+  return <div className="song-playhead" style={{ left: `${leftPx}px` }} aria-hidden />;
 }
 
 export function KitTimelineRuler({ children }: { children: ReactNode }) {

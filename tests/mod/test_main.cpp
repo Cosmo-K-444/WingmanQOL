@@ -4488,7 +4488,10 @@ int main() {
         "{\"data\":{\"masterTempo\":128.0,\"tracks\":["
         "{\"name\":\"Kit A\",\"volume\":0.9,\"pan\":0.5,\"mute\":false,"
         "\"program\":{\"type\":0,\"padNoteMap\":{\"noteForPad\":{\"value0\":36}},"
-        "\"drum\":{\"instruments\":[{\"layersv\":[{\"active\":true,\"sampleFile\":\"kick.wav\"}]}]}}}"
+        "\"drum\":{\"instruments\":[{\"layersv\":[{\"active\":true,\"sampleFile\":\"kick.wav\"}]}]}}},"
+        "{\"name\":\"Submix 1\",\"volume\":0.8,\"pan\":0.5,\"mute\":false},"
+        "{\"name\":\"Outputs 1/2\",\"volume\":0.8,\"pan\":0.5,\"mute\":false},"
+        "{\"name\":\"Outputs 3/4\",\"volume\":0.8,\"pan\":0.5,\"mute\":false}"
         "],\"sequences\":["
         "{\"key\":1,\"value\":{\"name\":\"Seq A02\",\"lengthBars\":4,\"bpm\":92.0,\"tempoEnable\":true,"
         "\"trackClipMaps\":[[{\"key\":\"Kit A\",\"value\":{\"eventList\":{\"events\":["
@@ -4528,6 +4531,9 @@ int main() {
               seqs->arr[1].find("trackNotes")->find("1")->arr.size() == 1 &&
               seqs->arr[1].find("trackNotes")->find("1")->arr[0].getNumber("velocity") == 0.75,
           "0357 trackClipMaps type=3 notes parsed per sequence with 0.0-1.0 velocity");
+    CHECK(j.find("tracks")->arr.size() == 1 &&
+              j.find("tracks")->arr[0].getString("name") == "Kit A",
+          "0358 real tracks only, Submix and Outputs are not tracks, no default empty lanes");
     CHECK(j.find("tracks")->arr[0].find("noteSamples")->find("36") != nullptr &&
               j.find("tracks")->arr[0].find("noteSamples")->getString("36").find("kick.wav") != std::string::npos,
           "0357 layersv sampleFile mapped to MIDI note via padNoteMap.noteForPad");
@@ -4548,6 +4554,13 @@ int main() {
     Json upd = runCmd(sm, "{\"command\":\"update_song_step\",\"songStepId\":" + std::to_string(s1) + ",\"color\":\"#00BFAF\"}");
     CHECK(upd.getBool("ok") && sm.toJson().find("song")->find("steps")->arr[0].getString("color") == "#00BFAF",
           "0357 update_song_step saves #rrggbb step colour");
+
+    // Sequence chooser can select other sequence beside seq 1 and persists.
+    Json seqUpd = runCmd(sm, "{\"command\":\"update_song_step\",\"songStepId\":" + std::to_string(s1) + ",\"sequence\":2}");
+    CHECK(seqUpd.getBool("ok") &&
+              sm.toJson().find("song")->find("steps")->arr[0].getNumber("sequence") == 2 &&
+              sm.toJson().find("sequences")->arr.size() == 2,
+          "0358 update_song_step selects sequence 2 beside seq 1, both sequences remain");
 
     // Fractional beat seek works.
     Json sk = runCmd(sm, "{\"command\":\"seek_song_playhead\",\"bar\":2.25}");

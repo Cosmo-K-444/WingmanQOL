@@ -51,27 +51,6 @@ export async function fetchScreenshot(base: string): Promise<string> {
   return URL.createObjectURL(await r.blob());
 }
 
-export interface ArrangePeakResponse {
-  ok: boolean;
-  status: 'ready' | 'pending' | 'missing' | 'unreadable';
-  path: string;
-  size: number;
-  mtimeNs: number;
-  sampleRate: number;
-  channels: number;
-  frames: number;
-  peaksPerSample: number;
-  maxCachedSamples: number;
-  maxQueueDepth: number;
-  peaks: number[];
-}
-
-export async function fetchArrangePeaks(base: string, relPath: string): Promise<ArrangePeakResponse> {
-  const r = await fetch(`${trim(base)}/api/arrange/peaks?path=${encodeURIComponent(relPath)}`);
-  if (!r.ok) throw new Error(`Arrange peak fetch failed (${r.status})`);
-  return await r.json() as ArrangePeakResponse;
-}
-
 export async function uploadFile(base: string, path: string, file: File): Promise<void> {
   const fd = new FormData(); fd.append('file', file);
   const r = await fetch(`${trim(base)}/api/upload?path=${encodeURIComponent(path)}`, { method: 'POST', body: fd });

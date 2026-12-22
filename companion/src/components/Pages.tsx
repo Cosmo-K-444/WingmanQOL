@@ -17,11 +17,12 @@ import {
   KitContextMenu,
   KitDialog,
   KitLoopBrace,
-  KitPlayhead,
   type ContextMenuItem,
 } from './kit';
-import { ArrangeLaneCanvas, useArrangePeakFetcher } from './ArrangeLaneCanvas';
+import { ArrangeLaneCells } from './ArrangeLaneCanvas';
 import { DEFAULT_TRACK_COLOR, contrastTextColor } from '../palette';
+import * as Timeline from '../vendor/daw-ui/react/timeline.parts';
+import { musicalGrid } from '../vendor/daw-ui/core/grid';
 
 const recObj = (v: unknown): Record<string, unknown> =>
   (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
@@ -29,18 +30,8 @@ const recObj = (v: unknown): Record<string, unknown> =>
 const SONG_CTL_WIDTH = 256;
 const MISSING_CHIP_MIN_PX = 48;
 
-function formatSubBarLabel(barIdx: number, sub: number, subdiv: 1 | 4 | 8): string {
-  const barNum = barIdx + 1;
-  if (subdiv === 1 || sub === 0) return String(barNum);
-  if (subdiv === 4) return `${barNum}.${sub + 1}`;
-  const beat = Math.floor(sub / 2) + 1;
-  const half = sub % 2 === 1;
-  return half ? `${barNum}.${beat}.3` : `${barNum}.${beat}`;
-}
-
 export function SongPanel() {
   const state = useStore((s) => s.state);
-  const unitUrl = useStore((s) => s.unitUrl);
   const addSongStepAtPlayhead = useStore((s) => s.addSongStepAtPlayhead);
   const duplicateSongStep = useStore((s) => s.duplicateSongStep);
   const removeSongStep = useStore((s) => s.removeSongStep);
@@ -55,13 +46,14 @@ export function SongPanel() {
   const setMutes = useStore((s) => s.setMutes);
   const setSolo = useStore((s) => s.setSolo);
   const setTrack = useStore((s) => s.setTrack);
+  const selectedTrack = useStore((s) => s.selectedTrack);
+  const selectTrack = useStore((s) => s.selectTrack);
 
   const song = state.song;
   const selected = song.find((x) => x.id === state.songSelected) ?? song[0];
 
-  const { totalBars, stepSpans, usedSeqIds } = useMemo(() => {
+  const { totalBars, stepSpans } = useMemo(() => {
     let offset = 0;
-    const used = new Set<number>();
     const spans = song.map((step) => {
       const seq = state.sequences.find((q) => q.id === step.sequence);
       const isMissing = Boolean(step.missingSequence || !seq);
@@ -69,21 +61,17 @@ export function SongPanel() {
       const stepBars = seqBars * step.repeats;
       const startBar = offset;
       offset += stepBars;
-      if (seq && !isMissing) used.add(seq.id);
       return { step, seq, isMissing, seqBars, stepBars, startBar };
     });
-    return { totalBars: offset, stepSpans: spans, usedSeqIds: used };
+    return { totalBars: offset, stepSpans: spans };
   }, [song, state.sequences]);
 
   const tracks = state.tracks.slice(0, 16);
-  const projectKey = state.loadedProjectPath || state.projectFingerprint || 'unsaved';
-  const peakVersion = useArrangePeakFetcher(unitUrl, projectKey, tracks, state.sequences, usedSeqIds);
 
   // Independent Companion zoom: 2 to 64 bars across (device stays 4, 8, 16, 32).
   const [barsAcross, setBarsAcross] = useState<number>(16);
   const scrollWrapRef = useRef<HTMLDivElement | null>(null);
   const [viewportWidth, setViewportWidth] = useState<number>(720);
-  const [scrollLeft, setScrollLeft] = useState<number>(0);
 
   useEffect(() => {
     const el = scrollWrapRef.current;
@@ -99,10 +87,11 @@ export function SongPanel() {
   }, []);
 
   const pxPerBar = Math.max(6, viewportWidth / Math.max(2, Math.min(64, barsAcross)));
-  const timelineWidthPx = Math.max(viewportWidth, Math.round(totalBars * pxPerBar));
+  const timelineWidthPx = Math.max(1, Math.round(totalBars * pxPerBar));
+  // daw-ui Timeline in beats unit: musicalGrid bpm 60 means 1 beat = 1 unit,
+  // bar 1 beat 1 at time 0, labels 1, 1.2, 2, ... Tempo changes do not move view.
+  const timelineGrid = useMemo(() => musicalGrid({ bpm: 60, beatsPerBar: 4, divisions: 1 }), []);
 
-  // Dynamic bar number row subdivisions based on visible bars/px.
-  const subdiv: 1 | 4 | 8 = pxPerBar >= 180 ? 8 : pxPerBar >= 76 ? 4 : 1;
 
   // Context menu state (step menu OR arrange cell menu)
   const [menu, setMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
@@ -217,8 +206,24 @@ export function SongPanel() {
   const effectiveBraceLen = totalBars > 0
     ? (rawBraceLen > 0 ? Math.min(rawBraceLen, totalBars - effectiveBraceStart) : totalBars - effectiveBraceStart)
     : 0;
-  const braceStartPct = totalBars > 0 ? (effectiveBraceStart / totalBars) * 100 : 0;
-  const braceWidthPct = totalBars > 0 ? (effectiveBraceLen / totalBars) * 100 : 0;
+  const braceLeftPx = Math.round(effectiveBraceStart * pxPerBar);
+  const braceWidthPx = Math.max(2, Math.round(effectiveBraceLen * pxPerBar));
+  // Exact snap targets: every step start/end plus every bar boundary.
+  const snapBoundaries = useMemo(() => {
+    const pts = new Set<number>();
+    for (let b = 0; b <= totalBars; b++) pts.add(b);
+    for (const sp of stepSpans) { pts.add(sp.startBar); pts.add(sp.startBar + sp.stepBars); }
+    return [...pts].sort((a, b) => a - b);
+  }, [totalBars, stepSpans]);
+  const snapToBoundary = (barFloat: number) => {
+    let best = Math.round(barFloat);
+    let bestDist = Math.abs(barFloat - best);
+    for (const pt of snapBoundaries) {
+      const d = Math.abs(barFloat - pt);
+      if (d < bestDist) { best = pt; bestDist = d; }
+    }
+    return best;
+  };
 
   const startBraceDrag = (edge: 'start' | 'end') => (e: React.PointerEvent<HTMLDivElement>) => {
     if (totalBars <= 0) return;
@@ -231,8 +236,8 @@ export function SongPanel() {
       const el = braceTrackRef.current;
       if (!el) return;
       const rect = el.getBoundingClientRect();
-      const frac = rect.width > 0 ? Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width)) : 0;
-      const bar = Math.round(frac * totalBars);
+      const barFloat = pxPerBar > 0 ? Math.max(0, Math.min(totalBars, (ev.clientX - rect.left) / pxPerBar)) : 0;
+      const bar = snapToBoundary(barFloat);
       if (edge === 'start') {
         const nextStart = Math.max(0, Math.min(end0 - 1, bar));
         setBraceDraft({ start: nextStart, length: end0 - nextStart });
@@ -308,10 +313,6 @@ export function SongPanel() {
     return () => cancelAnimationFrame(raf);
   }, [state.songPlaying, state.transport.bpm, state.songLoopEnabled, totalBars, stepSpans, effectiveBraceStart, effectiveBraceLen]);
 
-  const playheadLeftPx = totalBars > 0
-    ? Math.max(0, Math.min(totalBars * pxPerBar, displayBar * pxPerBar))
-    : 0;
-
   // Ctrl+wheel zooms centred on playhead; plain wheel scrolls normally.
   const applyZoom = (nextBarsAcross: number) => {
     const clamped = Math.max(2, Math.min(64, Math.round(nextBarsAcross)));
@@ -324,35 +325,26 @@ export function SongPanel() {
       const targetLeft = Math.max(0, playBar * nextPxPerBar - viewportWidth / 2);
       window.requestAnimationFrame(() => {
         el.scrollLeft = targetLeft;
-        setScrollLeft(el.scrollLeft);
       });
     }
   };
 
-  // Visible bar ticks (start at bar 0 in timeline area only, include final right edge).
-  const barTicks = useMemo(() => {
-    const ticks: { leftPx: number; label: string; isBar: boolean; isEnd?: boolean }[] = [];
-    if (totalBars <= 0) return ticks;
-    const visStart = Math.max(0, Math.floor(scrollLeft / pxPerBar) - 1);
-    const visEnd = Math.min(totalBars, Math.ceil((scrollLeft + viewportWidth) / pxPerBar) + 1);
-    for (let b = visStart; b < visEnd; b++) {
-      for (let sub = 0; sub < subdiv; sub++) {
-        const barVal = b + sub / subdiv;
-        ticks.push({
-          leftPx: Math.round(barVal * pxPerBar),
-          label: formatSubBarLabel(b, sub, subdiv),
-          isBar: sub === 0,
-        });
-      }
-    }
-    ticks.push({
-      leftPx: Math.round(totalBars * pxPerBar),
-      label: String(totalBars + 1),
-      isBar: true,
-      isEnd: true,
-    });
-    return ticks;
-  }, [totalBars, pxPerBar, scrollLeft, viewportWidth, subdiv]);
+  const applyZoomRef = useRef(applyZoom);
+  applyZoomRef.current = applyZoom;
+  const barsAcrossRef = useRef(barsAcross);
+  barsAcrossRef.current = barsAcross;
+  useEffect(() => {
+    const el = scrollWrapRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      const delta = e.deltaY > 0 ? 2 : -2;
+      applyZoomRef.current(barsAcrossRef.current + delta);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
 
   return (
     <div className="song-page">
@@ -412,14 +404,6 @@ export function SongPanel() {
         <div
           ref={scrollWrapRef}
           className="song-arr-wrap"
-          onScroll={(e) => setScrollLeft(e.currentTarget.scrollLeft)}
-          onWheel={(e) => {
-            if (e.ctrlKey) {
-              e.preventDefault();
-              const delta = e.deltaY > 0 ? 2 : -2;
-              applyZoom(barsAcross + delta);
-            }
-          }}
         >
           <div className="song-arr-inner" style={{ width: `${SONG_CTL_WIDTH + timelineWidthPx}px` }}>
             {/* Loop brace row: green when Loop on, grey when Loop off, no overlapped text */}
@@ -428,8 +412,8 @@ export function SongPanel() {
               <div ref={braceTrackRef} className="song-brace-track" style={{ width: `${timelineWidthPx}px` }}>
                 {totalBars > 0 && (
                   <KitLoopBrace
-                    leftPct={braceStartPct}
-                    widthPct={braceWidthPct}
+                    leftPx={braceLeftPx}
+                    widthPx={braceWidthPx}
                     label=""
                     className={state.songLoopEnabled ? 'on' : 'off'}
                     onStartHandlePointerDown={startBraceDrag('start')}
@@ -531,42 +515,22 @@ export function SongPanel() {
                   seekSongPlayhead(beatSnapped);
                 }}
               >
-                {barTicks.map((t, i) => (
-                  <span
-                    key={`${t.leftPx}-${i}`}
-                    className={`song-bar-tick${t.isBar ? ' bar' : ' sub'}${t.isEnd ? ' end' : ''}`}
-                    style={{ left: `${t.leftPx}px` }}
-                  >
-                    {t.label}
-                  </span>
-                ))}
+                {totalBars > 0 && (
+                  <Timeline.Root start={0} end={totalBars * 4} className="song-daw-ruler-root" style={{ width: `${timelineWidthPx}px`, height: '22px' }}>
+                    <Timeline.Ruler grid={timelineGrid} spacing={pxPerBar >= 56 ? Math.max(12, pxPerBar / 4) : Math.max(24, pxPerBar)} className="song-daw-ruler" />
+                  </Timeline.Root>
+                )}
               </div>
             </div>
 
             <div className="song-arr-lanes-box">
-              {/* Static grid lines inside timeline area only (bar 0 through final right edge) */}
               {totalBars > 0 && (
-                <div className="song-arr-row" style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 0 }}>
-                  <div />
-                  <div className="song-arr-grid-lines" style={{ width: `${timelineWidthPx}px` }}>
-                    {barTicks.map((t, i) => (
-                      <div
-                        key={`gl-${t.leftPx}-${i}`}
-                        className={`song-arr-grid-line${t.isBar ? ' bar' : ''}`}
-                        style={{ left: `${t.leftPx}px` }}
-                      />
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Moving playhead overlay separated from static lane canvases */}
-              {totalBars > 0 && (
-                <div className="song-arr-row" style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 4 }}>
-                  <div />
-                  <div style={{ position: 'relative', width: `${timelineWidthPx}px` }}>
-                    <KitPlayhead leftPct={(playheadLeftPx / timelineWidthPx) * 100} />
-                  </div>
+                <div style={{ position: 'absolute', top: 0, bottom: 0, left: `${SONG_CTL_WIDTH}px`, width: `${timelineWidthPx}px`, pointerEvents: 'none', zIndex: 0 }}>
+                  <Timeline.Root start={0} end={totalBars * 4} position={displayBar * 4} style={{ width: `${timelineWidthPx}px`, height: '100%' }}>
+                    <Timeline.Grid grid={timelineGrid} spacing={6} className="song-daw-grid-beat" />
+                    <Timeline.Grid grid={timelineGrid} spacing={Math.max(12, pxPerBar)} className="song-daw-grid-bar" />
+                    <Timeline.Playhead className="song-daw-playhead" />
+                  </Timeline.Root>
                 </div>
               )}
 
@@ -576,11 +540,19 @@ export function SongPanel() {
                   <KitArrangeLane
                     key={t.id}
                     dimmed={t.mute}
+                    selected={t.id === selectedTrack}
                     controls={
                       <>
-                        <span className="song-track-name" title={`${t.id}. ${t.name}`}>
+                        <button
+                          type="button"
+                          className="song-track-name song-track-select"
+                          title={`${t.id}. ${t.name}`}
+                          aria-pressed={t.id === selectedTrack}
+                          aria-label={`Select track ${t.id} ${t.name}`}
+                          onClick={() => selectTrack(t.id)}
+                        >
                           <span className="n">{t.id}</span>{t.name}
-                        </span>
+                        </button>
                         <button
                           type="button"
                           className={`song-ms-btn${t.mute ? ' m-on' : ''}`}
@@ -619,18 +591,15 @@ export function SongPanel() {
                       </>
                     }
                     blocks={
-                      <ArrangeLaneCanvas
-                        projectKey={projectKey}
+                      <ArrangeLaneCells
                         track={t}
                         stepSpans={stepSpans}
                         totalBars={totalBars}
                         pxPerBar={pxPerBar}
-                        scrollLeft={scrollLeft}
-                        viewportWidth={viewportWidth}
                         selectedStepId={selected?.id}
                         playingStepId={state.songPlaying ? state.songCurrent : undefined}
-                        peakVersion={peakVersion}
                         onSelectCell={(hit) => {
+                          selectTrack(t.id);
                           selectSongStep(hit.stepId);
                           seekSongPlayhead(Math.round(hit.barFloat * 4) / 4);
                         }}
@@ -802,8 +771,8 @@ export function PadFxPanel() {
 }
 
 export function SampleSelectPanel() {
-  const unitUrl = useStore((s) => s.unitUrl);
   const state = useStore((s) => s.state);
+  const unitUrl = useStore((s) => s.unitUrl);
   const command = useStore((s) => s.command);
   const remoteTap = useStore((s) => s.remoteTap);
   const note = useStore((s) => s.note);
@@ -1181,8 +1150,8 @@ function isProtectedSystemFolder(name: string, parentPath: string): boolean {
 }
 
 export function FilePanel() {
-  const unitUrl = useStore((s) => s.unitUrl);
   const state = useStore((s) => s.state);
+  const unitUrl = useStore((s) => s.unitUrl);
   const command = useStore((s) => s.command);
   const note = useStore((s) => s.note);
   const [tab, setTab] = useState<'card' | 'internal'>('card');
@@ -1481,8 +1450,8 @@ export function FilePanel() {
 }
 
 export function DebugBlackBoxPanel() {
-  const unitUrl = useStore((s) => s.unitUrl);
   const state = useStore((s) => s.state);
+  const unitUrl = useStore((s) => s.unitUrl);
   const helperStatus = useStore((s) => s.helperStatus);
   const [unitBb, setUnitBb] = useState<Record<string, unknown> | null>(null);
   const [, force] = useState(0);

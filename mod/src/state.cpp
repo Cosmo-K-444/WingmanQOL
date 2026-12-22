@@ -1823,9 +1823,60 @@ bool StateModel::readFromSidecar(const Sidecar& sidecar, std::string* error) {
   const Json* fpVal = sidecar.doc().find("projectFingerprint");
   std::string sidecarFp = (fpVal && fpVal->isString()) ? fpVal->str : "";
 
+  // 0.3.58 bugs 2, 7, 11: project file is truth for real tracks and
+  // sequences. Sidecar phase2/phase3 must not replace them with stale
+  // Submix/Outputs/default lanes or a single stale sequence. Capture
+  // project tracks/sequences first, then merge sidecar colours, mutes
+  // and sequence mutes/solos back by id. Sidecar Song steps still win.
+  std::vector<TrackState> projectTracks;
+  std::vector<SequenceState> projectSequences;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!loadedProjectPath_.empty()) {
+      projectTracks = tracks_;
+      projectSequences = sequences_;
+    }
+  }
   if (phase2 && !loadPhase2Json(*phase2, error)) return false;
   if (phase3 && !loadPhase3Json(*phase3, error)) return false;
   if (w36 && !loadWingman0336Json(*w36, error)) return false;
+  if (!projectTracks.empty() || !projectSequences.empty()) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!projectTracks.empty()) {
+      for (TrackState& pt : projectTracks) {
+        for (const TrackState& st : tracks_) {
+          if (st.id == pt.id || (!st.name.empty() && st.name == pt.name)) {
+            if (!st.color.empty()) pt.color = st.color;
+            pt.mute = st.mute;
+            pt.solo = st.solo;
+            break;
+          }
+        }
+      }
+      tracks_ = std::move(projectTracks);
+      if (!findTrack(selectedTrack_)) selectedTrack_ = tracks_.front().id;
+    }
+    if (!projectSequences.empty()) {
+      bool fingerprintMatches = !sidecarFp.empty() && sidecarFp == expectedFp;
+      for (SequenceState& ps : projectSequences) {
+        for (const SequenceState& ss : sequences_) {
+          if (ss.id == ps.id) {
+            // Matching fingerprint: sidecar name is a Wingman rename.
+            // Mismatch or missing: project sequence names are truth.
+            if (fingerprintMatches && !ss.name.empty()) ps.name = ss.name;
+            ps.mutes = ss.mutes;
+            ps.solos = ss.solos;
+            break;
+          }
+        }
+      }
+      sequences_ = std::move(projectSequences);
+      if (!findSequence(sequence_)) {
+        sequence_ = sequences_.front().id;
+        sequenceBars_ = sequences_.front().bars;
+      }
+    }
+  }
 
   std::string status;
   {
@@ -2526,19 +2577,28 @@ bool StateModel::loadProjectFromFileUnlocked(const std::string& path) {
       std::string dataDirRel = xp.stem().string() + "_[ProjectData]";
       std::string cardRootPrefix = persistenceCardRoot_;
       if (!cardRootPrefix.empty() && cardRootPrefix.back() != '/') cardRootPrefix.push_back('/');
+      // 0.3.58 bug 2: real project tracks only. Submix and Outputs
+      // entries in data.tracks are mixer/output buses, not tracks.
+      // Parsed tracks replace the default Track 1-16 list, so empty
+      // default lanes with names but no tracks do not remain.
+      std::vector<TrackState> parsedTracks;
+      std::map<std::string, std::string> savedTrackColors;
+      for (const TrackState& old : tracks_)
+        if (!old.name.empty() && !old.color.empty())
+          savedTrackColors[old.name] = old.color;
       int tid = 1;
       for (const Json& tj : trArr->arr) {
         if (!tj.isObject() || tid > kMaxTracks) break;
         std::string tname = tj.getString("name", "");
-        TrackState* ts = findTrack(tid);
-        if (!ts) {
-          TrackState nt;
-          nt.id = tid;
-          nt.name = tname.empty() ? ("Track " + std::to_string(tid)) : tname;
-          nt.color = "#FF3636";
-          tracks_.push_back(std::move(nt));
-          ts = &tracks_.back();
-        }
+        if (tname.rfind("Submix", 0) == 0 || tname.rfind("Outputs", 0) == 0)
+          continue;
+        TrackState nt;
+        nt.id = tid;
+        nt.name = tname.empty() ? ("Track " + std::to_string(tid)) : tname;
+        auto colorIt = savedTrackColors.find(nt.name);
+        nt.color = colorIt != savedTrackColors.end() ? colorIt->second : "#FF3636";
+        parsedTracks.push_back(std::move(nt));
+        TrackState* ts = &parsedTracks.back();
         if (!tname.empty()) {
           ts->name = tname;
           trackNameToId[tname] = tid;
@@ -2591,6 +2651,12 @@ bool StateModel::loadProjectFromFileUnlocked(const std::string& path) {
         if (!firstSamplePath.empty()) ts->sample = firstSamplePath;
         ++tid;
       }
+      if (!parsedTracks.empty()) {
+        tracks_ = std::move(parsedTracks);
+        if (!findTrack(selectedTrack_)) selectedTrack_ = tracks_.front().id;
+        if (!findTrack(songOverlaySelectedTrack_))
+          songOverlaySelectedTrack_ = tracks_.front().id;
+      }
     }
   }
 
@@ -2615,6 +2681,22 @@ bool StateModel::loadProjectFromFileUnlocked(const std::string& path) {
           else
             seq.id = static_cast<int>(i) + 1;
           seq.id = std::max(1, std::min(128, seq.id));
+          // 0.3.58 bugs 7, 11: guarantee unique sequence ids. Duplicate
+          // ids collapse Inspector chooser options to sequence 1.
+          for (const SequenceState& other : parsedSeqs) {
+            if (other.id == seq.id) {
+              int fallbackId = static_cast<int>(i) + 1;
+              bool taken = true;
+              while (taken && fallbackId <= 128) {
+                taken = false;
+                for (const SequenceState& o2 : parsedSeqs)
+                  if (o2.id == fallbackId) taken = true;
+                if (taken) ++fallbackId;
+              }
+              seq.id = std::max(1, std::min(128, fallbackId));
+              break;
+            }
+          }
           maxId = std::max(maxId, seq.id);
           seq.name = sObj.getString("name", "Sequence " + std::to_string(seq.id));
           if (seq.name.empty()) seq.name = "Sequence " + std::to_string(seq.id);

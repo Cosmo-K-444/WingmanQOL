@@ -2065,6 +2065,17 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
       }
       SongStep& step = *it;
       int64_t v = 0;
+      // Validate sequence before mutating repeats, so a rejected
+      // command changes nothing.
+      int64_t newSequence = step.sequence;
+      if (cmd.has("sequence")) {
+        if (!intField(cmd, "sequence", v) || !findSequence(static_cast<int>(v))) {
+          ok = false;
+          error = "unknown sequence id";
+          return true;
+        }
+        newSequence = v;
+      }
       if (cmd.has("repeats")) {
         if (!intField(cmd, "repeats", v) || v < 1 || v > 64) {
           ok = false;
@@ -2073,14 +2084,7 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
         }
         step.repeats = static_cast<int>(v);
       }
-      if (cmd.has("sequence")) {
-        if (!intField(cmd, "sequence", v) || !findSequence(static_cast<int>(v))) {
-          ok = false;
-          error = "unknown sequence id";
-          return true;
-        }
-        step.sequence = static_cast<int>(v);
-      }
+      step.sequence = static_cast<int>(newSequence);
       if (cmd.has("toggleCellMuteTrack")) {
         if (!intField(cmd, "toggleCellMuteTrack", v) || v < 1 || v > kMaxTracks) {
           ok = false;

@@ -68,7 +68,7 @@ export function KitBadge({
 }
 
 export function KitBanner({
-  tone = 'ok',
+  tone = 'warn',
   children,
   onDismiss,
   className = '',
@@ -78,6 +78,7 @@ export function KitBanner({
   onDismiss?: () => void;
   className?: string;
 }) {
+  if (tone === 'ok') return null;
   return (
     <div className={`applied-banner ${tone} ${className}`.trim()} role="status" aria-live="polite">
       <span>{children}</span>

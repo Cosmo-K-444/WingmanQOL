@@ -20,9 +20,9 @@ function useSequenceSteps() {
 export function AppliedBanner() {
   const result = useStore((s) => s.lastResult);
   const dismiss = useStore((s) => s.dismissResult);
-  if (!result) return null;
-  const kind = result.ok ? 'ok' : 'error';
-  const headline = result.ok ? `Sent: ${result.command}` : `Failed: ${result.command}`;
+  if (!result || result.ok) return null;
+  const kind = 'error';
+  const headline = `Failed: ${result.command}`;
   const detail = [result.error ?? result.reason, result.warning].filter(Boolean).join(' ');
   return (
     <div className={`applied-banner ${kind}`} role="status" aria-live="polite">

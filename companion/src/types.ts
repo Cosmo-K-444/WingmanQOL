@@ -613,16 +613,19 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
         : structuredClone(fb?.automation ?? []),
     };
   };
-  // Keep the service's track order (duplicates insert after their source),
-  // then pad up to the 16-track exploded view.
+  // Keep the service's track order. 0.3.58 bug 2: real tracks only,
+  // do not pad empty Track 5-16 lanes when service sends real tracks.
+  // Pad to 16 only when no tracks were sent at all (mock/fallback).
   const tracks: Track[] = [];
   const seen = new Set<number>();
   for (const t of rawTracks) {
     const id = Math.round(num(t.id, 0));
     if (id >= 1 && !seen.has(id)) { seen.add(id); tracks.push(normTrack(t, id)); }
   }
-  for (let id = 1; id <= 16; id++) {
-    if (!seen.has(id)) { seen.add(id); tracks.push(normTrack({}, id)); }
+  if (tracks.length === 0) {
+    for (let id = 1; id <= 16; id++) {
+      if (!seen.has(id)) { seen.add(id); tracks.push(normTrack({}, id)); }
+    }
   }
 
   const pads: Pad[] = Array.from({ length: 16 }, (_, i) => {
