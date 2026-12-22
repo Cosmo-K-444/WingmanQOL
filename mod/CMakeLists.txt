@@ -24,6 +24,7 @@ add_library(wingman_core STATIC
   src/media_ops.cpp
   src/wingman0336.cpp
   src/server.cpp
+  src/network.cpp
   src/midi.cpp
   src/remote_screen.cpp
   src/song_overlay.cpp

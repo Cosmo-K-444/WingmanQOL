@@ -1,6 +1,7 @@
 // WingmanQOL 0.3.36: Real audio probe/WAV DSP, Expansion/Kit/Keygroup/XPN/SXQ
 // inspection, and DFOS-style Trash / File / Snapshot / CrashDump operations.
 #include "wingman/wingman.hpp"
+#include "wingman/network.hpp"
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -9,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <dlfcn.h>
 #include <filesystem>
 #include <fstream>
@@ -281,6 +283,7 @@ struct ZipEntry {
   uint32_t compSize = 0;
   uint32_t uncompSize = 0;
   uint32_t localHeaderOffset = 0;
+  int64_t modified = 0;  // DOS date/time from central directory, epoch s
 };
 
 bool parseZipCentralDir(const std::string& bytes, std::vector<ZipEntry>& entries, std::string& error) {
@@ -306,6 +309,19 @@ bool parseZipCentralDir(const std::string& bytes, std::vector<ZipEntry>& entries
     }
     ZipEntry ze;
     ze.method = u16le(p + pos + 10);
+    {
+      uint16_t dosTime = u16le(p + pos + 12);
+      uint16_t dosDate = u16le(p + pos + 14);
+      struct tm tmv {};
+      tmv.tm_year = ((dosDate >> 9) & 0x7f) + 80;
+      tmv.tm_mon = ((dosDate >> 5) & 0x0f) - 1;
+      tmv.tm_mday = dosDate & 0x1f;
+      tmv.tm_hour = (dosTime >> 11) & 0x1f;
+      tmv.tm_min = (dosTime >> 5) & 0x3f;
+      tmv.tm_sec = (dosTime & 0x1f) * 2;
+      if (tmv.tm_mon >= 0 && tmv.tm_mday >= 1)
+        ze.modified = static_cast<int64_t>(timegm(&tmv));
+    }
     ze.compSize = u32le(p + pos + 20);
     ze.uncompSize = u32le(p + pos + 24);
     uint16_t nameLen = u16le(p + pos + 28);
@@ -784,6 +800,8 @@ Json listXpnEntries(const std::string& absPath, const std::string& relPath) {
     e.set("name", Json::makeString(ze.name));
     e.set("size", Json::makeNumber(static_cast<double>(ze.uncompSize)));
     e.set("method", Json::makeNumber(ze.method));
+    e.set("directory", Json::makeBool(!ze.name.empty() && ze.name.back() == '/'));
+    e.set("modified", Json::makeNumber(static_cast<double>(ze.modified)));
     arr.arr.push_back(e);
   }
   out.set("ok", Json::makeBool(true));
@@ -1131,10 +1149,10 @@ Json listSnapshots(const PathGuard& card) {
   std::error_code ec;
   if (fs::is_directory(dir, ec)) {
     for (auto& e : fs::directory_iterator(dir, ec)) {
-      Json s = Json::makeObject();
-      s.set("name", Json::makeString(e.path().filename().string()));
-      s.set("directory", Json::makeBool(e.is_directory(ec)));
-      snaps.arr.push_back(s);
+      snaps.arr.push_back(network::entryJson(
+          e.path().filename().string(), e.is_directory(ec),
+          e.is_regular_file(ec) ? e.file_size(ec) : 0,
+          network::fileModifiedEpoch(e.path().string())));
     }
   }
   out.set("ok", Json::makeBool(true));

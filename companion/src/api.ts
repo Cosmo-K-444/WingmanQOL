@@ -79,20 +79,27 @@ export async function downloadFileBytes(base: string, path: string): Promise<Arr
 }
 
 /** One directory listing from the unit card / internal memory. */
-export interface UnitFileEntry { name: string; directory: boolean; size: number; }
-export async function listFiles(base: string, path: string): Promise<UnitFileEntry[]> {
-  const r = await fetch(`${trim(base)}/api/files?path=${encodeURIComponent(path)}`);
-  if (!r.ok) throw new Error(`File list failed (${r.status})`);
-  const body = await r.json() as { entries?: unknown };
-  const entries = Array.isArray(body.entries) ? body.entries : [];
-  return entries.map((e) => {
+export interface UnitFileEntry {
+  name: string; directory: boolean; size: number;
+  /** Modified time, epoch seconds. Service adds it in 0.3.59; absent on older listings. */
+  modified?: number;
+}
+
+const mapUnitEntries = (entries: unknown): UnitFileEntry[] =>
+  (Array.isArray(entries) ? entries : []).map((e) => {
     const rec = (e ?? {}) as Record<string, unknown>;
     return {
       name: typeof rec.name === 'string' ? rec.name : '',
       directory: rec.directory === true,
       size: typeof rec.size === 'number' ? rec.size : 0,
+      modified: typeof rec.modified === 'number' && rec.modified > 0 ? rec.modified : undefined,
     };
   }).filter((e) => e.name !== '');
+export async function listFiles(base: string, path: string): Promise<UnitFileEntry[]> {
+  const r = await fetch(`${trim(base)}/api/files?path=${encodeURIComponent(path)}`);
+  if (!r.ok) throw new Error(`File list failed (${r.status})`);
+  const body = await r.json() as { entries?: unknown };
+  return mapUnitEntries(body.entries);
 }
 
 /** 0.3.35: one directory listing from the internal /data user area.
@@ -106,15 +113,7 @@ export async function listInternalFiles(base: string, path: string): Promise<Uni
       ? body.error
       : `Internal file list failed (${r.status})`);
   }
-  const entries = Array.isArray(body.entries) ? body.entries : [];
-  return entries.map((e) => {
-    const rec = (e ?? {}) as Record<string, unknown>;
-    return {
-      name: typeof rec.name === 'string' ? rec.name : '',
-      directory: rec.directory === true,
-      size: typeof rec.size === 'number' ? rec.size : 0,
-    };
-  }).filter((e) => e.name !== '');
+  return mapUnitEntries(body.entries);
 }
 
 export interface MirrorBatch {
@@ -223,3 +222,92 @@ export const fetchDebugBlackBox = (base: string) => getJson(base, '/api/debug/bl
 
 export const requestSafeServiceRestart = (base: string) =>
   postJson(base, '/api/debug/restart', { confirm: true });
+
+// ---- 0.3.59 upload with progress + SMB/AFP network browsing ----
+
+/** Upload one file's raw bytes with progress + cancel (XMLHttpRequest,
+ * since fetch cannot report upload progress). Same endpoint as
+ * uploadRawBytes; `root` tells the service card vs internal. */
+export function uploadFileWithProgress(
+  base: string, root: 'card' | 'internal', path: string, file: File | Blob,
+  onProgress: (sentBytes: number, totalBytes: number) => void,
+): { promise: Promise<void>; abort: () => void } {
+  const xhr = new XMLHttpRequest();
+  const promise = new Promise<void>((resolve, reject) => {
+    xhr.open('POST',
+      `${trim(base)}/api/files/upload?path=${encodeURIComponent(path)}&root=${encodeURIComponent(root)}&importFolder=true`);
+    xhr.upload.onprogress = (ev) => { if (ev.lengthComputable) onProgress(ev.loaded, ev.total); };
+    xhr.onload = () => {
+      let data: Record<string, unknown> = {};
+      try { data = JSON.parse(xhr.responseText) as Record<string, unknown>; } catch { /* non-JSON */ }
+      if (xhr.status >= 200 && xhr.status < 300 && data.ok !== false) resolve();
+      else reject(new Error(typeof data.error === 'string' ? data.error : `Upload failed (${xhr.status})`));
+    };
+    xhr.onerror = () => reject(new Error('Upload failed (network error)'));
+    xhr.onabort = () => reject(new Error('Upload cancelled'));
+    xhr.send(file);
+  });
+  return { promise, abort: () => xhr.abort() };
+}
+
+export type NetworkProtocol = 'smb' | 'afp';
+
+export interface DiscoveredServer { name: string; host: string; protocol: NetworkProtocol; }
+export interface SavedNetworkServer {
+  id: string; protocol: NetworkProtocol; name: string; host: string;
+  share: string; username: string; hasPassword: boolean;
+}
+
+/** Discover SMB/AFP servers on the local network (service-side scan). */
+export async function discoverNetworkServers(base: string, protocol: NetworkProtocol): Promise<DiscoveredServer[]> {
+  const data = await getJson(base, `/api/network/discover?protocol=${encodeURIComponent(protocol)}`);
+  const servers = Array.isArray(data.servers) ? data.servers : [];
+  return servers.map((v) => {
+    const r = (v ?? {}) as Record<string, unknown>;
+    return {
+      name: typeof r.name === 'string' ? r.name : '',
+      host: typeof r.host === 'string' ? r.host : '',
+      protocol: r.protocol === 'afp' ? 'afp' as const : 'smb' as const,
+    };
+  }).filter((v) => v.host !== '');
+}
+
+export async function listNetworkServers(base: string): Promise<SavedNetworkServer[]> {
+  const data = await getJson(base, '/api/network/servers');
+  const servers = Array.isArray(data.servers) ? data.servers : [];
+  return servers.map((v) => {
+    const r = (v ?? {}) as Record<string, unknown>;
+    return {
+      id: typeof r.id === 'string' ? r.id : String(r.id ?? ''),
+      protocol: r.protocol === 'afp' ? 'afp' as const : 'smb' as const,
+      name: typeof r.name === 'string' ? r.name : '',
+      host: typeof r.host === 'string' ? r.host : '',
+      share: typeof r.share === 'string' ? r.share : '',
+      username: typeof r.username === 'string' ? r.username : '',
+      hasPassword: r.hasPassword === true,
+    };
+  }).filter((v) => v.id !== '');
+}
+
+/** Save a server on the unit. The password goes only to this endpoint;
+ * it is never logged or kept in browser storage by the companion. */
+export const saveNetworkServer = (
+  base: string,
+  server: { protocol: NetworkProtocol; name: string; host: string; share: string; username: string; password: string },
+) => postJson(base, '/api/network/servers', { ...server });
+
+export const deleteNetworkServer = (base: string, id: string) =>
+  postJson(base, '/api/network/servers/delete', { id });
+
+export async function listNetworkFiles(base: string, serverId: string, path: string): Promise<UnitFileEntry[]> {
+  const data = await getJson(base,
+    `/api/network/list?serverId=${encodeURIComponent(serverId)}&path=${encodeURIComponent(path)}`);
+  return mapUnitEntries(data.entries);
+}
+
+export const networkDownloadUrl = (base: string, serverId: string, path: string): string =>
+  `${trim(base)}/api/network/download?serverId=${encodeURIComponent(serverId)}&path=${encodeURIComponent(path)}`;
+
+export const copyNetworkFileToCard = (
+  base: string, serverId: string, path: string, destPath: string, overwrite = false,
+) => postJson(base, '/api/network/copy-to-card', { serverId, path, destPath, overwrite });

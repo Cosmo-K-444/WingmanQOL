@@ -17,7 +17,7 @@
 
 namespace wingman {
 
-inline const char* kModVersion = "0.3.58";
+inline const char* kModVersion = "0.3.59";
 inline const char* kTargetFirmware = "1.4.0.8";
 inline const char* kModFolderName = "WingmanQOL";
 inline const char* kSidecarExtension = ".wmqol";
@@ -150,6 +150,11 @@ class Settings {
   void set(const std::string& key, const std::string& value);
   void setBool(const std::string& key, bool value);
   bool has(const std::string& key) const;
+  // 0.3.59: enumerate keys (first-seen order, duplicates collapsed)
+  // and erase every line for a key. Used by saved network servers
+  // (network.server.<id>.*) so no separate index key can drift.
+  std::vector<std::string> keys() const;
+  void erase(const std::string& key);
   size_t unknownKeyCount(const std::vector<std::string>& knownKeys) const;
  private:
   struct Line { std::string raw; std::string key; };  // key empty = comment/blank/bad

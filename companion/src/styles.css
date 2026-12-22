@@ -797,3 +797,52 @@ footer { font-size:.8rem; padding:0 .3rem .2rem; }
 .song-daw-grid-beat { color:rgba(255,255,255,.07); }
 .song-daw-grid-bar { color:rgba(255,255,255,.18); }
 .song-daw-playhead { width:2px; background:var(--text); pointer-events:none; z-index:4; }
+
+/* 0.3.59 File page (Chonky2). Chonky2 injects its own stylesheet when it
+   renders; these rules only scope layout + theme variables to the File
+   panel, nothing global. */
+.file-explorer { display:grid; gap:.6rem; }
+.file-explorer-main { display:flex; gap:.6rem; align-items:stretch; min-width:0; }
+.file-explorer-browser { flex:1 1 auto; min-width:0; height:30rem; }
+.file-explorer-browser .chonky-theme {
+  --chonky-bg: var(--panel);
+  --chonky-chrome-bg: var(--panel2);
+  --chonky-text: var(--text);
+  --chonky-text-secondary: var(--muted);
+  --chonky-accent: var(--accent);
+  --chonky-font: inherit;
+  height:100%;
+}
+.file-explorer-preview {
+  flex:0 0 16rem; min-width:0; border:1px solid var(--line); border-radius:10px;
+  background:var(--panel2); padding:.7rem; display:grid; gap:.6rem; align-content:start;
+  overflow-wrap:anywhere;
+}
+.file-explorer-preview h3 { margin:0; }
+.file-explorer-preview dl { margin:0; display:grid; gap:.35rem; }
+.file-explorer-preview dl div { display:grid; grid-template-columns:4.5rem minmax(0,1fr); gap:.5rem; }
+.file-explorer-preview dt { color:var(--muted); font-size:.82rem; }
+.file-explorer-preview dd { margin:0; font-size:.88rem; }
+.file-explorer-preview audio { width:100%; }
+.file-explorer-preview-actions { display:flex; flex-wrap:wrap; gap:.4rem; align-items:center; }
+.file-explorer-inspect {
+  margin:0; max-height:14rem; overflow:auto; font-size:.72rem; white-space:pre-wrap;
+  border:1px solid var(--line); border-radius:8px; padding:.5rem; background:var(--panel);
+}
+.file-explorer-dropzone {
+  border:1.5px dashed var(--line); border-radius:10px; padding:.55rem .8rem;
+  color:var(--muted); font-size:.88rem; text-align:center;
+}
+.file-explorer-dropzone.active { border-color:var(--accent); color:var(--text); background:var(--panel2); }
+.file-explorer-network { display:grid; gap:.5rem; }
+.file-explorer-server-form { display:flex; flex-wrap:wrap; gap:.4rem; }
+.file-explorer-server-form input { flex:1 1 8rem; }
+.file-explorer-uploads { border:1px solid var(--line); border-radius:10px; background:var(--panel2); padding:.6rem .8rem; }
+.file-explorer-upload-row { display:flex; align-items:center; gap:.6rem; }
+.file-explorer-upload-row progress { flex:1 1 auto; min-width:4rem; }
+.file-explorer-error { color:var(--error-text); }
+@media (max-width: 760px) {
+  .file-explorer-main { flex-direction:column; }
+  .file-explorer-preview { flex:1 1 auto; }
+  .file-explorer-browser { height:24rem; }
+}

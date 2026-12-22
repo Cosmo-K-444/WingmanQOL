@@ -475,6 +475,20 @@ void Settings::set(const std::string& key, const std::string& value) {
   lines_.push_back(line);
 }
 void Settings::setBool(const std::string& key, bool value) { set(key, value ? "true" : "false"); }
+std::vector<std::string> Settings::keys() const {
+  std::vector<std::string> out;
+  for (auto& l : lines_) {
+    if (l.key.empty()) continue;
+    if (std::find(out.begin(), out.end(), l.key) == out.end())
+      out.push_back(l.key);
+  }
+  return out;
+}
+void Settings::erase(const std::string& key) {
+  lines_.erase(std::remove_if(lines_.begin(), lines_.end(),
+                               [&](const Line& l) { return l.key == key; }),
+               lines_.end());
+}
 size_t Settings::unknownKeyCount(const std::vector<std::string>& known) const {
   size_t n = 0;
   for (auto& l : lines_) {
