@@ -471,3 +471,40 @@ No generic decision-needed label without exact evidence.
 - Bar number row click snaps the playhead to the nearest beat.
 - Superseded decision lines earlier in this file are marked superseded where later decisions replaced them.
 - No build, install, or merge starts from this documents update alone.
+
+### Logged items and decisions after 0.3.61 install (22 Dec 2026)
+
+- Mirror and device Song Arrange differ from Companion Arrange and still show 1 track only.
+- Mirror inside Inspector is cut off on the right and rescaled badly.
+- Step color and Cell colour palette opens inside the popup menu, not in a separate dialog.
+- Sequence track volume sliders show 0% while sound plays; slider control changes to a knob.
+- Knob size must not increase sequence track row height.
+- Song Arrange panel flows to the bottom of the browser.
+- Sequence track rows rescale taller to use available panel height, up to a maximum row height.
+- Double click on a Song Arrange cell previews that cell only.
+- Stop button sits next to Play.
+- Double click Stop mirrors the MPC Sample double Stop press and stops all playback immediately.
+- Factory demo sequence names can repeat inside the project file; Demo4 stores Sequence 01 for seven sequences and Sequence 05 for one sequence.
+- Song step chips show stored sequence name plus actual sequence label in brackets, for example `Sequence 01 (Seq A01)`.
+- Sequence track name space increases so sample names truncate less.
+- New project with no sidecar creates Song Arrange steps from the stock Song.
+- Initial Song steps use palette colours in sequence, left to right and row by row through the Step colour palette.
+- Sequence tracks use gradient of the same colour, with track 1 brightest.
+- Mousewheel over the Zoom slider changes zoom.
+- Zoom level shows under the Zoom slider.
+- Scrollbar choice A: style the browser scrollbar itself, thinner and darker with rounded ends and no arrow buttons, keeping native dragging, mousewheel, keyboard, and touch scrolling.
+- Remove top status items `Page sync applied: false`, `Unit: sequence-mode + note-repeat`, and connected address text.
+- Remove top header `Sequence` label and sequence dropdown.
+- Fold button is green when folded and off or grey when not folded.
+- Save Project diagnostics proof passed for read-only Demo4 and writable UserContent project.
+- Read-only Demo4 diagnostics: folder writable false, read-only demo true, sidecar write false, stock save triggered false, Song save failed false, response ok false.
+- Writable UserContent diagnostics: folder writable true, read-only demo false, sidecar write true, stock save triggered false, Song save failed false, response ok true, sidecar file created.
+- Button label `Save Project (stock + sidecar)` is misleading while stock save is not triggered.
+- Decision: build the real stock Save Project sequence, not rename the button to sidecar-only wording.
+- Real stock Save sequence route: synthetic SHIFT, PAD 16 Project menu, encoder to Save Project, encoder press, B3 Do It, wait for helper stock project close-write, then flush sidecar.
+- Stock saved is reported only after helper stock project close-write is observed; sending keys alone never reports stock saved.
+- Empty Song Arrange with sequences present shows a blank working grid so steps can be added.
+- Song Arrange never shows a blank bugged-looking or crashed-looking grid.
+- No Song steps and no sequences shows text instead of grid: `Record sequences to start arranging`.
+- Loop, Play, Zoom, and Fold controls are disabled when no Song steps and no sequences exist.
+- No build, package, install, reboot, or merge starts from this documents update alone.

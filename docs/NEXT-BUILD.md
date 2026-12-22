@@ -479,3 +479,28 @@ Consolidated 0.3.34 build per the 0.3.34 prompt: all 44 proving gates removed, C
 - Bar number row click snaps the playhead to the nearest beat.
 - Superseded stale decision lines are marked superseded; the latest decided wording wins.
 - No build starts from this scope update alone.
+
+### Logged next-build scope after 0.3.61 install (22 Dec 2026)
+
+- Fix Mirror and device Song Arrange showing 1 track only while Companion Arrange shows many sequence track rows.
+- Fix Mirror inside Inspector cut off on the right and rescaled badly.
+- Move Step color and Cell colour palette inside the popup menu; no separate dialog.
+- Replace sequence track volume slider with a knob; knob must not increase row height.
+- Volume value must be truthful; 0% while sound plays is wrong, and no fake volume control is kept.
+- Song Arrange panel flows to browser bottom; sequence track rows rescale to a maximum row height.
+- Double click cell previews that cell only.
+- Add Stop button next to Play; double click Stop stops all playback immediately, mirroring MPC Sample double Stop.
+- Song step chips show stored name plus actual sequence label in brackets, for example `Sequence 01 (Seq A01)`.
+- Increase sequence track name width.
+- Initial Song steps from stock Song use palette colours in sequence, left to right and row by row.
+- Sequence tracks use gradient of the same colour, track 1 brightest.
+- Zoom slider accepts mousewheel; zoom level shows under Zoom slider.
+- Style browser scrollbar thinner, darker, rounded, no arrow buttons; keep native scrolling behaviour.
+- Remove top status pills and connected address text.
+- Remove top header Sequence label and dropdown.
+- Fold button green when folded, off or grey when not folded.
+- Build real stock Save Project sequence with synthetic surface keys and helper close-write confirmation before reporting stock saved.
+- Empty Song with sequences present shows blank working grid for adding steps.
+- No Song steps and no sequences shows `Record sequences to start arranging` instead of grid, with Loop, Play, Zoom, and Fold disabled.
+- Open decisions remain open until decided: exact maximum track row height, exact track name width, exact zoom level wording, cell preview route and length, palette gradient scope per step column or whole Song, stock Save failure recovery and read-only or unsaved project behaviour.
+- No build starts from this scope update alone.
