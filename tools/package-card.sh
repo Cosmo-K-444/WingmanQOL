@@ -35,6 +35,31 @@ cp "$BUILD/libwingman-helper.so" "$OUT/WingmanQOL/libwingman-helper-1408.so"
 cp "$ROOT/mod/assets/wingman-splash.png" "$OUT/WingmanQOL/wingman-splash.png"
 mkdir -p "$OUT/WingmanQOL/splash-frames"
 cp "$ROOT/mod/assets/splash-frames/"frame-*.png "$OUT/WingmanQOL/splash-frames/"
+# Item 51 / Decision 9: copy mod/bin helpers, libs, licences, sources, READMEs, and THIRD-PARTY-NOTICES.md
+if [ -d "$ROOT/mod/bin" ]; then
+  mkdir -p "$OUT/WingmanQOL/bin"
+  cp -R "$ROOT/mod/bin/." "$OUT/WingmanQOL/bin/"
+  for _hb in smbclient afpcmd afpsld warp-rubberband warp-signalsmith; do
+    if [ -f "$OUT/WingmanQOL/bin/$_hb" ]; then chmod 0755 "$OUT/WingmanQOL/bin/$_hb"; fi
+  done
+fi
+if [ -f "$ROOT/mod/THIRD-PARTY-NOTICES.md" ]; then
+  cp "$ROOT/mod/THIRD-PARTY-NOTICES.md" "$OUT/WingmanQOL/THIRD-PARTY-NOTICES.md"
+fi
+chmod 0755 "$OUT/autorun.sh" "$OUT/WingmanQOL/wingman-service" \
+  "$OUT/WingmanQOL/scripts/supervisor.sh" "$OUT/WingmanQOL/scripts/supervisor-lib.sh" \
+  "$OUT/WingmanQOL/scripts/usb-gadget.sh"
+# Item 52: ensure LF line endings on card text files
+python3 - "$OUT" <<'LFEOF'
+import pathlib, sys
+out = pathlib.Path(sys.argv[1])
+exts = {".sh", ".conf", ".md", ".txt", ".json", ".html", ".css", ".js", ".mjs", ".svg", ".example"}
+for p in out.rglob("*"):
+    if p.is_file() and (p.suffix.lower() in exts or p.name in ("autorun.sh", "READ-FIRST.md", "mod-pins.conf")):
+        raw = p.read_bytes()
+        if b"\r\n" in raw:
+            p.write_bytes(raw.replace(b"\r\n", b"\n"))
+LFEOF
 # Temp decoy asset ships only when an independently created valid
 # empty stock project exists; never package a third-party decoy.
 if [ -f "$ROOT/mod/assets/wingman-decoy.xpj" ]; then cp "$ROOT/mod/assets/wingman-decoy.xpj" "$OUT/WingmanQOL/wingman-decoy.xpj"; fi
@@ -76,11 +101,44 @@ print(f"mcp-pc installer zip written to {out}")
 PYEOF
 
 # Hash pins for mod files, checked by the supervisor before launch.
-( cd "$OUT/WingmanQOL" && sha256sum libwingmanqol.so libwingman-helper.so libwingman-helper-1408.so wingman-service wingman-splash.png \
-    scripts/supervisor.sh scripts/supervisor-lib.sh scripts/usb-gadget.sh \
-    splash-frames/frame-*.png > mod-pins.conf )
-
-if [ -f "$OUT/WingmanQOL/wingman-decoy.xpj" ]; then ( cd "$OUT/WingmanQOL" && sha256sum wingman-decoy.xpj >> mod-pins.conf ); fi
+# Decision 9 / Item 52: pin core mod files, helpers, THIRD-PARTY-NOTICES.md,
+# bin/licences/*, and all .so libraries in bin/lib/.
+# Format: <sha256>  <plain-relative-path> (two spaces, no asterisk), LF endings.
+( cd "$OUT/WingmanQOL" && python3 - <<'PINEOF' > mod-pins.conf
+import hashlib, pathlib
+base = pathlib.Path(".")
+rels = [
+    "libwingmanqol.so",
+    "libwingman-helper.so",
+    "libwingman-helper-1408.so",
+    "wingman-service",
+    "wingman-splash.png",
+    "scripts/supervisor.sh",
+    "scripts/supervisor-lib.sh",
+    "scripts/usb-gadget.sh",
+]
+rels.extend(sorted(p.as_posix() for p in (base / "splash-frames").glob("frame-*.png") if p.is_file()))
+if (base / "wingman-decoy.xpj").is_file():
+    rels.append("wingman-decoy.xpj")
+if (base / "THIRD-PARTY-NOTICES.md").is_file():
+    rels.append("THIRD-PARTY-NOTICES.md")
+for hb in ("smbclient", "afpcmd", "afpsld", "warp-rubberband", "warp-signalsmith"):
+    hp = base / "bin" / hb
+    if hp.is_file():
+        rels.append(hp.as_posix())
+lic_dir = base / "bin" / "licences"
+if lic_dir.is_dir():
+    rels.extend(sorted(p.as_posix() for p in lic_dir.rglob("*") if p.is_file()))
+lib_dir = base / "bin" / "lib"
+if lib_dir.is_dir():
+    rels.extend(sorted(p.as_posix() for p in lib_dir.rglob("*.so*") if p.is_file() and not p.is_symlink()))
+lines = []
+for rel in rels:
+    h = hashlib.sha256((base / rel).read_bytes()).hexdigest()
+    lines.append(f"{h}  {rel}")
+print("\n".join(lines))
+PINEOF
+)
 sh "$ROOT/tools/check-version-labels.sh" "$OUT"
 echo "card layout written to $OUT"
 echo "next: copy to card, Yes boot: supervisor /run, direct stock launch with helper (docs/INSTALL.md)."

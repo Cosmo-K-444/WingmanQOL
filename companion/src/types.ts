@@ -74,7 +74,7 @@ export type PageId = 'song' | 'tracks' | 'sample' | 'step-edit' | 'mixer'
 export const PAGES: { id: PageId; label: string }[] = [
   { id: 'song', label: 'Song Arrange' },
   { id: 'tracks', label: 'Tracks' },
-  { id: 'sample', label: 'Sample' },
+  { id: 'sample', label: 'Pad Sample' },
   { id: 'step-edit', label: 'Sequence' },
   { id: 'mixer', label: 'Mixer' },
   { id: 'pad-fx', label: 'Pad FX' },
@@ -103,6 +103,7 @@ export interface MusicalTrackInfo {
   noteForPad: Record<number, number>;
   sampleNameForNote: Record<number, string>;
   sampleFileForNote: Record<number, string>;
+  volumeForPad?: Record<number, number>;
 }
 export interface SequenceInfo {
   id: number; name: string; bars: number;

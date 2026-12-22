@@ -50,26 +50,10 @@ function Transport() {
     <Knob label="BPM" size="small" value={t.bpm} min={30} max={300} step={1}
       defaultValue={92} format={(v) => String(Math.round(v))}
       ariaLabel="BPM" onChange={(v) => s.setBpm(Math.round(v))} />
-    <label className="inline">Sequence
-      <select value={t.sequence} onChange={(e) => s.selectSequence(Number(e.target.value))}>
-        {s.state.sequences.map((q) => (
-          <option key={q.id} value={q.id}>{q.id}. {q.name} ({q.bars} bars)</option>))}
-      </select></label>
     <button className={m.on ? 'toggle on' : 'toggle'} aria-pressed={m.on}
       onClick={metroTap}>
       Metronome {m.on ? 'on' : 'off'}
     </button>
-    <span className={s.mode === 'connected' ? 'badge ok' : 'badge warn-badge'}
-      title={s.lastSeenAt ? `Last unit response ${new Date(s.lastSeenAt).toLocaleTimeString()}` : 'No unit response yet'}>
-      {s.mode === 'connected' ? 'Unit connected' : 'Disconnected'}</span>
-    <span className="badge" title={s.state.pageSyncReason}>
-      Page sync applied: {String(s.state.pageSyncApplied)}
-    </span>
-    {s.state.mpcMode !== 'unknown' && (
-      <span className="badge" title={`Mode ID ${s.state.mpcModeId} · overlay ${s.state.mpcOverlay} · popup ${s.state.detectedPopup} (${s.state.detectedPopupId})`}>
-        Unit: {s.state.mpcMode}{s.state.mpcOverlay !== 'none' && s.state.mpcOverlay !== 'unknown' ? ` + ${s.state.mpcOverlay}` : ''}{s.state.detectedPopup !== 'none' && s.state.detectedPopup !== 'unknown' ? ` [${s.state.detectedPopup}]` : ''}
-      </span>)}
-    <span className="muted transport-status" aria-live="polite">{s.status}</span>
   </header>;
 }
 
@@ -128,7 +112,7 @@ function PageBody({ page }: { page: PageId }) {
         <PadsPanel />
       </>;
     case 'sample':
-      return <><SamplePanel /><PadsPanel /></>;
+      return <SamplePanel />;
     case 'step-edit':
       return <>
         <StepEditPanel />

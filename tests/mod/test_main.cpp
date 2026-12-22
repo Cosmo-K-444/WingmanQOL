@@ -2529,8 +2529,8 @@ int main() {
 
   // Current version + HTTPS-only transport (http 7411 removed).
   {
-    CHECK(std::string(kModVersion) == "0.3.61",
-          "version is 0.3.61");
+    CHECK(std::string(kModVersion) == "0.3.62",
+          "version is 0.3.62");
     StateModel versionState;
     CHECK(versionState.toJson().find("unit")->getString("modVersion") ==
               std::string(kModVersion),
@@ -3183,7 +3183,7 @@ int main() {
 
   // ---- 0.3.36 consolidated features: File Trash, Kits, Overdub, F43, BlackBox
   {
-    CHECK(std::string(kModVersion) == "0.3.61", "version is 0.3.61");
+    CHECK(std::string(kModVersion) == "0.3.62", "version is 0.3.62");
     fs::path card = fs::temp_directory_path() / "wingman-0336-test";
     fs::remove_all(card);
     fs::create_directories(card / "WingmanQOL" / "logs" / "crashes");
@@ -5182,6 +5182,77 @@ int main() {
 
     ::unsetenv("WINGMAN_INTERNAL_ROOT");
     fs::remove_all(tmp61);
+  }
+
+  // ---- 0.3.62 consolidated tests
+  {
+    CHECK(companionPageLabel("sample") == "Pad Sample",
+          "0362 sample page renamed to Pad Sample");
+
+    wingman::overlay::SongOverlayState ost62;
+    ost62.open = true;
+    wingman::overlay::OverlayStep sp62;
+    sp62.id = 1; sp62.sequence = 1; sp62.bars = 4; sp62.repeats = 1;
+    sp62.name = "Verse"; sp62.color = "#FF94A6";
+    sp62.hasPadMask = true; sp62.padMask = 0b0000000000000101u;
+    sp62.cellPartMutes.push_back("0:A:1");
+    sp62.cellPartColors["0:A:3"] = "#1AFF2F";
+    ost62.steps.push_back(sp62);
+    wingman::overlay::SongOverlayState parsed62;
+    CHECK(wingman::overlay::parseOverlayState(wingman::overlay::serializeOverlayState(ost62), parsed62) &&
+              parsed62.steps.size() == 1 && parsed62.steps[0].hasPadMask &&
+              parsed62.steps[0].padMask == 0b0000000000000101u &&
+              parsed62.steps[0].cellPartMutes.size() == 1 &&
+              parsed62.steps[0].cellPartMutes[0] == "0:A:1" &&
+              parsed62.steps[0].cellPartColors["0:A:3"] == "#1AFF2F",
+          "0362 overlay state round-trips padMask, cellPartMutes, and cellPartColors");
+
+    // Verify mixable.volume targeted patcher & honest Save Project guard.
+    fs::path tmp62 = fs::temp_directory_path() / "wingman_0362_test";
+    fs::remove_all(tmp62);
+    fs::create_directories(tmp62 / "WingmanQOL" / "logs");
+    fs::create_directories(tmp62 / "Projects" / "VTest");
+    std::string xpjPath = (tmp62 / "Projects" / "VTest" / "VTest.xpj").string();
+    std::string xpjJson =
+        "{\"data\":{\"tracks\":[{\"name\":\"Kit\",\"program\":{\"type\":0,"
+        "\"padNoteMap\":{\"noteForPad\":{\"value0\":36}},"
+        "\"drum\":{\"instruments\":[{\"mixable\":{\"volume\":0.5},\"layersv\":[]}]}}}],"
+        "\"sequences\":[{\"key\":0,\"value\":{\"name\":\"SeqA\",\"lengthBars\":4,\"bpm\":120,\"trackClipMaps\":[]}}],"
+        "\"songs\":[{\"items\":[{\"item.sequenceIndex\":0,\"item.repeats\":2}]}]}}";
+    writeFileAtomic(xpjPath, xpjJson);
+    ServiceConfig cfg62;
+    cfg62.cardRoot = tmp62.string();
+    cfg62.modDir = (tmp62 / "WingmanQOL").string();
+    Service svc62(cfg62);
+    svc62.state().configureSongPersistence(cfg62.modDir, cfg62.cardRoot, (tmp62 / "data").string());
+    auto pj62 = [](const std::string& s) { Json j; jsonParse(s, j, nullptr); return j; };
+    (void)svc62.state().applyCommand(pj62("{\"type\":\"load_project\",\"path\":\"" + xpjPath + "\"}"));
+    Json fullSt62 = svc62.state().toJson();
+    const Json* songPtr62 = fullSt62.find("song");
+    const Json* mtArr = songPtr62 ? songPtr62->find("musicalTracks") : nullptr;
+    CHECK(mtArr && mtArr->arr.size() == 1 &&
+              mtArr->arr[0].find("volumeForPad") &&
+              std::fabs(mtArr->arr[0].find("volumeForPad")->getNumber("0", -1.0) - 0.5) < 1e-6,
+          "0362 volumeForPad reads real mixable.volume from .xpj");
+    const Json* stSteps = songPtr62 ? songPtr62->find("steps") : nullptr;
+    CHECK(stSteps && stSteps->arr.size() == 1 &&
+              stSteps->arr[0].getString("color") == "#FF94A6",
+          "0362 initial stock Song step gets first 70-colour palette swatch");
+    Json volRes = svc62.state().applyCommand(pj62(
+        "{\"type\":\"set_part_volume\",\"trackIndex\":0,\"padIdx\":0,\"partKey\":\"0:A:1\",\"volume\":0.75}"));
+    CHECK(volRes.getBool("ok", false) && fs::exists(xpjPath + ".wmqol-bak"),
+          "0362 set_part_volume patches mixable.volume and creates .wmqol-bak backup");
+    std::string patchedXpj;
+    readFile(xpjPath, patchedXpj);
+    CHECK(patchedXpj.find("\"volume\":0.75") != std::string::npos &&
+              patchedXpj.find("\"name\":\"SeqA\"") != std::string::npos,
+          "0362 set_part_volume changes only mixable.volume span and preserves rest of .xpj");
+    Json trigRes = svc62.state().applyCommand(pj62("{\"type\":\"save_project\",\"triggerStockSave\":true}"));
+    const Json* tr = trigRes.find("result");
+    CHECK(tr && !tr->getBool("stockSaveTriggered", true) &&
+              tr->getString("stockSaveCompletionSignal") == "highlight-unverified",
+          "0362 save_project triggerStockSave stops honestly without blind encoder clicks");
+    fs::remove_all(tmp62);
   }
 
   std::printf("%d checks, %d failures\n", checks, failures);

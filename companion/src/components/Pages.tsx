@@ -5,7 +5,7 @@ import {
   probeSampleFile, requestSafeServiceRestart, scanExpansions, unpackXpn,
   uploadRawBytes, type UnitFileEntry,
 } from '../api';
-import { decodeAndEncodeWav } from '../audio';
+import { auditionSample, decodeAndEncodeWav } from '../audio';
 import { NOTE_NAMES } from '../types';
 import {
   HorizontalSlider,
@@ -17,6 +17,7 @@ import {
   KitLoopBrace,
   type ContextMenuItem,
 } from './kit';
+import Knob from './Knob';
 import { ArrangeLaneCells } from './ArrangeLaneCanvas';
 import { FileExplorerPanel } from './FileExplorer';
 import { PalettePicker } from './PalettePicker';
@@ -27,8 +28,15 @@ import { musicalGrid } from '../vendor/daw-ui/core/grid';
 const recObj = (v: unknown): Record<string, unknown> =>
   (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
-const SONG_CTL_WIDTH = 256;
-const MISSING_CHIP_MIN_PX = 48;
+const SONG_CTL_WIDTH = 220;
+const MISSING_CHIP_MIN_PX = 64;
+
+function seqBracketLabel(seqId: number): string {
+  const zero = Math.max(0, seqId - 1);
+  const bank = String.fromCharCode(65 + Math.floor(zero / 16) % 8);
+  const num = String((zero % 16) + 1).padStart(2, '0');
+  return `Seq ${bank}${num}`;
+}
 
 export function SongPanel() {
   const state = useStore((s) => s.state);
@@ -39,6 +47,8 @@ export function SongPanel() {
   const clearSong = useStore((s) => s.clearSong);
   const playSongFromPlayhead = useStore((s) => s.playSongFromPlayhead);
   const stopSong = useStore((s) => s.stopSong);
+  const stopAll = useStore((s) => s.stopAll);
+  const unitUrl = useStore((s) => s.unitUrl);
   const selectSongStep = useStore((s) => s.selectSongStep);
   const toggleCellMute = useStore((s) => s.toggleCellMute);
   const updateSongStep = useStore((s) => s.updateSongStep);
@@ -55,9 +65,19 @@ export function SongPanel() {
   const setPartSolo = useStore((s) => s.setPartSolo);
   const setCellPartMute = useStore((s) => s.setCellPartMute);
   const setCellPartColor = useStore((s) => s.setCellPartColor);
+  const setPartVolume = useStore((s) => s.setPartVolume);
 
   const [foldAll128, setFoldAll128] = useState(false);
-  const [colorPickerModal, setColorPickerModal] = useState<
+  const [partVolDrafts, setPartVolDrafts] = useState<Record<string, number>>({});
+  const previewTimerRef = useRef<number | null>(null);
+  const stopCellPreview = () => {
+    if (previewTimerRef.current !== null) {
+      window.clearTimeout(previewTimerRef.current);
+      previewTimerRef.current = null;
+    }
+  };
+  useEffect(() => () => stopCellPreview(), []);
+  const [inlineMenuColor, setInlineMenuColor] = useState<
     | { kind: 'cell'; stepId: number; partKey: string; color: string }
     | { kind: 'step'; stepId: number; color: string }
     | null
@@ -95,7 +115,10 @@ export function SongPanel() {
       padIdx: number;
       midiNote: number;
       partKey: string;
+      sampleName: string;
+      bp: string;
       label: string;
+      volume: number | null;
       muted: boolean;
       soloed: boolean;
       color: string;
@@ -112,13 +135,17 @@ export function SongPanel() {
         const label = mode === 'A'
           ? (sampleName ? `${bp} ${sampleName}` : bp)
           : (sampleName ? `${sampleName} ${bp}` : bp);
+        const rawVol = activeMusicalTrack.volumeForPad?.[padIdx];
         out.push({
           bank,
           pad,
           padIdx,
           midiNote,
           partKey,
+          sampleName,
+          bp,
           label,
+          volume: typeof rawVol === 'number' && Number.isFinite(rawVol) ? rawVol : null,
           muted: Boolean(state.partMutes?.includes(partKey)),
           soloed: Boolean(state.partSolos?.includes(partKey)),
           color: state.partColors?.[partKey] || DEFAULT_TRACK_COLOR,
@@ -238,6 +265,7 @@ export function SongPanel() {
     if (stepId !== undefined) selectSongStep(stepId);
     const targetStep = song.find((s) => s.id === targetId);
     const hasStep = Boolean(targetStep);
+    setInlineMenuColor(targetStep ? { kind: 'step', stepId: targetStep.id, color: targetStep.color || DEFAULT_TRACK_COLOR } : null);
     setMenu({
       x,
       y,
@@ -245,13 +273,6 @@ export function SongPanel() {
         { label: 'Add', onSelect: () => addSongStepAtPlayhead() },
         { label: 'Delete', disabled: !hasStep, onSelect: () => { if (targetId !== undefined) removeSongStep(targetId); } },
         { label: 'Duplicate', disabled: !hasStep, onSelect: () => { if (targetId !== undefined) duplicateSongStep(targetId); } },
-        {
-          label: 'Step color',
-          disabled: !hasStep,
-          onSelect: () => {
-            if (targetStep) setColorPickerModal({ kind: 'step', stepId: targetStep.id, color: targetStep.color || DEFAULT_TRACK_COLOR });
-          },
-        },
         {
           label: 'Clear All',
           danger: true,
@@ -265,15 +286,13 @@ export function SongPanel() {
   const openCellMenu = (x: number, y: number, stepId: number, trackId: number, isCellMuted: boolean, partKey?: string, curColor?: string) => {
     const items: ContextMenuItem[] = [];
     if (partKey) {
-      items.push({
-        label: 'Cell colour',
-        onSelect: () => setColorPickerModal({ kind: 'cell', stepId, partKey, color: curColor || DEFAULT_TRACK_COLOR }),
-      });
+      setInlineMenuColor({ kind: 'cell', stepId, partKey, color: curColor || DEFAULT_TRACK_COLOR });
       items.push({
         label: isCellMuted ? 'Unmute cell' : 'Mute cell',
         onSelect: () => setCellPartMute(stepId, partKey, !isCellMuted),
       });
     } else {
+      setInlineMenuColor(null);
       items.push({
         label: isCellMuted ? 'Unmute cell' : 'Mute cell',
         onSelect: () => toggleCellMute(stepId, trackId),
@@ -430,8 +449,11 @@ export function SongPanel() {
     return () => el.removeEventListener('wheel', onWheel);
   }, []);
 
+  const noSongAndNoSeqs = song.length === 0 && state.sequences.length === 0;
+  const activeKitName = activeMusicalTrack?.name || tracks[0]?.name || '';
+
   return (
-    <div className="song-page">
+    <div className="song-page song-arrange-panel">
       <KitCard ariaLabel="Song Arrange">
         <div
           className="song-arr-head"
@@ -440,12 +462,18 @@ export function SongPanel() {
             openStepMenu(e.clientX, e.clientY);
           }}
         >
-          <h2>Song Arrange</h2>
+          <div className="song-arr-title-group">
+            <h2>Song Arrange</h2>
+            {activeKitName && (
+              <span className="song-arr-meta">{activeKitName} · {Math.round(state.transport.bpm)} BPM</span>
+            )}
+          </div>
           <div className="song-header-controls">
             <KitButton
               variant="toggle"
               className={`song-loop-btn${state.songLoopEnabled ? ' on' : ' off'}`}
               active={state.songLoopEnabled}
+              disabled={noSongAndNoSeqs}
               aria-pressed={state.songLoopEnabled}
               onClick={() => setSongLoop({ loopEnabled: !state.songLoopEnabled })}
             >
@@ -454,14 +482,27 @@ export function SongPanel() {
             <KitButton
               variant="song-play"
               className={`song-play-btn${state.songPlaying ? ' playing' : ''}`}
-              disabled={song.length === 0 && !state.songPlaying}
-              aria-label={state.songPlaying ? 'Stop song' : 'Play song'}
+              disabled={noSongAndNoSeqs || (song.length === 0 && !state.songPlaying)}
+              aria-label="Play song"
+              onClick={() => playSongFromPlayhead()}
+            >
+              ▶
+            </KitButton>
+            <KitButton
+              variant="normal"
+              className="song-stop-btn"
+              disabled={noSongAndNoSeqs}
+              aria-label="Stop song"
               onClick={() => {
-                if (state.songPlaying) stopSong();
-                else playSongFromPlayhead();
+                stopCellPreview();
+                stopSong();
+              }}
+              onDoubleClick={() => {
+                stopCellPreview();
+                stopAll();
               }}
             >
-              {state.songPlaying ? '■' : '▶'}
+              ■
             </KitButton>
             <label className="song-zoom-ctrl">
               <span>Zoom</span>
@@ -471,20 +512,27 @@ export function SongPanel() {
                 max={64}
                 step={1}
                 value={barsAcross}
+                disabled={noSongAndNoSeqs}
                 aria-label="Zoom"
+                onWheel={(e) => {
+                  if (noSongAndNoSeqs) return;
+                  e.preventDefault();
+                  applyZoom(barsAcross + (e.deltaY > 0 ? 2 : -2));
+                }}
                 onChange={(e) => applyZoom(Number(e.target.value))}
               />
+              <span className="song-zoom-readout">Zoom {barsAcross} bars</span>
             </label>
-            {hasMusicalRows && (
-              <KitButton
-                variant="toggle"
-                active={foldAll128}
-                aria-pressed={foldAll128}
-                onClick={() => setFoldAll128(!foldAll128)}
-              >
-                Fold
-              </KitButton>
-            )}
+            <KitButton
+              variant="toggle"
+              className={`song-fold-btn${foldAll128 ? ' on' : ' off'}`}
+              active={foldAll128}
+              disabled={noSongAndNoSeqs || !hasMusicalRows}
+              aria-pressed={foldAll128}
+              onClick={() => setFoldAll128(!foldAll128)}
+            >
+              Fold
+            </KitButton>
             {musicalTracks.length > 1 && activeMusicalTrack && (
               <select
                 aria-label="Project track"
@@ -499,6 +547,9 @@ export function SongPanel() {
           </div>
         </div>
 
+        {noSongAndNoSeqs ? (
+          <div className="song-empty-record-msg">Record sequences to start arranging</div>
+        ) : (
         <div
           ref={scrollWrapRef}
           className="song-arr-wrap"
@@ -536,16 +587,19 @@ export function SongPanel() {
                 ) : (
                   stepSpans.map(({ step, seq, isMissing, stepBars, startBar }, idx) => {
                     const leftPx = Math.round(startBar * pxPerBar);
-                    const widthPx = isMissing
-                      ? MISSING_CHIP_MIN_PX
-                      : Math.max(12, Math.round(stepBars * pxPerBar));
                     const chipBg = step.color || DEFAULT_TRACK_COLOR;
                     const chipFg = contrastTextColor(chipBg);
                     const isSel = selected?.id === step.id;
                     const isPlaying = state.songPlaying && state.songCurrent === step.id;
                     const isDragging = Boolean(dragState?.active && dragState.stepId === step.id);
                     const isDropTarget = Boolean(dragState?.active && dragState.overIdx === idx && dragState.stepId !== step.id);
-                    const chipLabel = seq && !isMissing ? seq.name : `Missing ${step.sequence}`;
+                    const chipLabel = seq && !isMissing
+                      ? `${seq.name} (${seqBracketLabel(seq.id)})`
+                      : `Missing ${step.sequence}`;
+                    const chipBarsText = isMissing ? '0 bars' : `${stepBars} bars`;
+                    const widthPx = isMissing
+                      ? MISSING_CHIP_MIN_PX
+                      : Math.max(76, Math.round(stepBars * pxPerBar) - 4);
                     return (
                       <div
                         key={step.id}
@@ -592,6 +646,7 @@ export function SongPanel() {
                         }}
                       >
                         <span className="song-chip-name">{chipLabel}</span>
+                        <span className="song-chip-bars">{chipBarsText}</span>
                       </div>
                     );
                   })
@@ -641,11 +696,14 @@ export function SongPanel() {
                   const rowSelected = state.selectedPartKey === pr.partKey;
                   const dimByOtherSolo = anyPartSolo && !pr.soloed;
                   const fallbackTrack = tracks[0] ?? state.tracks[0];
+                  const rowVol = partVolDrafts[pr.partKey] ?? pr.volume ?? 0;
+                  const volDisabled = pr.volume === null || Boolean(state.readOnlyDemoProject);
                   return (
                     <div key={pr.partKey}>
                       {showBankHeader && (
                         <div className="song-bank-header" aria-label={pr.bank}>
-                          <strong>{pr.bank}</strong>
+                          <span className="song-bank-badge">{pr.bank}</span>
+                          <strong>PAD BANK {pr.bank}</strong>
                         </div>
                       )}
                       <KitArrangeLane
@@ -653,13 +711,16 @@ export function SongPanel() {
                         selected={rowSelected}
                         controls={
                           <>
+                            <span className="song-row-bar" style={{ background: pr.color }} aria-hidden="true" />
                             <button
                               type="button"
                               className="song-track-name song-track-select"
+                              title={pr.label}
                               aria-pressed={rowSelected}
                               onClick={() => selectSongPart(pr.partKey)}
                             >
-                              {pr.label}
+                              <span className="song-track-sample">{pr.sampleName || pr.bp}</span>
+                              <span className="song-track-bp">{pr.bp}</span>
                             </button>
                             <button
                               type="button"
@@ -677,16 +738,27 @@ export function SongPanel() {
                             >
                               S
                             </button>
-                            <HorizontalSlider
-                              value={0}
+                            <Knob
+                              label={pr.label}
+                              hideLabel
+                              hideReadout
+                              sizePx={26}
+                              value={Math.round(rowVol * 100)}
                               min={0}
                               max={100}
                               step={1}
-                              disabled={true}
+                              disabled={volDisabled}
                               ariaLabel={`${pr.label} volume`}
                               format={(v) => `${Math.round(v)}%`}
-                              onChange={() => {}}
-                              onCommit={() => {}}
+                              onChange={(v) => setPartVolDrafts((d) => ({ ...d, [pr.partKey]: v / 100 }))}
+                              onCommit={(v) => {
+                                setPartVolDrafts((d) => {
+                                  const next = { ...d };
+                                  delete next[pr.partKey];
+                                  return next;
+                                });
+                                setPartVolume(activeMusicalTrack.trackIndex, pr.padIdx, pr.partKey, v / 100);
+                              }}
                             />
                           </>
                         }
@@ -707,6 +779,18 @@ export function SongPanel() {
                             onSelectCell={(hit) => {
                               selectSongPart(pr.partKey);
                               selectSongStep(hit.stepId);
+                            }}
+                            onDoubleClickCell={(hit) => {
+                              const sampleFile = activeMusicalTrack.sampleFileForNote[pr.midiNote];
+                              const sp = stepSpans.find((x) => x.step.id === hit.stepId);
+                              if (!sampleFile || !sp) return;
+                              const stepBpm = sp.step.tempoBpm > 0 ? sp.step.tempoBpm : state.transport.bpm;
+                              const cellDurSec = Math.max(0.1, (sp.seqBars * 240) / Math.max(20, stepBpm));
+                              stopCellPreview();
+                              void auditionSample(unitUrl, sampleFile, 0, cellDurSec);
+                              previewTimerRef.current = window.setTimeout(() => {
+                                previewTimerRef.current = null;
+                              }, Math.round(cellDurSec * 1000));
                             }}
                             onCellContextMenu={(x, y, hit) => {
                               const curStep = song.find((s) => s.id === hit.stepId);
@@ -810,6 +894,7 @@ export function SongPanel() {
             </div>
           </div>
         </div>
+        )}
       </KitCard>
 
       {dragState?.active && (
@@ -832,29 +917,32 @@ export function SongPanel() {
       )}
 
       {menu && (
-        <KitContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />
+        <KitContextMenu
+          x={menu.x}
+          y={menu.y}
+          items={menu.items}
+          footer={inlineMenuColor ? (
+            <PalettePicker
+              label={inlineMenuColor.kind === 'cell' ? 'Cell colour' : 'Step color'}
+              value={inlineMenuColor.color}
+              defaultOpen={true}
+              onSelect={(hex) => {
+                if (inlineMenuColor.kind === 'cell') {
+                  setCellPartColor(inlineMenuColor.stepId, inlineMenuColor.partKey, hex);
+                } else {
+                  updateSongStep(inlineMenuColor.stepId, { color: hex });
+                }
+                setInlineMenuColor(null);
+                setMenu(null);
+              }}
+            />
+          ) : undefined}
+          onClose={() => {
+            setInlineMenuColor(null);
+            setMenu(null);
+          }}
+        />
       )}
-
-      <KitDialog
-        open={Boolean(colorPickerModal)}
-        title={colorPickerModal?.kind === 'cell' ? 'Cell colour' : 'Step color'}
-        onClose={() => setColorPickerModal(null)}
-      >
-        {colorPickerModal && (
-          <PalettePicker
-            label={colorPickerModal.kind === 'cell' ? 'Cell colour' : 'Step color'}
-            value={colorPickerModal.color}
-            onSelect={(hex) => {
-              if (colorPickerModal.kind === 'cell') {
-                setCellPartColor(colorPickerModal.stepId, colorPickerModal.partKey, hex);
-              } else {
-                updateSongStep(colorPickerModal.stepId, { color: hex });
-              }
-              setColorPickerModal(null);
-            }}
-          />
-        )}
-      </KitDialog>
 
       <KitDialog
         open={clearConfirmOpen}
@@ -1301,6 +1389,7 @@ export function SeqRecordPanel() {
   const overdub = qr.overdubNewTrack === true;
   const tracksFullState = String(qr.tracksFullState ?? 'idle');
   const [passNotes, setPassNotes] = useState(4);
+  const [projectNameDraft, setProjectNameDraft] = useState('');
 
   return (
     <section className="panel" aria-label="Seq Record">
@@ -1345,9 +1434,23 @@ export function SeqRecordPanel() {
             onChange={(e) => { logControlClick('seqrec-note-repeat', 'both'); void command({ type: 'set_seq_record', noteRepeatRate: e.target.value }, (s) => s); }}>
             {['1/4', '1/8', '1/8T', '1/16', '1/16T', '1/32'].map((r) => <option key={r} value={r}>{r}</option>)}
           </select></label>
+        <input
+          type="text"
+          aria-label="Project name"
+          placeholder="Project name"
+          value={projectNameDraft}
+          onChange={(e) => setProjectNameDraft(e.target.value)}
+        />
         <button type="button" className="src-sampqol"
-          onClick={() => { logControlClick('seqrec-save-project', 'sampqol'); void command({ type: 'save_project' }, (s) => s); }}>
-          Save Project (auto snapshot + sidecar)</button>
+          onClick={() => {
+            logControlClick('seqrec-save-project', 'sampqol');
+            void command({
+              type: 'save_project',
+              projectName: projectNameDraft.trim() || undefined,
+              triggerStockSave: true,
+            }, (s) => s);
+          }}>
+          Save Project</button>
       </div>
       <p className="muted">Status: Holding SHIFT reveals SHIFT+B1 status in Companion header; Overdub rule (default off, empty pass = no new track, copied name+num, Tracks-full B1/B2/B3 without overwrite) runs in shared model & sidecar (`seq-record.overdub-overlay` unit hook unpinned).</p>
     </section>

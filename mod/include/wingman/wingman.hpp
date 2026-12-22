@@ -17,7 +17,7 @@
 
 namespace wingman {
 
-inline const char* kModVersion = "0.3.61";
+inline const char* kModVersion = "0.3.62";
 inline const char* kTargetFirmware = "1.4.0.8";
 inline const char* kModFolderName = "WingmanQOL";
 inline const char* kSidecarExtension = ".wmqol";
@@ -521,6 +521,7 @@ struct MusicalTrackInfo {
   std::map<int, int> noteForPad;
   std::map<int, std::string> sampleNameForNote;
   std::map<int, std::string> sampleFileForNote;
+  std::map<int, double> volumeForPad;  // padIdx (0..127) -> mixable.volume (0.0..1.0)
 };
 
 struct SequenceState {

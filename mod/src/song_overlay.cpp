@@ -547,7 +547,10 @@ void renderSongOverlayRgba(const SongOverlayState& st, uint8_t* rgbaOut) {
       int x0 = gx + ((visS - winStartBar) * gw) / barsAcross;
       int x1 = gx + ((visE - winStartBar) * gw) / barsAcross;
       int bw = std::max(1, x1 - x0 - (barsAcross >= 64 ? 0 : 1));
-      if (!hasNotes) continue;
+      bool stepHasNotes = st.steps[i].hasPadMask
+                              ? ((st.steps[i].padMask & (1u << (tid - 1))) != 0)
+                              : hasNotes;
+      if (!stepHasNotes) continue;
 
       bool partCellMuted = false;
       std::string cellColHex;
@@ -568,9 +571,15 @@ void renderSongOverlayRgba(const SongOverlayState& st, uint8_t* rgbaOut) {
           break;
         }
       }
-      Rgba cellCol = cellColHex.empty()
-                         ? rowCol
-                         : applyTrackGradient(parseHexColor(cellColHex, baseCol), tid);
+      // Decision 5 / Item 13: step column colour is the cell base gradient
+      // (Track 1 brightest, Track 16 55%), overridden by Cell colour only.
+      Rgba stepBaseCol = st.steps[i].color.empty()
+                             ? baseCol
+                             : parseHexColor(st.steps[i].color, baseCol);
+      Rgba cellBaseCol = cellColHex.empty()
+                             ? stepBaseCol
+                             : parseHexColor(cellColHex, stepBaseCol);
+      Rgba cellCol = applyTrackGradient(cellBaseCol, tid);
       bool cellMuted = trackMuted || partCellMuted ||
                        (std::find(st.steps[i].cellMutes.begin(), st.steps[i].cellMutes.end(), tid) !=
                         st.steps[i].cellMutes.end());
@@ -638,7 +647,20 @@ std::string serializeOverlayState(const SongOverlayState& st) {
       if (i > 0) os << ",";
       os << sp.cellMutes[i];
     }
-    os << "|" << sp.color << "|" << (sp.missingSequence ? 1 : 0) << "\n";
+    os << "|" << sp.color << "|" << (sp.missingSequence ? 1 : 0)
+       << "|" << (sp.hasPadMask ? 1 : 0) << "|" << sp.padMask << "|";
+    for (size_t i = 0; i < sp.cellPartMutes.size(); ++i) {
+      if (i > 0) os << ",";
+      os << sp.cellPartMutes[i];
+    }
+    os << "|";
+    bool firstColor = true;
+    for (const auto& kv : sp.cellPartColors) {
+      if (!firstColor) os << ",";
+      firstColor = false;
+      os << kv.first << "=" << kv.second;
+    }
+    os << "\n";
   }
   for (const auto& tr : st.tracks) {
     os << "track=" << tr.id << "|" << (tr.mute ? 1 : 0) << "|"
@@ -700,6 +722,27 @@ bool parseOverlayState(const std::string& text, SongOverlayState& out) {
         }
         if (parts.size() >= 8) sp.color = parts[7];
         if (parts.size() >= 9) sp.missingSequence = (std::atoi(parts[8].c_str()) != 0);
+        if (parts.size() >= 11) {
+          sp.hasPadMask = (std::atoi(parts[9].c_str()) != 0);
+          sp.padMask = static_cast<uint32_t>(std::strtoul(parts[10].c_str(), nullptr, 10));
+        }
+        if (parts.size() >= 12 && !parts[11].empty()) {
+          std::istringstream pms(parts[11]);
+          std::string tok;
+          while (std::getline(pms, tok, ',')) {
+            if (!tok.empty()) sp.cellPartMutes.push_back(tok);
+          }
+        }
+        if (parts.size() >= 13 && !parts[12].empty()) {
+          std::istringstream pcs(parts[12]);
+          std::string tok;
+          while (std::getline(pcs, tok, ',')) {
+            size_t eqp = tok.find('=');
+            if (eqp != std::string::npos && eqp > 0) {
+              sp.cellPartColors[tok.substr(0, eqp)] = tok.substr(eqp + 1);
+            }
+          }
+        }
         next.steps.push_back(std::move(sp));
       }
     } else if (k == "track") {

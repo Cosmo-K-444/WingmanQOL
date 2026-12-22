@@ -13,6 +13,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dlfcn.h>
+#include <filesystem>
+#include <fstream>
 #include <set>
 
 namespace wingman {
@@ -124,7 +127,7 @@ std::string companionPageLabel(const std::string& page) {
   if (page == "tracks") return "Tracks";
   if (page == "step-edit") return "Sequence";
   if (page == "phase3") return "Phase 3";
-  if (page == "sample") return "Sample";
+  if (page == "sample") return "Pad Sample";
   if (page == "chop") return "Chop";
   if (page == "mixer") return "Mixer";
   if (page == "pad-fx") return "Pad FX";
@@ -472,6 +475,10 @@ Json StateModel::songToJsonUnlocked() const {
     for (const auto& kv : mt.sampleFileForNote)
       sfl.set(std::to_string(kv.first), Json::makeString(kv.second));
     mj.set("sampleFileForNote", sfl);
+    Json vfp = Json::makeObject();
+    for (const auto& kv : mt.volumeForPad)
+      vfp.set(std::to_string(kv.first), Json::makeNumber(kv.second));
+    mj.set("volumeForPad", vfp);
     mtracks.arr.push_back(mj);
   }
   song.set("musicalTracks", mtracks);
@@ -1031,6 +1038,267 @@ bool StateModel::loadPhase3Json(const Json& phase3, std::string* error) {
 }
 
 // ------------------------------------------------------------ commands
+// Targeted byte-span JSON patcher for data.tracks[trackIndex].program.drum.instruments[padIdx].mixable.volume.
+// Never re-serializes the full ~5.3 MB project JSON; replaces only the single numeric token.
+namespace {
+
+void skipJsonWs(const std::string& s, size_t& i) {
+  while (i < s.size()) {
+    char c = s[i];
+    if (c == ' ' || c == '\t' || c == '\r' || c == '\n') ++i;
+    else break;
+  }
+}
+
+bool skipJsonString(const std::string& s, size_t& i, std::string* out = nullptr) {
+  if (i >= s.size() || s[i] != '"') return false;
+  ++i;
+  if (out) out->clear();
+  while (i < s.size()) {
+    char c = s[i++];
+    if (c == '\\') {
+      if (i >= s.size()) return false;
+      char e = s[i++];
+      if (out) out->push_back(e);
+    } else if (c == '"') {
+      return true;
+    } else {
+      if (out) out->push_back(c);
+    }
+  }
+  return false;
+}
+
+bool skipJsonValue(const std::string& s, size_t& i) {
+  skipJsonWs(s, i);
+  if (i >= s.size()) return false;
+  char c = s[i];
+  if (c == '"') return skipJsonString(s, i);
+  if (c == '{') {
+    ++i;
+    skipJsonWs(s, i);
+    if (i < s.size() && s[i] == '}') { ++i; return true; }
+    while (i < s.size()) {
+      skipJsonWs(s, i);
+      if (!skipJsonString(s, i)) return false;
+      skipJsonWs(s, i);
+      if (i >= s.size() || s[i] != ':') return false;
+      ++i;
+      if (!skipJsonValue(s, i)) return false;
+      skipJsonWs(s, i);
+      if (i < s.size() && s[i] == ',') { ++i; continue; }
+      if (i < s.size() && s[i] == '}') { ++i; return true; }
+      return false;
+    }
+    return false;
+  }
+  if (c == '[') {
+    ++i;
+    skipJsonWs(s, i);
+    if (i < s.size() && s[i] == ']') { ++i; return true; }
+    while (i < s.size()) {
+      if (!skipJsonValue(s, i)) return false;
+      skipJsonWs(s, i);
+      if (i < s.size() && s[i] == ',') { ++i; continue; }
+      if (i < s.size() && s[i] == ']') { ++i; return true; }
+      return false;
+    }
+    return false;
+  }
+  size_t start = i;
+  while (i < s.size()) {
+    char ch = s[i];
+    if (ch == ',' || ch == '}' || ch == ']' || ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') break;
+    ++i;
+  }
+  return i > start;
+}
+
+bool findObjectMemberSpan(const std::string& s, size_t objStart, const char* targetKey,
+                          size_t& valStart, size_t& valEnd) {
+  size_t i = objStart;
+  skipJsonWs(s, i);
+  if (i >= s.size() || s[i] != '{') return false;
+  ++i;
+  skipJsonWs(s, i);
+  if (i < s.size() && s[i] == '}') return false;
+  std::string key;
+  while (i < s.size()) {
+    skipJsonWs(s, i);
+    if (!skipJsonString(s, i, &key)) return false;
+    skipJsonWs(s, i);
+    if (i >= s.size() || s[i] != ':') return false;
+    ++i;
+    skipJsonWs(s, i);
+    size_t vs = i;
+    if (!skipJsonValue(s, i)) return false;
+    size_t ve = i;
+    if (key == targetKey) {
+      valStart = vs;
+      valEnd = ve;
+      return true;
+    }
+    skipJsonWs(s, i);
+    if (i < s.size() && s[i] == ',') { ++i; continue; }
+    if (i < s.size() && s[i] == '}') return false;
+    return false;
+  }
+  return false;
+}
+
+bool findArrayElementSpan(const std::string& s, size_t arrStart, size_t targetIdx,
+                          size_t& elStart, size_t& elEnd) {
+  size_t i = arrStart;
+  skipJsonWs(s, i);
+  if (i >= s.size() || s[i] != '[') return false;
+  ++i;
+  skipJsonWs(s, i);
+  if (i < s.size() && s[i] == ']') return false;
+  size_t idx = 0;
+  while (i < s.size()) {
+    skipJsonWs(s, i);
+    size_t vs = i;
+    if (!skipJsonValue(s, i)) return false;
+    size_t ve = i;
+    if (idx == targetIdx) {
+      elStart = vs;
+      elEnd = ve;
+      return true;
+    }
+    ++idx;
+    skipJsonWs(s, i);
+    if (i < s.size() && s[i] == ',') { ++i; continue; }
+    if (i < s.size() && s[i] == ']') return false;
+    return false;
+  }
+  return false;
+}
+
+bool patchMixableVolumeInJsonText(std::string& text, int trackIndex, int padIdx,
+                                  double volume, std::string& err) {
+  size_t jsonStart = text.find('{');
+  if (jsonStart == std::string::npos) { err = "project JSON object not found"; return false; }
+  size_t curStart = jsonStart, curEnd = text.size();
+  size_t ds = 0, de = 0;
+  if (findObjectMemberSpan(text, curStart, "data", ds, de) && ds < text.size() && text[ds] == '{') {
+    curStart = ds;
+    curEnd = de;
+  }
+  size_t ts = 0, te = 0;
+  if (!findObjectMemberSpan(text, curStart, "tracks", ts, te)) { err = "tracks array missing"; return false; }
+  size_t trs = 0, tre = 0;
+  if (!findArrayElementSpan(text, ts, static_cast<size_t>(trackIndex), trs, tre)) { err = "trackIndex out of range"; return false; }
+  size_t ps = 0, pe = 0;
+  if (!findObjectMemberSpan(text, trs, "program", ps, pe)) { err = "program object missing"; return false; }
+  size_t drs = 0, dre = 0;
+  if (!findObjectMemberSpan(text, ps, "drum", drs, dre)) { err = "drum object missing"; return false; }
+  size_t is = 0, ie = 0;
+  if (!findObjectMemberSpan(text, drs, "instruments", is, ie)) { err = "instruments array missing"; return false; }
+  size_t ins = 0, ine = 0;
+  if (!findArrayElementSpan(text, is, static_cast<size_t>(padIdx), ins, ine)) { err = "padIdx out of range"; return false; }
+  size_t ms = 0, me = 0;
+  if (!findObjectMemberSpan(text, ins, "mixable", ms, me)) { err = "mixable object missing"; return false; }
+  size_t vs = 0, ve = 0;
+  if (!findObjectMemberSpan(text, ms, "volume", vs, ve)) { err = "mixable.volume field missing"; return false; }
+  char numBuf[32];
+  if (volume <= 0.0) std::snprintf(numBuf, sizeof(numBuf), "0.0");
+  else if (volume >= 1.0) std::snprintf(numBuf, sizeof(numBuf), "1.0");
+  else std::snprintf(numBuf, sizeof(numBuf), "%.9g", volume);
+  text.replace(vs, ve - vs, numBuf);
+  (void)curEnd;
+  return true;
+}
+
+bool patchXpjMixableVolume(const std::string& path, int trackIndex, int padIdx,
+                           double volume, std::string& backupPathOut, std::string& err) {
+  std::string raw;
+  if (!readFile(path, raw) || raw.empty()) { err = "project file unreadable"; return false; }
+  bool isGzip = (raw.size() >= 2 && static_cast<unsigned char>(raw[0]) == 0x1f &&
+                 static_cast<unsigned char>(raw[1]) == 0x8b);
+  std::string text;
+  void* zlib = nullptr;
+  using GzOpenFn = void* (*)(const char*, const char*);
+  using GzReadFn = int (*)(void*, void*, unsigned);
+  using GzWriteFn = int (*)(void*, const void*, unsigned);
+  using GzCloseFn = int (*)(void*);
+  GzOpenFn gzOpen = nullptr;
+  GzReadFn gzRead = nullptr;
+  GzWriteFn gzWrite = nullptr;
+  GzCloseFn gzClose = nullptr;
+  if (isGzip) {
+    zlib = ::dlopen("libz.so.1", RTLD_LAZY);
+    if (!zlib) zlib = ::dlopen("libz.so", RTLD_LAZY);
+    if (!zlib) { err = "libz.so.1 missing"; return false; }
+    gzOpen = reinterpret_cast<GzOpenFn>(::dlsym(zlib, "gzopen"));
+    gzRead = reinterpret_cast<GzReadFn>(::dlsym(zlib, "gzread"));
+    gzWrite = reinterpret_cast<GzWriteFn>(::dlsym(zlib, "gzwrite"));
+    gzClose = reinterpret_cast<GzCloseFn>(::dlsym(zlib, "gzclose"));
+    if (!gzOpen || !gzRead || !gzWrite || !gzClose) {
+      ::dlclose(zlib);
+      err = "libz gz symbols missing";
+      return false;
+    }
+    void* gz = gzOpen(path.c_str(), "rb");
+    if (!gz) { ::dlclose(zlib); err = "gzopen read failed"; return false; }
+    char buf[8192];
+    int n = 0;
+    while ((n = gzRead(gz, buf, sizeof(buf))) > 0 && text.size() < 32u * 1024u * 1024u) {
+      text.append(buf, static_cast<size_t>(n));
+    }
+    gzClose(gz);
+    if (n < 0) { ::dlclose(zlib); err = "gzread failed"; return false; }
+  } else {
+    text = std::move(raw);
+  }
+  if (!patchMixableVolumeInJsonText(text, trackIndex, padIdx, volume, err)) {
+    if (zlib) ::dlclose(zlib);
+    return false;
+  }
+  backupPathOut = path + ".wmqol-bak";
+  std::error_code ec;
+  if (!std::filesystem::exists(backupPathOut, ec)) {
+    std::filesystem::copy_file(path, backupPathOut,
+                               std::filesystem::copy_options::none, ec);
+    if (ec) {
+      if (zlib) ::dlclose(zlib);
+      err = "backup failed: " + ec.message();
+      return false;
+    }
+  }
+  std::string tmpPath = path + ".wmqol-tmp";
+  if (isGzip) {
+    void* gzw = gzOpen(tmpPath.c_str(), "wb");
+    if (!gzw) { ::dlclose(zlib); err = "gzopen write failed"; return false; }
+    size_t off = 0;
+    while (off < text.size()) {
+      unsigned chunk = static_cast<unsigned>(std::min<size_t>(65536, text.size() - off));
+      if (gzWrite(gzw, text.data() + off, chunk) <= 0) {
+        gzClose(gzw);
+        ::dlclose(zlib);
+        std::filesystem::remove(tmpPath, ec);
+        err = "gzwrite failed";
+        return false;
+      }
+      off += chunk;
+    }
+    gzClose(gzw);
+    ::dlclose(zlib);
+    if (::rename(tmpPath.c_str(), path.c_str()) != 0) {
+      std::filesystem::remove(tmpPath, ec);
+      err = "atomic rename failed";
+      return false;
+    }
+  } else {
+    if (!writeFileAtomic(path, text)) {
+      err = "atomic write failed";
+      return false;
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
 bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
                                     bool& ok, bool& applied,
                                     bool& modelUpdated, std::string& reason,
@@ -2558,7 +2826,67 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
   if (name == "select_project_track" || name == "select_song_part" ||
       name == "set_part_mute" || name == "set_part_solo" ||
       name == "set_part_color" || name == "set_cell_part_mute" ||
-      name == "set_cell_part_color" || name == "set_row_label_mode") {
+      name == "set_cell_part_color" || name == "set_row_label_mode" ||
+      name == "set_part_volume") {
+    reason = kF17Reason;
+    if (name == "set_part_volume") {
+      // Decision 2 (hardware proven 22 Dec 2026):
+      // Patch ONLY data.tracks[trackIndex].program.drum.instruments[padIdx].mixable.volume (0.0-1.0).
+      int64_t ti = selectedProjectTrackIdx_;
+      int64_t padIdx = -1;
+      std::string pk = cmd.getString("partKey", "");
+      if (!pk.empty()) {
+        size_t c1 = pk.find(':');
+        size_t c2 = (c1 != std::string::npos) ? pk.find(':', c1 + 1) : std::string::npos;
+        if (c1 != std::string::npos && c2 != std::string::npos) {
+          ti = std::atoi(pk.substr(0, c1).c_str());
+          std::string bankStr = pk.substr(c1 + 1, c2 - c1 - 1);
+          int padNum = std::atoi(pk.substr(c2 + 1).c_str());
+          if (!bankStr.empty() && bankStr[0] >= 'A' && bankStr[0] <= 'H' && padNum >= 1 && padNum <= 16) {
+            padIdx = (bankStr[0] - 'A') * 16 + (padNum - 1);
+          }
+        }
+      }
+      int64_t cmdTi = 0, cmdPad = 0;
+      if (intField(cmd, "trackIndex", cmdTi)) ti = cmdTi;
+      if (intField(cmd, "padIdx", cmdPad)) padIdx = cmdPad;
+      double vol = 0.0;
+      if (!finiteNumber(cmd, "volume", vol) || vol < 0.0 || vol > 1.0) {
+        ok = false; error = "volume must be 0.0-1.0"; return true;
+      }
+      if (padIdx < 0 || padIdx > 127) {
+        ok = false; error = "valid padIdx (0-127) or partKey required"; return true;
+      }
+      if (loadedProjectPath_.empty()) {
+        ok = false; error = "no project loaded"; return true;
+      }
+      if (isReadOnlyDemoProjectUnlocked(loadedProjectPath_) ||
+          !isProjectFolderWritableUnlocked(loadedProjectPath_)) {
+        ok = false; error = "project file is read-only; cannot patch mixable.volume"; return true;
+      }
+      std::string backupPath, patchErr;
+      if (!patchXpjMixableVolume(loadedProjectPath_, static_cast<int>(ti),
+                                 static_cast<int>(padIdx), vol, backupPath, patchErr)) {
+        ok = false; error = "mixable.volume patch failed: " + patchErr; return true;
+      }
+      for (auto& mt : musicalTracks_) {
+        if (mt.trackIndex == ti) {
+          mt.volumeForPad[static_cast<int>(padIdx)] = vol;
+          break;
+        }
+      }
+      applied = true;
+      modelUpdated = true;
+      result = Json::makeObject();
+      result.set("trackIndex", Json::makeNumber(static_cast<double>(ti)));
+      result.set("padIdx", Json::makeNumber(static_cast<double>(padIdx)));
+      result.set("volume", Json::makeNumber(vol));
+      result.set("backupPath", Json::makeString(backupPath));
+      result.set("reloaded", Json::makeBool(false));
+      result.set("warning", Json::makeString("Project file updated; reload interrupts playback and discards unsaved stock edits"));
+      hasResult = true;
+      return true;
+    }
     reason = kF17Reason;
     if (name == "select_project_track") {
       int64_t ti = 0;

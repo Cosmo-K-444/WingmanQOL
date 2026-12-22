@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { useStore } from '../store';
+import { probeSampleFile } from '../api';
 import { auditionSample, previewPitch } from '../audio';
 import { NOTE_NAMES, PAD_PITCH, pitchName, type Note } from '../types';
 import Knob from './Knob';
@@ -381,106 +382,229 @@ export function StepEditPanel() {
 /* F09 Sample page panel                                               */
 /* ------------------------------------------------------------------ */
 
+function drawPeaksCanvas(canvas: HTMLCanvasElement | null, peaks: number[], color = '#dce6f5') {
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  if (peaks.length === 0) return;
+  ctx.fillStyle = color;
+  const mid = h / 2;
+  const barW = Math.max(1, w / peaks.length);
+  for (let i = 0; i < peaks.length; i++) {
+    const v = Math.max(0, Math.min(1, peaks[i]));
+    const bh = Math.max(1, v * (h * 0.86));
+    ctx.fillRect(i * barW, mid - bh / 2, Math.max(1, barW - 0.5), bh);
+  }
+}
+
 export function SamplePanel() {
-  const pads = useStore((s) => s.state.pads);
+  const state = useStore((s) => s.state);
+  const pads = state.pads;
   const selectedPad = useStore((s) => s.selectedPad);
   const selectPad = useStore((s) => s.selectPad);
   const setPadSample = useStore((s) => s.setPadSample);
-  const setPadVolume = useStore((s) => s.setPadVolume);
   const triggerPad = useStore((s) => s.triggerPad);
+  const stopAll = useStore((s) => s.stopAll);
+  const setPage = useStore((s) => s.setPage);
+  const unitUrl = useStore((s) => s.unitUrl);
+  const command = useStore((s) => s.command);
+  const note = useStore((s) => s.note);
+
+  const [padBank, setPadBank] = useState<string>(state.padBank.letter && /^[A-H]$/.test(state.padBank.letter) ? state.padBank.letter : 'A');
+  const [warpBpm, setWarpBpm] = useState<number>(Math.round(state.transport.bpm || 120));
+  const [peaksByPath, setPeaksByPath] = useState<Record<string, number[]>>({});
+  const mainWaveRef = useRef<HTMLCanvasElement | null>(null);
 
   const pad = pads.find((p) => p.id === selectedPad) ?? pads[0];
   if (!pad) return null;
   const smp = pad.sample;
-  const dur = smp.durationSec;
+  const padNumStr = String(pad.id).padStart(2, '0');
+  const sx = (state.wingman0336.sampleExtra && typeof state.wingman0336.sampleExtra === 'object')
+    ? state.wingman0336.sampleExtra as Record<string, unknown>
+    : {};
+  const warpEngine = typeof sx.warpEngine === 'string' ? sx.warpEngine : 'rubberband-r3';
+
+  useEffect(() => {
+    const p = smp.path;
+    if (!p || peaksByPath[p]) return;
+    let alive = true;
+    void probeSampleFile(unitUrl, 'card', p).then((res) => {
+      if (!alive) return;
+      const arr = Array.isArray((res as Record<string, unknown>)?.peaks)
+        ? ((res as Record<string, unknown>).peaks as unknown[]).map((n) => Number(n) || 0)
+        : [];
+      if (arr.length > 0) setPeaksByPath((prev) => ({ ...prev, [p]: arr }));
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [smp.path, unitUrl, peaksByPath]);
+
+  const activePeaks = smp.path ? (peaksByPath[smp.path] ?? []) : [];
+  useEffect(() => {
+    drawPeaksCanvas(mainWaveRef.current, activePeaks, '#dce6f5');
+  }, [activePeaks]);
+
+  const orderedPads = [13, 14, 15, 16, 9, 10, 11, 12, 5, 6, 7, 8, 1, 2, 3, 4]
+    .map((id) => pads.find((p) => p.id === id))
+    .filter((p): p is NonNullable<typeof p> => Boolean(p));
+
+  const runWarp = () => {
+    const baseBpm = Math.max(20, state.transport.bpm || 120);
+    const timeFactor = Math.max(0.25, Math.min(4.0, baseBpm / Math.max(20, warpBpm)));
+    void command({
+      type: 'start_sample_job',
+      engine: warpEngine,
+      pad: pad.id,
+      timeFactor,
+      semitones: smp.tuneSemitones,
+    }, (s) => s);
+  };
 
   return (
-    <section className="panel" aria-label="Sample">
-      <div className="panel-head">
-        <h2>Sample</h2>
-        <span className="muted">F09 · pad {pad.id} {pad.name}</span>
-      </div>
-
-      <div className="row wrap">
-        <button type="button" onClick={() => selectPad(((pad.id + 14) % 16) + 1)} aria-label="Previous pad">←</button>
-        <label className="inline">Pad
-          <select value={pad.id} onChange={(e) => selectPad(Number(e.target.value))}>
-            {pads.map((p) => <option key={p.id} value={p.id}>{p.id}. {p.name}</option>)}
-          </select>
-        </label>
-        <button type="button" onClick={() => selectPad((pad.id % 16) + 1)} aria-label="Next pad">→</button>
-        <button type="button" onClick={() => triggerPad(pad.id)}>
-          Audition pad
-        </button>
-      </div>
-
-      <p className="sample-name">
-        {smp.name ? <><strong>{smp.name}</strong> <span className="muted">{smp.path} · {dur ? sec(dur) : 'duration unknown'}</span></>
-          : <span className="muted">No sample assigned to this pad in the model yet.</span>}
-      </p>
-
-      <div className="trim-bar" role="img"
-        aria-label={`Trim region ${pct(smp.trimStart)} to ${pct(smp.trimEnd)} of the sample`}>
-        <div className="trim-region" style={{
-          left: `${smp.trimStart * 100}%`,
-          width: `${Math.max(1, (smp.trimEnd - smp.trimStart) * 100)}%`,
-        }} />
-      </div>
-
-      <div className="knob-grid">
-        <Knob label="Trim start" value={smp.trimStart} min={0} max={1} step={0.001}
-          defaultValue={0} format={(v) => pct(v) + (dur ? ` · ${sec(v * dur)}` : '')}
-          onChange={(v) => setPadSample(pad.id, { trimStart: v })} />
-        <Knob label="Trim end" value={smp.trimEnd} min={0} max={1} step={0.001}
-          defaultValue={1} format={(v) => pct(v) + (dur ? ` · ${sec(v * dur)}` : '')}
-          onChange={(v) => setPadSample(pad.id, { trimEnd: v })} />
-        <Knob label="Gain" value={smp.gainDb} min={-24} max={12} step={0.5}
-          bipolar defaultValue={0}
-          format={(v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} dB`}
-          onChange={(v) => setPadSample(pad.id, { gainDb: v })} />
-        <Knob label="Pad volume" value={pad.volume} min={0} max={1} step={0.01}
-          defaultValue={0.8} format={(v) => `${Math.round(v * 100)}%`}
-          onChange={(v) => setPadVolume(pad.id, v)} />
-        <Knob label="Tune" value={smp.tuneSemitones} min={-12} max={12} step={1}
-          bipolar defaultValue={0}
-          format={(v) => `${v > 0 ? '+' : ''}${v} st`}
-          onChange={(v) => setPadSample(pad.id, { tuneSemitones: v })} />
-        <Knob label="Fine tune" value={smp.tuneCents} min={-100} max={100} step={1}
-          bipolar defaultValue={0}
-          format={(v) => `${v > 0 ? '+' : ''}${v}¢`}
-          onChange={(v) => setPadSample(pad.id, { tuneCents: v })} />
-      </div>
-
-      <div className="row wrap">
-        {([['loop', 'Loop'], ['reverse', 'Reverse'], ['normalize', 'Normalize']] as const).map(([key, label]) => (
-          <button key={key} type="button" className={`src-both ${smp[key] ? 'toggle on' : 'toggle'}`}
-            aria-pressed={smp[key]}
-            onClick={() => setPadSample(pad.id, { [key]: !smp[key] })}>
-            {label} {smp[key] ? 'on' : 'off'}
+    <section className="panel pad-sample-panel" aria-label="Pad Sample">
+      <div className="pad-sample-head">
+        <div className="pad-sample-title">
+          <h2>Pad Sample</h2>
+          <span className="pad-sample-sub">{padBank}{padNumStr}{smp.name ? ` · ${smp.name}` : ''}</span>
+        </div>
+        <div className="pad-sample-transport">
+          <button
+            type="button"
+            className="pad-sample-play"
+            onClick={() => triggerPad(pad.id)}
+          >
+            Play
           </button>
-        ))}
-        <button type="button" className="src-sampqol" onClick={() => setPadSample(pad.id, { trimStart: 0, trimEnd: 1 })}>
-          Reset trim
-        </button>
-        <button type="button" className="src-sampqol danger" onClick={() => {
-          if (!window.confirm('Apply destructive sample process / trim to disk (takes snapshot first)?')) return;
-          void useStore.getState().command({ type: 'start_sample_job', engine: 'wingman-dsp', pad: pad.id, destructive: true, confirm: true }, (s) => s);
-        }}>Destructive Process (Wingman DSP)</button>
+          <button
+            type="button"
+            className="pad-sample-stop"
+            onClick={() => stopAll()}
+          >
+            Stop
+          </button>
+        </div>
       </div>
-      <div className="callout">
-        <strong>Warp &amp; Stems (Decisions 18 Dec 2026)</strong>
-        <div className="row wrap">
-          <button type="button" className="src-sampqol" onClick={() => void useStore.getState().command({ type: 'start_sample_job', engine: 'rubberband-r2', pad: pad.id }, (s) => s)}>Warp Rubber Band R2 (unit default — unbundled)</button>
-          <button type="button" className="src-sampqol" onClick={() => void useStore.getState().command({ type: 'start_sample_job', engine: 'rubberband-r3', pad: pad.id }, (s) => s)}>Warp Rubber Band R3 (PC/HQ — unbundled)</button>
-          <button type="button" className="src-sampqol" onClick={() => void useStore.getState().command({ type: 'start_sample_job', engine: 'signalsmith', pad: pad.id }, (s) => s)}>Warp Signalsmith (MIT — unbundled)</button>
+
+      <div className="pad-sample-wave-box" role="img" aria-label={smp.name ? `${smp.name} waveform` : 'Empty sample'}>
+        <div className="pad-sample-ruler" aria-hidden="true">
+          {[1, 2, 3, 4, 5, 6, 7, 8].map((b) => <span key={b}>{b}</span>)}
         </div>
-        <div className="row wrap">
-          <button type="button" className="src-sampqol" onClick={() => void useStore.getState().command({ type: 'start_stem_job', engine: 'ht-demucs', target: 'unit', pad: pad.id }, (s) => s)}>Unit Stems: HT-Demucs (MIT)</button>
-          <button type="button" className="src-sampqol" onClick={() => void useStore.getState().command({ type: 'start_stem_job', engine: 'spleeter', target: 'unit', pad: pad.id }, (s) => s)}>Unit Stems: Spleeter (MIT)</button>
-          <button type="button" className="src-sampqol" onClick={() => void useStore.getState().command({ type: 'start_stem_job', engine: 'scnet', target: 'companion', pad: pad.id }, (s) => s)}>Companion Stems: SCNet (ONNX WebGPU/WASM)</button>
-          <button type="button" className="src-sampqol" onClick={() => void useStore.getState().command({ type: 'start_stem_job', engine: 'open-unmix', target: 'companion', pad: pad.id }, (s) => s)}>Companion Stems: Open-Unmix (MIT)</button>
+        <canvas ref={mainWaveRef} width={720} height={148} className="pad-sample-wave-canvas" />
+        <div
+          className="pad-sample-trim-shade"
+          style={{
+            left: `${smp.trimStart * 100}%`,
+            width: `${Math.max(1, (smp.trimEnd - smp.trimStart) * 100)}%`,
+          }}
+        />
+        <div className="pad-sample-playhead" style={{ left: `${smp.trimStart * 100}%` }} />
+      </div>
+
+      <div className="pad-sample-ctrl-row">
+        <div className="pad-sample-group">
+          <span className="pad-sample-group-title">Chop</span>
+          <div className="pad-sample-grid-2x2">
+            <button type="button" className="pad-sample-btn-green" onClick={() => setPage('chop')}>Regions</button>
+            <button type="button" className="pad-sample-btn-blue" onClick={() => setPage('chop')}>Threshold</button>
+            <button type="button" className="pad-sample-btn-blue" onClick={() => setPage('chop')}>Manual</button>
+            <button type="button" className="pad-sample-btn-blue" onClick={() => setPage('chop')}>Tap</button>
+          </div>
         </div>
-        <p className="muted">External Rubber Band (GPLv2/commercial), Signalsmith (MIT), and ONNX stem model weights require separate installation; jobs fail closed with exact missing-engine status (no silent fallback).</p>
+        <div className="pad-sample-group">
+          <span className="pad-sample-group-title">Process</span>
+          <div className="pad-sample-grid-2x2">
+            <button type="button" className="pad-sample-btn-dark" onClick={() => setPadSample(pad.id, { normalize: !smp.normalize })}>Normalize</button>
+            <button type="button" className="pad-sample-btn-dark" onClick={() => setPadSample(pad.id, { reverse: !smp.reverse })}>Reverse</button>
+            <button type="button" className="pad-sample-btn-dark" onClick={() => void command({ type: 'start_stem_job', engine: 'ht-demucs', target: 'unit', pad: pad.id }, (s) => s)}>Stems</button>
+            <button type="button" className="pad-sample-btn-dark" onClick={() => void command({ type: 'chop_extract', confirm: true }, (s) => s)}>Extract</button>
+          </div>
+        </div>
+        <div className="pad-sample-group">
+          <span className="pad-sample-group-title">Warp</span>
+          <div className="pad-sample-warp-row">
+            <Knob
+              label="BPM"
+              sizePx={34}
+              tone="panel"
+              value={warpBpm}
+              min={40}
+              max={240}
+              step={1}
+              defaultValue={Math.round(state.transport.bpm || 120)}
+              format={(v) => String(Math.round(v))}
+              onChange={(v) => setWarpBpm(Math.round(v))}
+            />
+            <button type="button" className="pad-sample-btn-green" onClick={runWarp}>Warp</button>
+            <button type="button" className="pad-sample-btn-orange" onClick={() => {
+              void command({ type: 'key_analyze', pad: pad.id }, (s) => s);
+              note('Match Key requested.');
+            }}>Match Key</button>
+          </div>
+        </div>
+        <div className="pad-sample-group">
+          <span className="pad-sample-group-title">Pitch</span>
+          <div className="pad-sample-warp-row">
+            <Knob
+              label="Semitone"
+              sizePx={34}
+              tone="panel"
+              bipolar
+              value={smp.tuneSemitones}
+              min={-12}
+              max={12}
+              step={1}
+              defaultValue={0}
+              format={(v) => `${v > 0 ? '+' : ''}${Math.round(v)}`}
+              onChange={(v) => setPadSample(pad.id, { tuneSemitones: Math.round(v) })}
+            />
+          </div>
+        </div>
+      </div>
+
+      <div className="pad-sample-lower">
+        <div className="pad-bank-strip" role="group" aria-label="Pad Bank">
+          {['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'].map((b) => (
+            <button
+              key={b}
+              type="button"
+              className={`pad-bank-btn${padBank === b ? ' active' : ''}`}
+              aria-pressed={padBank === b}
+              onClick={() => setPadBank(b)}
+            >
+              {b}
+            </button>
+          ))}
+        </div>
+        <div className="pad-mpc-grid" role="group" aria-label="Pads">
+          {orderedPads.map((p) => {
+            const tilePeaks = p.sample.path ? (peaksByPath[p.sample.path] ?? []) : [];
+            return (
+              <button
+                key={p.id}
+                type="button"
+                className={`pad-mpc-tile${p.id === pad.id ? ' selected' : ''}`}
+                aria-label={`Pad ${padBank}${p.id} ${p.sample.name || p.name}`}
+                onClick={() => {
+                  selectPad(p.id);
+                  triggerPad(p.id);
+                }}
+              >
+                <canvas
+                  width={120}
+                  height={38}
+                  className="pad-mpc-tile-wave"
+                  ref={(el) => drawPeaksCanvas(el, tilePeaks, '#f4f7fc')}
+                />
+                <span className="pad-mpc-tile-label">
+                  <strong>{p.id}</strong>
+                  <span>{p.sample.name || ''}</span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
       </div>
     </section>
   );
@@ -578,6 +702,21 @@ export function ChopPanel() {
         <Knob label="Minimum slice" value={chop.minSliceMs} min={20} max={1000}
           step={10} defaultValue={120} format={(v) => `${Math.round(v)} ms`}
           onChange={(v) => setChop({ minSliceMs: Math.round(v) })} />
+        {source && (
+          <>
+            <Knob label="Trim start" value={source.sample.trimStart} min={0} max={1} step={0.001}
+              defaultValue={0} format={(v) => pct(v) + (dur ? ` · ${sec(v * dur)}` : '')}
+              onChange={(v) => useStore.getState().setPadSample(source.id, { trimStart: v })} />
+            <Knob label="Trim end" value={source.sample.trimEnd} min={0} max={1} step={0.001}
+              defaultValue={1} format={(v) => pct(v) + (dur ? ` · ${sec(v * dur)}` : '')}
+              onChange={(v) => useStore.getState().setPadSample(source.id, { trimEnd: v })} />
+            <button type="button" className={source.sample.loop ? 'toggle on' : 'toggle'}
+              aria-pressed={source.sample.loop}
+              onClick={() => useStore.getState().setPadSample(source.id, { loop: !source.sample.loop })}>
+              Loop {source.sample.loop ? 'on' : 'off'}
+            </button>
+          </>
+        )}
         <span className="row wrap">
           <button type="button" className="src-sampqol" disabled={chop.slices.length === 0} onClick={() => {
             if (!window.confirm('Auto-assign slices across banks A–H (overwriting occupied pads if planned)?')) return;

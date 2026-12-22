@@ -2144,33 +2144,89 @@ void StateModel::writeSongOverlayStateUnlocked() const {
   ost.braceStartStep = braceStartStep;
   ost.braceSteps = std::max(1, braceSteps);
 
-  const SequenceState* curSeqForOverlay = findSequence(sequence_);
-  for (int tid = 1; tid <= 16; ++tid) {
-    wingman::overlay::OverlayTrack tr;
-    tr.id = tid;
-    const TrackState* t = findTrack(tid);
-    if (t) {
-      tr.name = t->name;
-      tr.color = t->color;
-      tr.mute = t->mute;
-      tr.solo = t->solo;
-      bool seqHas = false;
-      if (curSeqForOverlay) {
-        auto it = curSeqForOverlay->trackNotes.find(tid);
-        if (it != curSeqForOverlay->trackNotes.end() && !it->second.empty()) seqHas = true;
-      }
-      if (!seqHas) {
-        for (const auto& q : sequences_) {
-          auto it = q.trackNotes.find(tid);
-          if (it != q.trackNotes.end() && !it->second.empty()) { seqHas = true; break; }
+  const MusicalTrackInfo* activeMt = nullptr;
+  for (const auto& mt : musicalTracks_) {
+    if (mt.trackIndex == selectedProjectTrackIdx_) { activeMt = &mt; break; }
+  }
+  if (!activeMt && !musicalTracks_.empty()) activeMt = &musicalTracks_.front();
+  char bankCh = (songOverlayPadBank_ >= 'A' && songOverlayPadBank_ <= 'H') ? songOverlayPadBank_ : 'A';
+  int bankIdx = bankCh - 'A';
+
+  for (size_t i = 0; i < ost.steps.size() && i < song_.size(); ++i) {
+    const SongStep& st = song_[i];
+    const SequenceState* q = findSequence(st.sequence);
+    if (activeMt && q) {
+      ost.steps[i].hasPadMask = true;
+      uint32_t mask = 0;
+      auto it = q->projectTrackUsedNotes.find(activeMt->trackIndex);
+      if (it != q->projectTrackUsedNotes.end()) {
+        for (int pad = 1; pad <= 16; ++pad) {
+          int padIdx = bankIdx * 16 + (pad - 1);
+          auto nIt = activeMt->noteForPad.find(padIdx);
+          int midiNote = (nIt != activeMt->noteForPad.end()) ? nIt->second : (36 + padIdx);
+          if (std::find(it->second.begin(), it->second.end(), midiNote) != it->second.end()) {
+            mask |= (1u << (pad - 1));
+          }
         }
       }
-      tr.hasNotes = seqHas || !t->notes.empty();
-    } else {
-      tr.name = "Track " + std::to_string(tid);
-      tr.hasNotes = false;
+      ost.steps[i].padMask = mask;
     }
-    ost.tracks.push_back(std::move(tr));
+  }
+
+  if (activeMt) {
+    for (int pad = 1; pad <= 16; ++pad) {
+      wingman::overlay::OverlayTrack tr;
+      tr.id = pad;
+      int padIdx = bankIdx * 16 + (pad - 1);
+      auto nIt = activeMt->noteForPad.find(padIdx);
+      int midiNote = (nIt != activeMt->noteForPad.end()) ? nIt->second : (36 + padIdx);
+      std::string partKey = std::to_string(activeMt->trackIndex) + ":" +
+                            std::string(1, bankCh) + ":" + std::to_string(pad);
+      auto snIt = activeMt->sampleNameForNote.find(midiNote);
+      std::string sname = (snIt != activeMt->sampleNameForNote.end()) ? snIt->second : "";
+      char pbuf[8];
+      std::snprintf(pbuf, sizeof(pbuf), "%c%02d", bankCh, pad);
+      tr.name = sname.empty() ? std::string(pbuf) : (sname + " " + pbuf);
+      auto pcIt = partColors_.find(partKey);
+      tr.color = (pcIt != partColors_.end() && !pcIt->second.empty()) ? pcIt->second : "#FF3636";
+      tr.mute = std::find(partMutes_.begin(), partMutes_.end(), partKey) != partMutes_.end();
+      tr.solo = std::find(partSolos_.begin(), partSolos_.end(), partKey) != partSolos_.end();
+      bool anyStepHas = false;
+      for (const auto& os : ost.steps) {
+        if (os.hasPadMask && ((os.padMask & (1u << (pad - 1))) != 0)) { anyStepHas = true; break; }
+      }
+      tr.hasNotes = anyStepHas;
+      ost.tracks.push_back(std::move(tr));
+    }
+  } else {
+    const SequenceState* curSeqForOverlay = findSequence(sequence_);
+    for (int tid = 1; tid <= 16; ++tid) {
+      wingman::overlay::OverlayTrack tr;
+      tr.id = tid;
+      const TrackState* t = findTrack(tid);
+      if (t) {
+        tr.name = t->name;
+        tr.color = t->color;
+        tr.mute = t->mute;
+        tr.solo = t->solo;
+        bool seqHas = false;
+        if (curSeqForOverlay) {
+          auto it = curSeqForOverlay->trackNotes.find(tid);
+          if (it != curSeqForOverlay->trackNotes.end() && !it->second.empty()) seqHas = true;
+        }
+        if (!seqHas) {
+          for (const auto& q : sequences_) {
+            auto it = q.trackNotes.find(tid);
+            if (it != q.trackNotes.end() && !it->second.empty()) { seqHas = true; break; }
+          }
+        }
+        tr.hasNotes = seqHas || !t->notes.empty();
+      } else {
+        tr.name = "Track " + std::to_string(tid);
+        tr.hasNotes = false;
+      }
+      ost.tracks.push_back(std::move(tr));
+    }
   }
 
   const char* env = std::getenv("WINGMAN_SONG_OVERLAY_STATE_PATH");
@@ -2224,8 +2280,6 @@ std::string StateModel::buildSongOverlayMirrorBatch(uint64_t since,
       os.cellMutes = st.cellMutes;
       os.cellPartMutes = st.cellPartMutes;
       os.cellPartColors = st.cellPartColors;
-    os.cellPartMutes = st.cellPartMutes;
-    os.cellPartColors = st.cellPartColors;
       if (st.id == songSelectedStepId_) ost.selectedStepIdx = static_cast<int>(i);
       if (offset <= songBraceStartBar_) braceStartStep = static_cast<int>(i);
       int stepBars = os.bars * os.repeats;
@@ -2243,33 +2297,89 @@ std::string StateModel::buildSongOverlayMirrorBatch(uint64_t since,
     ost.braceStartStep = braceStartStep;
     ost.braceSteps = std::max(1, braceSteps);
 
-    const SequenceState* curSeqForOverlay = findSequence(sequence_);
-    for (int tid = 1; tid <= 16; ++tid) {
-      wingman::overlay::OverlayTrack tr;
-      tr.id = tid;
-      const TrackState* t = findTrack(tid);
-      if (t) {
-        tr.name = t->name;
-        tr.color = t->color;
-        tr.mute = t->mute;
-        tr.solo = t->solo;
-        bool seqHas = false;
-        if (curSeqForOverlay) {
-          auto it = curSeqForOverlay->trackNotes.find(tid);
-          if (it != curSeqForOverlay->trackNotes.end() && !it->second.empty()) seqHas = true;
-        }
-        if (!seqHas) {
-          for (const auto& q : sequences_) {
-            auto it = q.trackNotes.find(tid);
-            if (it != q.trackNotes.end() && !it->second.empty()) { seqHas = true; break; }
+    const MusicalTrackInfo* activeMt = nullptr;
+    for (const auto& mt : musicalTracks_) {
+      if (mt.trackIndex == selectedProjectTrackIdx_) { activeMt = &mt; break; }
+    }
+    if (!activeMt && !musicalTracks_.empty()) activeMt = &musicalTracks_.front();
+    char bankCh = (songOverlayPadBank_ >= 'A' && songOverlayPadBank_ <= 'H') ? songOverlayPadBank_ : 'A';
+    int bankIdx = bankCh - 'A';
+
+    for (size_t i = 0; i < ost.steps.size() && i < song_.size(); ++i) {
+      const SongStep& st = song_[i];
+      const SequenceState* q = findSequence(st.sequence);
+      if (activeMt && q) {
+        ost.steps[i].hasPadMask = true;
+        uint32_t mask = 0;
+        auto it = q->projectTrackUsedNotes.find(activeMt->trackIndex);
+        if (it != q->projectTrackUsedNotes.end()) {
+          for (int pad = 1; pad <= 16; ++pad) {
+            int padIdx = bankIdx * 16 + (pad - 1);
+            auto nIt = activeMt->noteForPad.find(padIdx);
+            int midiNote = (nIt != activeMt->noteForPad.end()) ? nIt->second : (36 + padIdx);
+            if (std::find(it->second.begin(), it->second.end(), midiNote) != it->second.end()) {
+              mask |= (1u << (pad - 1));
+            }
           }
         }
-        tr.hasNotes = seqHas || !t->notes.empty();
-      } else {
-        tr.name = "Track " + std::to_string(tid);
-        tr.hasNotes = false;
+        ost.steps[i].padMask = mask;
       }
-      ost.tracks.push_back(std::move(tr));
+    }
+
+    if (activeMt) {
+      for (int pad = 1; pad <= 16; ++pad) {
+        wingman::overlay::OverlayTrack tr;
+        tr.id = pad;
+        int padIdx = bankIdx * 16 + (pad - 1);
+        auto nIt = activeMt->noteForPad.find(padIdx);
+        int midiNote = (nIt != activeMt->noteForPad.end()) ? nIt->second : (36 + padIdx);
+        std::string partKey = std::to_string(activeMt->trackIndex) + ":" +
+                              std::string(1, bankCh) + ":" + std::to_string(pad);
+        auto snIt = activeMt->sampleNameForNote.find(midiNote);
+        std::string sname = (snIt != activeMt->sampleNameForNote.end()) ? snIt->second : "";
+        char pbuf[8];
+        std::snprintf(pbuf, sizeof(pbuf), "%c%02d", bankCh, pad);
+        tr.name = sname.empty() ? std::string(pbuf) : (sname + " " + pbuf);
+        auto pcIt = partColors_.find(partKey);
+        tr.color = (pcIt != partColors_.end() && !pcIt->second.empty()) ? pcIt->second : "#FF3636";
+        tr.mute = std::find(partMutes_.begin(), partMutes_.end(), partKey) != partMutes_.end();
+        tr.solo = std::find(partSolos_.begin(), partSolos_.end(), partKey) != partSolos_.end();
+        bool anyStepHas = false;
+        for (const auto& os : ost.steps) {
+          if (os.hasPadMask && ((os.padMask & (1u << (pad - 1))) != 0)) { anyStepHas = true; break; }
+        }
+        tr.hasNotes = anyStepHas;
+        ost.tracks.push_back(std::move(tr));
+      }
+    } else {
+      const SequenceState* curSeqForOverlay = findSequence(sequence_);
+      for (int tid = 1; tid <= 16; ++tid) {
+        wingman::overlay::OverlayTrack tr;
+        tr.id = tid;
+        const TrackState* t = findTrack(tid);
+        if (t) {
+          tr.name = t->name;
+          tr.color = t->color;
+          tr.mute = t->mute;
+          tr.solo = t->solo;
+          bool seqHas = false;
+          if (curSeqForOverlay) {
+            auto it = curSeqForOverlay->trackNotes.find(tid);
+            if (it != curSeqForOverlay->trackNotes.end() && !it->second.empty()) seqHas = true;
+          }
+          if (!seqHas) {
+            for (const auto& q : sequences_) {
+              auto it = q.trackNotes.find(tid);
+              if (it != q.trackNotes.end() && !it->second.empty()) { seqHas = true; break; }
+            }
+          }
+          tr.hasNotes = seqHas || !t->notes.empty();
+        } else {
+          tr.name = "Track " + std::to_string(tid);
+          tr.hasNotes = false;
+        }
+        ost.tracks.push_back(std::move(tr));
+      }
     }
     std::string serialized = wingman::overlay::serializeOverlayState(ost);
     if (serialized != lastOverlayMirrorHash_) {
@@ -2768,21 +2878,34 @@ bool StateModel::loadProjectFromFileUnlocked(const std::string& path) {
           }
         }
         MusicalTrackInfo mti;
-        if (isMusicalDrum) {
-          mti.trackIndex = static_cast<int>(trIdx);
-          mti.name = tname.empty() ? ("Track " + std::to_string(tid)) : tname;
-          const Json* pnm = prog->find("padNoteMap");
-          const Json* nfp = (pnm && pnm->isObject()) ? pnm->find("noteForPad") : nullptr;
-          if (nfp && nfp->isObject()) {
-            for (int pi = 0; pi < 128; ++pi) {
-              std::string vk = "value" + std::to_string(pi);
-              int64_t mv = -1;
-              if (intField(*nfp, vk.c_str(), mv) && mv >= 0 && mv <= 127) {
-                mti.noteForPad[pi] = static_cast<int>(mv);
-              }
-            }
+    if (isMusicalDrum) {
+      mti.trackIndex = static_cast<int>(trIdx);
+      mti.name = tname.empty() ? ("Track " + std::to_string(tid)) : tname;
+      const Json* pnm = prog->find("padNoteMap");
+      const Json* nfp = (pnm && pnm->isObject()) ? pnm->find("noteForPad") : nullptr;
+      if (nfp && nfp->isObject()) {
+        for (int pi = 0; pi < 128; ++pi) {
+          std::string vk = "value" + std::to_string(pi);
+          int64_t mv = -1;
+          if (intField(*nfp, vk.c_str(), mv) && mv >= 0 && mv <= 127) {
+            mti.noteForPad[pi] = static_cast<int>(mv);
           }
         }
+      }
+      const Json* drumObj = prog->find("drum");
+      const Json* drumInsts = (drumObj && drumObj->isObject()) ? drumObj->find("instruments") : nullptr;
+      if (drumInsts && drumInsts->isArray()) {
+        for (size_t pi = 0; pi < drumInsts->arr.size() && pi < 128; ++pi) {
+          const Json& inst = drumInsts->arr[pi];
+          if (!inst.isObject()) continue;
+          const Json* mix = inst.find("mixable");
+          double vol = 0.0;
+          if (mix && mix->isObject() && finiteNumber(*mix, "volume", vol)) {
+            mti.volumeForPad[static_cast<int>(pi)] = clamp01(vol);
+          }
+        }
+      }
+    }
         TrackState nt;
         nt.id = tid;
         nt.name = tname.empty() ? ("Track " + std::to_string(tid)) : tname;
@@ -3045,7 +3168,22 @@ bool StateModel::loadProjectFromFileUnlocked(const std::string& path) {
     else if (songObj->isObject()) stepsArr = songObj->find("items");
     if (!stepsArr && songObj->isObject()) stepsArr = songObj->find("steps");
   }
+  // Item 12: initial stock Song steps use exact 70-colour palette sequentially
+  // (left cols 1-7 stacked above right cols 8-14, left-to-right, row-by-row).
+  static const char* kPalette70Seq[70] = {
+    "#FF94A6", "#FFA529", "#CC9927", "#F7F47C", "#BFFB00", "#1AFF2F", "#25FFA8",
+    "#FF3636", "#F66C03", "#99724B", "#FFF034", "#87FF67", "#3DC300", "#00BFAF",
+    "#E2675A", "#FFA374", "#D3AD71", "#EDFFAE", "#D2E498", "#BAD074", "#9BC48D",
+    "#C6928B", "#B78256", "#99836A", "#BFBA69", "#A6BE00", "#7DB04D", "#88C2BA",
+    "#AF3333", "#A95131", "#724F41", "#DBC300", "#85961F", "#539F31", "#0A9C8E",
+    "#5CFFE8", "#8BC5FF", "#5480E4", "#92A7FF", "#D86CE4", "#E553A0", "#FFFFFF",
+    "#19E9FF", "#10A4EE", "#007DC0", "#886CE4", "#B677C6", "#FF39D4", "#D0D0D0",
+    "#D4FDE1", "#CDF1F8", "#B9C1E3", "#CDBBE4", "#AE98E5", "#E5DCE1", "#A9A9A9",
+    "#9BB3C4", "#85A5C2", "#8393CC", "#A595B5", "#BF9FBE", "#BC7196", "#7B7B7B",
+    "#236384", "#1A2F96", "#2F52A2", "#624BAD", "#A34BAD", "#CC2E6E", "#3C3C3C",
+  };
   if (stepsArr && stepsArr->isArray()) {
+    size_t stepColorIdx = 0;
     for (const Json& stj : stepsArr->arr) {
       if (!stj.isObject()) continue;
       SongStep st;
@@ -3064,6 +3202,8 @@ bool StateModel::loadProjectFromFileUnlocked(const std::string& path) {
           st.tempoBpm = std::max(20, std::min(300, static_cast<int>(std::llround(q->bpm))));
         }
       }
+      st.color = kPalette70Seq[stepColorIdx % 70];
+      ++stepColorIdx;
       parsedSong.push_back(std::move(st));
     }
   }
@@ -4478,9 +4618,6 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
       error = "safety snapshot failed before multi-track stock save";
       sidecarWriteErr = error;
     } else if (!pendingSaveProject.empty()) {
-      // Diagnostics only for stock save: no synthetic keys are sent and
-      // stock saved is never claimed. Sidecar adoption/flush beside the
-      // named project keeps first-save Song adoption working.
       sidecarPathAttempted = pendingSaveProject + kSidecarExtension;
       sidecarOk = bindSavedProject(pendingSaveProject,
                                    "companion-save-project");
@@ -4494,6 +4631,33 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
     } else {
       sidecarOk = flushSongAutosave("save-project-unsaved", true, &sidecarWriteErr);
     }
+    // Decision 8 (measured 1.4.0.8 Save Project sequence):
+    // Never send blind encoder clicks and never report stock saved from keys alone.
+    bool triggerStock = cmd.getBool("triggerStockSave", false);
+    std::string stockSignal = "none";
+    bool stockTriggered = false;
+    std::string stockErr;
+    if (triggerStock) {
+      if (readOnlyDemo) {
+        stockSignal = "read-only-demo";
+        stockErr = "Stock Save stopped: read-only demo project";
+      } else if (!folderWritable && !loadedProj.empty()) {
+        stockSignal = "folder-not-writable";
+        stockErr = "Stock Save stopped: project folder is not writable";
+      } else {
+        // Measured menu order: Load Project, Save Project, New Project, SD Card Access.
+        // Without a live verified Project-menu highlight reader, stop honestly instead
+        // of sending blind 2-CCW encoder clicks.
+        const char* hlEnv = std::getenv("WINGMAN_PROJECT_MENU_HIGHLIGHT");
+        if (!hlEnv || !*hlEnv) {
+          stockSignal = "highlight-unverified";
+          stockErr = "Stock Save stopped: helper cannot verify highlighted Project menu item reliably yet";
+        } else {
+          stockSignal = "highlight-unverified";
+          stockErr = "Stock Save stopped: highlight verification not wired on target build";
+        }
+      }
+    }
     if (!hasResult) result = Json::makeObject();
     hasResult = true;
     result.set("loadedProjectPath", Json::makeString(loadedProj));
@@ -4502,14 +4666,15 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
     result.set("sidecarPathAttempted", Json::makeString(sidecarPathAttempted));
     result.set("sidecarWriteSucceeded", Json::makeBool(sidecarOk));
     result.set("sidecarWriteError", Json::makeString(sidecarWriteErr));
-    result.set("stockSaveTriggered", Json::makeBool(false));
-    result.set("stockSaveCompletionSignal", Json::makeString("none"));
+    result.set("stockSaveTriggered", Json::makeBool(stockTriggered));
+    result.set("stockSaveCompletionSignal", Json::makeString(stockSignal));
+    result.set("stockSaveError", Json::makeString(stockErr));
     result.set("helperProjectCloseWriteObserved", Json::makeBool(closeWriteObs));
     result.set("lastHelperProjectEventTime", Json::makeNumber(static_cast<double>(lastEventTime)));
     result.set("songAutosaveDirty", Json::makeBool(songAutosaveDirty()));
     result.set("songSaveFailed", Json::makeBool(songSaveFailed()));
-    result.set("ok", Json::makeBool(ok && sidecarOk));
-    result.set("error", Json::makeString(ok ? sidecarWriteErr : error));
+    result.set("ok", Json::makeBool(ok && sidecarOk && (!triggerStock || stockTriggered)));
+    result.set("error", Json::makeString(ok ? (!stockErr.empty() ? stockErr : sidecarWriteErr) : error));
     result.set("sidecarSaved", Json::makeBool(sidecarOk));
     logSaveProjectDiagnostics(result);
     if (!sidecarOk && !readOnlyDemo) warning = "Song save failed";

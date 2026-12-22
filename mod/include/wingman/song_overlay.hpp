@@ -19,6 +19,8 @@ struct OverlayStep {
   int tempoBpm = 0;
   std::string color;
   bool missingSequence = false;
+  bool hasPadMask = false;
+  uint32_t padMask = 0;  // bit (pad-1) set when that pad has notes in this step
   std::vector<int> cellMutes;
   std::vector<std::string> cellPartMutes;
   std::map<std::string, std::string> cellPartColors;

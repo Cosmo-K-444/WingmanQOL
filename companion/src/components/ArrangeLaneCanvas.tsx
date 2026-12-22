@@ -31,6 +31,7 @@ export function ArrangeLaneCells({
   selectedStepId,
   playingStepId,
   onSelectCell,
+  onDoubleClickCell,
   onCellContextMenu,
   onCellLongPressStart,
   onCellLongPressEnd,
@@ -48,6 +49,7 @@ export function ArrangeLaneCells({
   selectedStepId: number | undefined;
   playingStepId: number | undefined;
   onSelectCell: (hit: LaneHit) => void;
+  onDoubleClickCell?: (hit: LaneHit) => void;
   onCellContextMenu: (x: number, y: number, hit: LaneHit) => void;
   onCellLongPressStart: (x: number, y: number, hit: LaneHit) => void;
   onCellLongPressEnd: () => void;
@@ -99,6 +101,11 @@ export function ArrangeLaneCells({
         const hit = hitAt(e.clientX, e.currentTarget);
         if (hit) onSelectCell(hit);
       }}
+      onDoubleClick={(e) => {
+        if (!onDoubleClickCell) return;
+        const hit = hitAt(e.clientX, e.currentTarget);
+        if (hit) onDoubleClickCell(hit);
+      }}
       onContextMenu={(e) => {
         const hit = hitAt(e.clientX, e.currentTarget);
         if (!hit) return;
@@ -121,8 +128,14 @@ export function ArrangeLaneCells({
         const isEffectiveMuted = dimByOtherSolo
           ? true
           : (rowMuted !== undefined ? (rowMuted || ownCellMuted) : (track.mute || ownCellMuted));
+        // Decision 5 / Item 13: step column colour is base gradient (Track 1 brightest),
+        // overridden by exact Cell colour only; Step color change never wipes Cell colour.
         const cellHex = partKey ? sp.step.cellPartColors?.[partKey] : undefined;
-        const cellBg = cellHex ? trackGradientColor(cellHex, colorSlot) : baseColor;
+        const stepBase = sp.step.color || rowColor || track.color || DEFAULT_TRACK_COLOR;
+        const cellBg = cellHex
+          ? trackGradientColor(cellHex, colorSlot)
+          : trackGradientColor(stepBase, colorSlot);
+        void baseColor;
         const isSel = selectedStepId === sp.step.id;
         const isPlaying = playingStepId === sp.step.id;
         return Array.from({ length: sp.step.repeats }, (_, r) => {

@@ -31,6 +31,8 @@ export interface KnobProps {
   bipolar?: boolean;
   format?: (v: number) => string;
   onChange: (v: number) => void;
+  onCommit?: (v: number) => void;
+  disabled?: boolean;
   ariaLabel?: string;
 }
 
@@ -57,7 +59,7 @@ function arcPath(cx: number, cy: number, r: number, fromDeg: number, toDeg: numb
 
 export default function Knob({
   label, value, min, max, step, defaultValue, size = 'standard',
-  bipolar = false, format, onChange, ariaLabel,
+  bipolar = false, format, onChange, onCommit, disabled = false, ariaLabel,
   sizePx, hideLabel = false, hideReadout = false, tone = 'dark',
 }: KnobProps) {
   const px = sizePx ?? (size === 'small' ? 35 : 45);
@@ -67,22 +69,25 @@ export default function Knob({
   const frac = range > 0 ? clamp((value - min) / range, 0, 1) : 0;
   const angle = START + frac * SWEEP;
   const centreAngle = START + SWEEP / 2;
-  const drag = useRef<{ y: number; value: number } | null>(null);
+  const drag = useRef<{ y: number; value: number; last: number } | null>(null);
   const knobRef = useRef<HTMLDivElement | null>(null);
 
-  const emit = (v: number) => {
+  const emit = (v: number, commit = false) => {
+    if (disabled) return;
     const snapped = step
       ? Math.round((v - min) / step) * step + min
       : v;
     const next = clamp(Math.round(snapped * 1e6) / 1e6, min, max);
     if (next !== value) onChange(next);
+    if (commit && onCommit) onCommit(next);
+    if (drag.current) drag.current.last = next;
   };
 
   // Latest props for the wheel listener, which is registered once (below)
   // and must never act on a stale value/onChange.
-  const latest = useRef({ value, min, max, step, onChange });
+  const latest = useRef({ value, min, max, step, onChange, onCommit, disabled });
   useEffect(() => {
-    latest.current = { value, min, max, step, onChange };
+    latest.current = { value, min, max, step, onChange, onCommit, disabled };
   });
 
   // Wheel: React attaches onWheel as a passive listener, so its
@@ -99,6 +104,7 @@ export default function Knob({
       e.stopPropagation();
       if (e.deltaY === 0) return;
       const p = latest.current;
+      if (p.disabled) return;
       const rangeNow = p.max - p.min;
       const fineStepNow = p.step ?? rangeNow / 100;
       const dir = e.deltaY < 0 ? 1 : -1;
@@ -110,7 +116,10 @@ export default function Knob({
         ? Math.round((raw - p.min) / p.step) * p.step + p.min
         : raw;
       const next = clamp(Math.round(snapped * 1e6) / 1e6, p.min, p.max);
-      if (next !== p.value) p.onChange(next);
+      if (next !== p.value) {
+        p.onChange(next);
+        if (p.onCommit) p.onCommit(next);
+      }
     };
     el.addEventListener('wheel', onWheel, { passive: false, capture: true });
     return () => el.removeEventListener('wheel', onWheel, { capture: true });
@@ -130,42 +139,50 @@ export default function Knob({
       {!hideLabel && <span className="knob-label">{label}</span>}
       <div
         ref={knobRef}
-        className="knob"
+        className={`knob${disabled ? ' disabled' : ''}`}
         role="slider"
-        tabIndex={0}
+        tabIndex={disabled ? -1 : 0}
+        aria-disabled={disabled || undefined}
         aria-label={ariaLabel ?? label}
         aria-valuemin={min}
         aria-valuemax={max}
         aria-valuenow={Math.round(value * 1000) / 1000}
         aria-valuetext={readout}
-        title={`${label}: ${readout} — wheel or drag, Shift for fine, double-click to reset`}
-        style={{ width: px, height: px, maxWidth: '100%' }}
+        title={disabled ? `${label}: ${readout}` : `${label}: ${readout} — wheel or drag, Shift for fine, double-click to reset`}
+        style={{ width: px, height: px, maxWidth: '100%', opacity: disabled ? 0.42 : 1, cursor: disabled ? 'not-allowed' : 'ns-resize' }}
         onPointerDown={(e) => {
+          if (disabled) return;
           (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-          drag.current = { y: e.clientY, value };
+          drag.current = { y: e.clientY, value, last: value };
         }}
         onPointerMove={(e) => {
-          if (!drag.current) return;
+          if (!drag.current || disabled) return;
           const dy = drag.current.y - e.clientY;
           const scale = (range / 160) * (e.shiftKey ? 0.1 : 1);
-          emit(drag.current.value + dy * scale);
+          emit(drag.current.value + dy * scale, false);
         }}
-        onPointerUp={() => { drag.current = null; }}
+        onPointerUp={() => {
+          if (drag.current && !disabled && onCommit && drag.current.last !== drag.current.value) {
+            onCommit(drag.current.last);
+          }
+          drag.current = null;
+        }}
         onPointerCancel={() => { drag.current = null; }}
-        onDoubleClick={() => emit(reset)}
+        onDoubleClick={() => emit(reset, true)}
         onKeyDown={(e) => {
+          if (disabled) return;
           const fine = e.shiftKey ? 0.1 : 1;
           switch (e.key) {
             case 'ArrowUp': case 'ArrowRight':
-              e.preventDefault(); emit(value + fineStep * fine); break;
+              e.preventDefault(); emit(value + fineStep * fine, true); break;
             case 'ArrowDown': case 'ArrowLeft':
-              e.preventDefault(); emit(value - fineStep * fine); break;
+              e.preventDefault(); emit(value - fineStep * fine, true); break;
             case 'PageUp':
-              e.preventDefault(); emit(value + fineStep * 10); break;
+              e.preventDefault(); emit(value + fineStep * 10, true); break;
             case 'PageDown':
-              e.preventDefault(); emit(value - fineStep * 10); break;
-            case 'Home': e.preventDefault(); emit(min); break;
-            case 'End': e.preventDefault(); emit(max); break;
+              e.preventDefault(); emit(value - fineStep * 10, true); break;
+            case 'Home': e.preventDefault(); emit(min, true); break;
+            case 'End': e.preventDefault(); emit(max, true); break;
             default: break;
           }
         }}

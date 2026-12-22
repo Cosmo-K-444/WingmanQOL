@@ -17,6 +17,11 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+extern char** environ;
 
 namespace fs = std::filesystem;
 namespace wingman {
@@ -488,12 +493,86 @@ Json processWavFile(const std::string& srcAbs, const std::string& dstAbs,
                     const Json& options) {
   Json out = Json::makeObject();
   std::string engine = options.getString("engine", "wingman-dsp");
-  if (engine == "rubberband-r2" || engine == "rubberband-r3" || engine == "signalsmith") {
+  if (engine == "rubberband-r2") {
     out.set("ok", Json::makeBool(false));
     out.set("status", Json::makeString("unavailable"));
     out.set("engine", Json::makeString(engine));
     out.set("error", Json::makeString(
-        engine + " native library is not bundled in WingmanQOL 0.3.36; select Wingman DSP for built-in processing"));
+        "rubberband-r2 is not bundled; select rubberband-r3, signalsmith, or wingman-dsp"));
+    return out;
+  }
+  if (engine == "rubberband-r3" || engine == "signalsmith") {
+    const char* envMod = std::getenv("WINGMAN_MOD_DIR");
+    std::string modDir = (envMod && *envMod) ? envMod : "";
+    std::string helperName = (engine == "rubberband-r3") ? "warp-rubberband" : "warp-signalsmith";
+    std::string helperPath;
+    if (!modDir.empty()) {
+      std::string cand = modDir + "/bin/" + helperName;
+      if (fs::exists(cand)) helperPath = cand;
+    }
+    if (helperPath.empty()) {
+      std::error_code ec;
+      std::string exe = fs::read_symlink("/proc/self/exe", ec).parent_path().string();
+      if (!ec && !exe.empty()) {
+        std::string cand = exe + "/bin/" + helperName;
+        if (fs::exists(cand)) helperPath = cand;
+      }
+    }
+    if (helperPath.empty()) {
+      out.set("ok", Json::makeBool(false));
+      out.set("status", Json::makeString("unavailable"));
+      out.set("engine", Json::makeString(engine));
+      out.set("error", Json::makeString(helperName + " helper not found in WingmanQOL/bin/"));
+      return out;
+    }
+    double timeFactor = options.getNumber("timeFactor", 1.0);
+    double semitones = options.getNumber("semitones", 0.0);
+    if (timeFactor <= 0.1 || timeFactor >= 10.0) {
+      out.set("ok", Json::makeBool(false));
+      out.set("error", Json::makeString("timeFactor must be between 0.1 and 10.0"));
+      return out;
+    }
+    if (semitones < -24.0 || semitones > 24.0) {
+      out.set("ok", Json::makeBool(false));
+      out.set("error", Json::makeString("semitones must be between -24 and 24"));
+      return out;
+    }
+    std::string tfStr = std::to_string(timeFactor);
+    std::string stStr = std::to_string(semitones);
+    std::error_code ec;
+    fs::create_directories(fs::path(dstAbs).parent_path(), ec);
+    char* argv[] = {
+      const_cast<char*>(helperPath.c_str()),
+      const_cast<char*>(srcAbs.c_str()),
+      const_cast<char*>(dstAbs.c_str()),
+      const_cast<char*>(tfStr.c_str()),
+      const_cast<char*>(stStr.c_str()),
+      nullptr
+    };
+    pid_t pid = -1;
+    int spRc = ::posix_spawn(&pid, helperPath.c_str(), nullptr, nullptr, argv, environ);
+    if (spRc != 0) {
+      out.set("ok", Json::makeBool(false));
+      out.set("engine", Json::makeString(engine));
+      out.set("error", Json::makeString(helperName + " spawn failed: " + std::strerror(spRc)));
+      return out;
+    }
+    int status = 0;
+    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+      out.set("ok", Json::makeBool(false));
+      out.set("engine", Json::makeString(engine));
+      out.set("error", Json::makeString(helperName + " exited with code " +
+          std::to_string(WIFEXITED(status) ? WEXITSTATUS(status) : -1)));
+      return out;
+    }
+    out.set("ok", Json::makeBool(true));
+    out.set("status", Json::makeString("ok"));
+    out.set("engine", Json::makeString(engine));
+    out.set("helper", Json::makeString(helperName));
+    out.set("dst", Json::makeString(dstAbs));
+    out.set("timeFactor", Json::makeNumber(timeFactor));
+    out.set("semitones", Json::makeNumber(semitones));
     return out;
   }
   std::string bytes;

@@ -656,6 +656,39 @@ export function SettingsPanel() {
         </button>
       </div>
 
+      <h3>Warp engine</h3>
+      <div className="row wrap">
+        {([
+          ['rubberband-r3', 'Rubber Band R3'],
+          ['signalsmith', 'Signalsmith Stretch'],
+          ['wingman-dsp', 'Wingman DSP'],
+        ] as const).map(([id, lbl]) => {
+          const sx = (state.wingman0336.sampleExtra && typeof state.wingman0336.sampleExtra === 'object')
+            ? state.wingman0336.sampleExtra as Record<string, unknown>
+            : {};
+          const active = (typeof sx.warpEngine === 'string' ? sx.warpEngine : 'rubberband-r3') === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              className={`toggle${active ? ' on' : ''}`}
+              aria-pressed={active}
+              onClick={() => {
+                void useStore.getState().command({ type: 'set_sample_extra', warpEngine: id }, (s) => {
+                  const prev = (s.wingman0336.sampleExtra && typeof s.wingman0336.sampleExtra === 'object')
+                    ? s.wingman0336.sampleExtra as Record<string, unknown>
+                    : {};
+                  s.wingman0336 = { ...s.wingman0336, sampleExtra: { ...prev, warpEngine: id } };
+                  return s;
+                });
+              }}
+            >
+              {lbl}
+            </button>
+          );
+        })}
+      </div>
+
       <h3>MCP</h3>
       <div className="row wrap">
         <a href={installerUrl} download>wingman-mcp-pc.zip</a>
@@ -689,9 +722,7 @@ export function SettingsPanel() {
 
       <div className="settings-source-offer" aria-label="Source offer">
         <small className="muted">
-          Bundled SMB/AFP helpers (smbclient, Samba libraries, afpcmd, afpsld) are GPL-licensed.
-          Licence files are included in WingmanQOL/bin/licences/.
-          Corresponding source code offer is available upon request from the distributor.
+          Source code: https://github.com/Cosmo-K-444/WingmanQOL Licences: WingmanQOL/bin/licences/ WingmanQOL is GPL-3.0, see LICENSE in the repository.
         </small>
       </div>
     </section>

@@ -201,11 +201,13 @@ export function KitContextMenu({
   x,
   y,
   items,
+  footer,
   onClose,
 }: {
   x: number;
   y: number;
   items: ContextMenuItem[];
+  footer?: ReactNode;
   onClose: () => void;
 }) {
   return (
@@ -230,6 +232,7 @@ export function KitContextMenu({
           {item.label}
         </KitButton>
       ))}
+      {footer && <div className="kit-context-menu-footer">{footer}</div>}
     </div>
   );
 }

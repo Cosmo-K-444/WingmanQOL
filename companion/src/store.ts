@@ -14,7 +14,7 @@ export type Mode = 'disconnected' | 'connected';
 /** This companion build. Shown right of "Companion" in the
  * header and compared with the unit mod version: a mismatch
  * means this tab is stale and must be hard-reloaded. */
-export const COMPANION_VERSION = '0.3.61';
+export const COMPANION_VERSION = '0.3.62';
 
 /** Last command verdict, shown in the result banner. */
 export interface LastResult extends CommandResult { at: number; }
@@ -187,6 +187,7 @@ interface Store {
   setPartColor: (partKey: string, color: string) => void;
   setCellPartMute: (stepId: number, partKey: string, muted: boolean) => void;
   setCellPartColor: (stepId: number, partKey: string, color: string) => void;
+  setPartVolume: (trackIndex: number, padIdx: number, partKey: string, volume: number) => void;
   setRowLabelMode: (mode: 'A' | 'B') => void;
   setSongLoop: (patch: { loopEnabled?: boolean; braceStartBar?: number; braceLengthBars?: number }) => void;
   seekSongPlayhead: (bar: number) => void;
@@ -1509,6 +1510,16 @@ export const useStore = create<Store>((set, get) => ({
       const step = s.song.find((x) => x.id === stepId);
       if (step) {
         step.cellPartColors = { ...(step.cellPartColors ?? {}), [partKey]: color };
+      }
+      return s;
+    });
+  },
+  setPartVolume: (trackIndex, padIdx, partKey, volume) => {
+    const clamped = Math.max(0, Math.min(1, volume));
+    void get().command({ type: 'set_part_volume', trackIndex, padIdx, partKey, volume: clamped }, (s) => {
+      const mt = s.musicalTracks?.find((m) => m.trackIndex === trackIndex);
+      if (mt) {
+        mt.volumeForPad = { ...(mt.volumeForPad ?? {}), [padIdx]: clamped };
       }
       return s;
     });
