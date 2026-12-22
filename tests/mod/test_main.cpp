@@ -4544,9 +4544,11 @@ int main() {
               seqs->arr[1].find("trackNotes")->find("1")->arr.size() == 1 &&
               seqs->arr[1].find("trackNotes")->find("1")->arr[0].getNumber("velocity") == 0.75,
           "0357 trackClipMaps type=3 notes parsed per sequence with 0.0-1.0 velocity");
-    CHECK(j.find("tracks")->arr.size() == 1 &&
-              j.find("tracks")->arr[0].getString("name") == "Kit A",
-          "0358 real tracks only, Submix and Outputs are not tracks, no default empty lanes");
+    CHECK(j.find("tracks")->arr.size() == 16 &&
+              j.find("tracks")->arr[0].getString("name") == "Kit A" &&
+              j.find("tracks")->arr[1].getString("name") == "Track 2" &&
+              j.find("tracks")->arr[15].getString("name") == "Track 16",
+          "0360 real tracks kept with all 16 lanes padded empty, no Submix or Outputs");
     CHECK(j.find("tracks")->arr[0].find("noteSamples")->find("36") != nullptr &&
               j.find("tracks")->arr[0].find("noteSamples")->getString("36").find("kick.wav") != std::string::npos,
           "0357 layersv sampleFile mapped to MIDI note via padNoteMap.noteForPad");
@@ -4599,6 +4601,150 @@ int main() {
               std::fabs((wingman::overlay::trackBrightnessFactor(1) - wingman::overlay::trackBrightnessFactor(2)) - 0.03) < 0.0001,
           "0357 linear track gradient is 100% Track 1 to 55% Track 16 in equal 3% steps");
 
+    fs::remove_all(base);
+  }
+
+  // 0.3.60: Bug 2 (File page stays after Song exit / baseline modePage),
+  // Bug 3 (16 lanes with Submix/Outputs excluded), Bug 6 (stale clear,
+  // parse failure false, helper restart seq reset, sidecar name never overrides).
+  {
+    namespace fs = std::filesystem;
+    fs::path base = fs::temp_directory_path() / "wingman-0360-tests";
+    fs::remove_all(base);
+    fs::path card = base / "card";
+    fs::path mod = card / "WingmanQOL";
+    fs::path internal = base / "internal";
+    fs::path projDir = card / "Projects";
+    fs::create_directories(mod);
+    fs::create_directories(internal);
+    fs::create_directories(projDir);
+    for (const char* env : {"WINGMAN_PAD_BANK_STATE_PATH",
+                            "WINGMAN_POPUP_STATE_PATH",
+                            "WINGMAN_SCREEN_STATE_PATH",
+                            "WINGMAN_SURFACE_STATE_PATH",
+                            "WINGMAN_OVERLAY_CMD_PATH",
+                            "WINGMAN_LOADED_PROJECT_PATH",
+                            "WINGMAN_SONG_OVERLAY_STATE_PATH",
+                            "WINGMAN_HELPER_TRIGGER_PATH"}) {
+      std::string v = (base / env).string();
+      ::setenv(env, v.c_str(), 1);
+    }
+
+    // Bug 2: Song Arrange -> File with Follow ON stays on File, baseline modePage
+    // does not yank manual File, subsequent device mode change still follows.
+    {
+      StateModel st;
+      runCmd(st, "{\"command\":\"set_mpc_page\",\"page\":\"sample\"}");
+      runCmd(st, "{\"command\":\"set_companion_page\",\"page\":\"song\",\"followUnit\":true}");
+      runCmd(st, "{\"command\":\"set_companion_page\",\"page\":\"file\",\"origin\":\"companion\",\"followUnit\":true}");
+      Json pj = st.toJson();
+      CHECK(!pj.find("song")->getBool("overlayOpen") &&
+                pj.getString("companionPage") == "file" &&
+                pj.getString("stockPage") == "sample",
+            "0360 bug2: Song Arrange to File stays on File when Follow ON");
+      auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::system_clock::now().time_since_epoch()).count();
+      std::string screenPath = (base / "WINGMAN_SCREEN_STATE_PATH").string();
+      writeFileAtomic(screenPath,
+          "ts=" + std::to_string(nowMs) + "\nsource=helper-screen-state\nmode=SAMPLE\nmodeId=0x01\nmodePage=sample\n");
+      st.syncFromHelperFiles();
+      CHECK(st.toJson().getString("companionPage") == "file",
+            "0360 bug2: baseline modePage does not yank manual File page");
+      writeFileAtomic(screenPath,
+          "ts=" + std::to_string(nowMs + 10) + "\nsource=helper-screen-state\nmode=CHOP\nmodeId=0x02\nmodePage=chop\n");
+      st.syncFromHelperFiles();
+      CHECK(st.toJson().getString("companionPage") == "chop",
+            "0360 bug2: subsequent real device mode change still follows");
+    }
+
+    // Bug 3 & Bug 6: Submix/Outputs excluded, 16 lanes padded, stale cleared on
+    // parse failure, helper seq reset after restart binds B, sidecar name never overrides.
+    {
+      fs::path projA = projDir / "Alpha.xpj";
+      fs::path projBad = projDir / "Corrupt.xpj";
+      fs::path projB = projDir / "Beta.xpj";
+      std::string alphaBody =
+          "ACVS\n1.4.0.8\nSerialisableProjectData\njson\nLinux\n"
+          "{\"data\":{\"masterTempo\":100.0,\"tracks\":["
+          "{\"name\":\"HipHop-Kit\",\"volume\":0.9,\"pan\":0.5,\"mute\":false,\"program\":{\"type\":0}},"
+          "{\"name\":\"Submix 1\",\"volume\":0.8,\"pan\":0.5,\"mute\":false,\"program\":{\"type\":8}},"
+          "{\"name\":\"Outputs 1/2\",\"volume\":0.8,\"pan\":0.5,\"mute\":false,\"program\":{\"type\":9}}"
+          "],\"sequences\":["
+          "{\"key\":0,\"value\":{\"name\":\"Seq Alpha\",\"lengthBars\":4,\"bpm\":100.0,\"tempoEnable\":true}},"
+          "{\"key\":1,\"value\":{\"name\":\"Seq Beta\",\"lengthBars\":4,\"bpm\":100.0,\"tempoEnable\":true}}"
+          "],\"songs\":[{\"name\":\"Main\",\"ignoreTempo\":false,\"items\":["
+          "{\"item.sequenceIndex\":0,\"item.repeats\":1}]}]}}";
+      std::string betaBody =
+          "ACVS\n1.4.0.8\nSerialisableProjectData\njson\nLinux\n"
+          "{\"data\":{\"masterTempo\":110.0,\"tracks\":["
+          "{\"name\":\"Jazz-Kit\",\"volume\":0.9,\"pan\":0.5,\"mute\":false,\"program\":{\"type\":0}}"
+          "],\"sequences\":["
+          "{\"key\":0,\"value\":{\"name\":\"Real Beat\",\"lengthBars\":8,\"bpm\":110.0,\"tempoEnable\":true}}"
+          "],\"songs\":[{\"name\":\"Main\",\"ignoreTempo\":false,\"items\":["
+          "{\"item.sequenceIndex\":0,\"item.repeats\":1}]}]}}";
+      writeFileAtomic(projA.string(), alphaBody);
+      writeFileAtomic(projBad.string(), "{not valid json!!!");
+      writeFileAtomic(projB.string(), betaBody);
+
+      StateModel st;
+      st.configureSongPersistence(mod.string(), card.string(), internal.string());
+      runCmd(st, "{\"command\":\"load_project\",\"confirm\":true,\"path\":\"" + projA.string() + "\"}");
+      Json aj = st.toJson();
+      bool noBuses = true;
+      for (const Json& tr : aj.find("tracks")->arr) {
+        std::string nm = tr.getString("name");
+        if (nm.rfind("Submix", 0) == 0 || nm.rfind("Outputs", 0) == 0) noBuses = false;
+      }
+      CHECK(aj.find("tracks")->arr.size() == 16 &&
+                aj.find("tracks")->arr[0].getString("name") == "HipHop-Kit" &&
+                aj.find("tracks")->arr[1].getString("name") == "Track 2" &&
+                aj.find("tracks")->arr[15].getString("name") == "Track 16" &&
+                noBuses,
+            "0360 bug3: 16 lanes always with real Track 1 and zero Submix/Outputs");
+
+      // Sidecar rename never overrides successful project parse.
+      runCmd(st, "{\"command\":\"rename_sequence\",\"sequence\":1,\"name\":\"Sequence 01\"}");
+      st.flushSongAutosave("0360-sidecar-name-test", true);
+      StateModel stReload;
+      stReload.configureSongPersistence(mod.string(), card.string(), internal.string());
+      CHECK(stReload.toJson().find("sequences")->arr[0].getString("name") == "Seq Alpha" &&
+                stReload.toJson().find("tracks")->arr.size() == 16 &&
+                stReload.toJson().find("tracks")->arr[0].getString("name") == "HipHop-Kit",
+            "0360 bug6: sidecar sequence name never overrides parsed project name");
+
+      // Corrupt project clears previous sequences and logs failure reason.
+      runCmd(stReload, "{\"command\":\"load_project\",\"confirm\":true,\"path\":\"" + projBad.string() + "\"}");
+      CHECK(stReload.toJson().find("sequences")->arr.empty() &&
+                stReload.toJson().find("tracks")->arr.size() == 16 &&
+                stReload.toJson().find("tracks")->arr[0].getString("name") == "Track 1",
+            "0360 bug6: parse failure clears stale sequences and tracks");
+
+      // Helper event counter reset (stock restart appending seq=1 again) still binds B.
+      fs::path events = base / "WINGMAN_LOADED_PROJECT_PATH";
+      writeFileAtomic(events.string(), "1 read-open flags=0 " + projA.string() + "\n");
+      stReload.syncFromHelperFiles();
+      CHECK(stReload.toJson().getString("loadedProjectPath") == projA.string(),
+            "0360 bug6: helper initial seq=1 binds Alpha");
+      {
+        std::ofstream ofs(events, std::ios::app);
+        ofs << "1 read-open flags=0 " << projB.string() << "\n";
+      }
+      stReload.syncFromHelperFiles();
+      CHECK(stReload.toJson().getString("loadedProjectPath") == projB.string() &&
+                stReload.toJson().find("sequences")->arr.size() == 1 &&
+                stReload.toJson().find("sequences")->arr[0].getString("name") == "Real Beat",
+            "0360 bug6: helper seq reset after stock restart still binds Beta");
+    }
+
+    for (const char* env : {"WINGMAN_PAD_BANK_STATE_PATH",
+                            "WINGMAN_POPUP_STATE_PATH",
+                            "WINGMAN_SCREEN_STATE_PATH",
+                            "WINGMAN_SURFACE_STATE_PATH",
+                            "WINGMAN_OVERLAY_CMD_PATH",
+                            "WINGMAN_LOADED_PROJECT_PATH",
+                            "WINGMAN_SONG_OVERLAY_STATE_PATH",
+                            "WINGMAN_HELPER_TRIGGER_PATH"})
+      ::unsetenv(env);
     fs::remove_all(base);
   }
 

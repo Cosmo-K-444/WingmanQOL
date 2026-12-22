@@ -10,7 +10,6 @@ import { NOTE_NAMES } from '../types';
 import {
   HorizontalSlider,
   KitArrangeLane,
-  KitBanner,
   KitButton,
   KitCard,
   KitContextMenu,
@@ -348,13 +347,6 @@ export function SongPanel() {
 
   return (
     <div className="song-page">
-      {state.songOverlayError && (
-        <KitBanner tone="warn">Device Song screen unavailable. Stock screen kept.</KitBanner>
-      )}
-      {state.sidecarSyncStatus !== 'ok' && state.sidecarSyncStatus !== 'none' && state.sidecarSyncWarning && (
-        <KitBanner tone="warn">{state.sidecarSyncWarning}</KitBanner>
-      )}
-
       <KitCard ariaLabel="Song Arrange">
         <div
           className="song-arr-head"
@@ -601,7 +593,6 @@ export function SongPanel() {
                         onSelectCell={(hit) => {
                           selectTrack(t.id);
                           selectSongStep(hit.stepId);
-                          seekSongPlayhead(Math.round(hit.barFloat * 4) / 4);
                         }}
                         onCellContextMenu={(x, y, hit) => openCellMenu(x, y, hit.stepId, t.id, hit.isCellMuted)}
                         onCellLongPressStart={(x, y, hit) => {

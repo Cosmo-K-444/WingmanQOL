@@ -1,4 +1,4 @@
-# WingmanQOL settings (0.3.59). Copy to WingmanQOL/settings.conf on the card.
+# WingmanQOL settings (0.3.60). Copy to WingmanQOL/settings.conf on the card.
 # Unknown keys are preserved. Bad lines are ignored, not fatal.
 
 # The one harmless Phase 0 toggle: overlay badge on/off.

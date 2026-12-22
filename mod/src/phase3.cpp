@@ -1087,6 +1087,7 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
           reason = "song overlay opened for Follow unit";
         } else if (songOverlayOpen_) {
           exitSongOverlayUnlocked();
+          companionPage_ = page;
           writeSongOverlayStateUnlocked();
           writeHelperTriggerForPhase3("overlay_exit follow");
         }

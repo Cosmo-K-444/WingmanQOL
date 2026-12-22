@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { DndProvider } from 'react-dnd';
+import { HTML5Backend } from 'react-dnd-html5-backend';
 import {
   ChonkyActions, ChonkyIconName, FullFileBrowser, defineFileAction,
   type FileActionHandler, type FileData,
@@ -539,6 +541,7 @@ export function FileExplorerPanel() {
   const tabServers = servers.filter((s) => s.protocol === protocol);
 
   return (
+    <DndProvider backend={HTML5Backend}>
     <section className="panel file-explorer" aria-label="File">
       <div className="panel-head"><h2>File — unit files</h2>
         <span className="muted">{browsing ? `${path || rootLabel} · ${shown.length} shown` : `${tab.toUpperCase()} servers`}
@@ -654,6 +657,7 @@ export function FileExplorerPanel() {
                 darkMode
                 loading={loading}
                 disableDragAndDrop={isNetwork}
+                disableDragAndDropProvider={true}
                 defaultFileViewActionId={ChonkyActions.EnableListView.id}
                 defaultSortActionId={ChonkyActions.SortFilesByName.id}
                 i18n={{
@@ -824,5 +828,6 @@ export function FileExplorerPanel() {
         </div>
       </KitDialog>
     </section>
+    </DndProvider>
   );
 }

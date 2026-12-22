@@ -14,7 +14,7 @@ export type Mode = 'disconnected' | 'connected';
 /** This companion build. Shown right of "Companion" in the
  * header and compared with the unit mod version: a mismatch
  * means this tab is stale and must be hard-reloaded. */
-export const COMPANION_VERSION = '0.3.59';
+export const COMPANION_VERSION = '0.3.60';
 
 /** Last command verdict, shown in the result banner. */
 export interface LastResult extends CommandResult { at: number; }
@@ -456,10 +456,11 @@ export const useStore = create<Store>((set, get) => ({
   // not report (chop settings, tuner) keep their local values.
   applyState: (raw) => set((s) => {
     const state = normalizeState(raw, s.state);
+    const rawObj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
     if (s.autoFollowMpc) {
       if (state.songOverlayOpen) {
         state.companionPage = 'song';
-      } else if ((s.state.songOverlayOpen || state.mpcPage !== s.state.mpcPage) && state.companionPage !== state.mpcPage) {
+      } else if (rawObj.companionPage === undefined && (s.state.songOverlayOpen || state.mpcPage !== s.state.mpcPage) && state.companionPage !== state.mpcPage) {
         state.companionPage = state.mpcPage;
       }
     }
@@ -468,7 +469,6 @@ export const useStore = create<Store>((set, get) => ({
       if (state.song.length === 0) state.songSelected = 0;
       else if (!state.song.some((st) => st.id === state.songSelected)) state.songSelected = state.song[0].id;
     }
-    const rawObj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
     let undoPatch: Partial<{ undoStack: UndoEntry[]; redoStack: UndoEntry[] }> = {};
     if (state.sidecarSyncStatus === 'mismatch' || state.sidecarSyncStatus === 'missing_fingerprint' || state.sidecarSyncStatus === 'damaged') {
       sidecarHistoryHydrated = false;
@@ -529,7 +529,7 @@ export const useStore = create<Store>((set, get) => ({
           // the local model values (see normalizeState).
           let state = result.state !== undefined ? normalizeState(result.state, s.state) : s.state;
           if (onResult) state = onResult(result, structuredClone(state));
-          if (s.autoFollowMpc) {
+          if (s.autoFollowMpc && type !== 'set_companion_page') {
             if (state.songOverlayOpen) {
               state.companionPage = 'song';
             } else if ((s.state.songOverlayOpen || state.mpcPage !== s.state.mpcPage) && state.companionPage !== state.mpcPage) {

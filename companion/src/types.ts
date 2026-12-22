@@ -613,20 +613,36 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
         : structuredClone(fb?.automation ?? []),
     };
   };
-  // Keep the service's track order. 0.3.58 bug 2: real tracks only,
-  // do not pad empty Track 5-16 lanes when service sends real tracks.
-  // Pad to 16 only when no tracks were sent at all (mock/fallback).
+  // Keep the service's real track order (no Submix/Outputs), and always
+  // pad missing lane ids 1..16 as empty lanes so all 16 lanes show.
   const tracks: Track[] = [];
   const seen = new Set<number>();
   for (const t of rawTracks) {
     const id = Math.round(num(t.id, 0));
     if (id >= 1 && !seen.has(id)) { seen.add(id); tracks.push(normTrack(t, id)); }
   }
-  if (tracks.length === 0) {
-    for (let id = 1; id <= 16; id++) {
-      if (!seen.has(id)) { seen.add(id); tracks.push(normTrack({}, id)); }
+  for (let id = 1; id <= 16; id++) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      tracks.push({
+        id,
+        name: `Track ${id}`,
+        color: '',
+        sample: '',
+        noteSamples: {},
+        trackType: 'drum',
+        midiClock: false,
+        muteGroup: 0,
+        volume: 0.8,
+        pan: 0,
+        mute: false,
+        solo: false,
+        notes: [],
+        automation: [],
+      });
     }
   }
+  tracks.sort((a, b) => a.id - b.id);
 
   const pads: Pad[] = Array.from({ length: 16 }, (_, i) => {
     const id = i + 1;

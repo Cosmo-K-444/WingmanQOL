@@ -668,6 +668,7 @@ bool StateModel::syncFromHelperFiles() {
         if (detectedPopupId_ != popupId) { detectedPopupId_ = popupId; changed = true; }
         if (!modePage.empty() && isCompanionPage(modePage) &&
             modePage != lastHelperModePage_) {
+          const bool isBaseline = lastHelperModePage_.empty();
           lastHelperModePage_ = modePage;
           if (stockPage_ != modePage) { stockPage_ = modePage; changed = true; }
           const std::string currentPage = songOverlayOpen_ ? "song" : modePage;
@@ -675,7 +676,7 @@ bool StateModel::syncFromHelperFiles() {
             mpcPage_ = currentPage;
             changed = true;
           }
-          if (followUnit_ && companionPage_ != currentPage) {
+          if (!isBaseline && followUnit_ && companionPage_ != currentPage) {
             companionPage_ = currentPage;
             changed = true;
           }
@@ -881,7 +882,30 @@ bool StateModel::syncFromHelperFiles() {
   if (changed) writeSongOverlayStateUnlocked();
   }  // end mutex_ scope
 
-  for (const std::string& ev : projectEvents) {
+  std::vector<std::string> newProjectEvents;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const bool appended =
+        projectEvents.size() >= lastProjectEventLineCount_ &&
+        (lastProjectEventLineCount_ == 0 ||
+         (projectEvents.front() == lastProjectEventFirstLine_ &&
+          projectEvents[lastProjectEventLineCount_ - 1] == lastProjectEventLastLine_));
+    size_t startIdx = appended ? lastProjectEventLineCount_ : 0;
+    for (size_t i = startIdx; i < projectEvents.size(); ++i)
+      newProjectEvents.push_back(projectEvents[i]);
+    if (!projectEvents.empty()) {
+      lastProjectEventLineCount_ = projectEvents.size();
+      lastProjectEventFirstLine_ = projectEvents.front();
+      lastProjectEventLastLine_ = projectEvents.back();
+    } else {
+      lastProjectEventLineCount_ = 0;
+      lastProjectEventFirstLine_.clear();
+      lastProjectEventLastLine_.clear();
+    }
+  }
+
+  int64_t batchPrevSeq = -1;
+  for (const std::string& ev : newProjectEvents) {
     std::istringstream is(ev);
     int64_t seq = 0;
     std::string kind, detail;
@@ -907,15 +931,14 @@ bool StateModel::syncFromHelperFiles() {
     std::string proj;
     std::getline(is, proj);
     proj = trim(proj);
-    bool seen = false;
+    // Dedupe consecutive duplicate seq values within a single batch, while
+    // allowing seq to restart from 1 when stock restarts and appends.
+    if (seq == batchPrevSeq || proj.empty()) continue;
+    batchPrevSeq = seq;
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      int64_t lastSeq = lastHelperProjectEvent_.empty()
-          ? 0 : std::strtoll(lastHelperProjectEvent_.c_str(), nullptr, 10);
-      seen = seq <= lastSeq;
-      if (!seen) lastHelperProjectEvent_ = std::to_string(seq);
+      lastHelperProjectEvent_ = std::to_string(seq);
     }
-    if (seen || proj.empty()) continue;
     debugSongAutosave("project-" + kind + " detail=" + detail + " path=" + proj);
     if (kind == "read-open") {
       bindLoadedProject(proj, "helper-read-open");
@@ -1305,17 +1328,44 @@ bool StateModel::bindLoadedProject(const std::string& path,
   {
     std::lock_guard<std::mutex> lock(mutex_);
     clearSongForProjectSwitchUnlocked();
+    sequences_.clear();
+    tracks_.clear();
+    sequence_ = 1;
+    sequenceBars_ = 4;
+    nextSequenceId_ = 1;
+    nextTrackId_ = kDefaultTrackCount + 1;
     initialStockSong_.clear();
     hasInitialStockSong_ = false;
     ++peakProjectGen_;
     loaded = loadProjectFromFileUnlocked(path);
+    // Keep 16 track lanes present even when parse fails or project has fewer tracks.
+    for (int id = 1; id <= kDefaultTrackCount; ++id) {
+      if (!findTrack(id)) {
+        TrackState nt;
+        nt.id = id;
+        nt.name = "Track " + std::to_string(id);
+        nt.color = "#FF3636";
+        tracks_.push_back(std::move(nt));
+      }
+    }
+    std::sort(tracks_.begin(), tracks_.end(),
+              [](const TrackState& a, const TrackState& b) { return a.id < b.id; });
+    if (!findTrack(selectedTrack_)) selectedTrack_ = tracks_.front().id;
+    if (!findTrack(songOverlaySelectedTrack_))
+      songOverlaySelectedTrack_ = tracks_.front().id;
     loadedProjectPath_ = path;
     unsavedCurrent_ = false;
-    loadFingerprint_ = computeProjectFingerprintUnlocked();
-    // Save parsed first stock song for missing/damaged sidecar fallback, then
-    // clear active song_ before loadBoundSidecarOrEmpty decides which wins.
-    initialStockSong_ = song_;
-    hasInitialStockSong_ = !initialStockSong_.empty();
+    if (loaded) {
+      loadFingerprint_ = computeProjectFingerprintUnlocked();
+      // Save parsed first stock song for missing/damaged sidecar fallback, then
+      // clear active song_ before loadBoundSidecarOrEmpty decides which wins.
+      initialStockSong_ = song_;
+      hasInitialStockSong_ = !initialStockSong_.empty();
+    } else {
+      loadFingerprint_.clear();
+      initialStockSong_.clear();
+      hasInitialStockSong_ = false;
+    }
     song_.clear();
     songSelectedStepId_ = 0;
   }
@@ -1854,16 +1904,24 @@ bool StateModel::readFromSidecar(const Sidecar& sidecar, std::string* error) {
         }
       }
       tracks_ = std::move(projectTracks);
+      for (int id = 1; id <= kDefaultTrackCount; ++id) {
+        if (!findTrack(id)) {
+          TrackState nt;
+          nt.id = id;
+          nt.name = "Track " + std::to_string(id);
+          nt.color = "#FF3636";
+          tracks_.push_back(std::move(nt));
+        }
+      }
+      std::sort(tracks_.begin(), tracks_.end(),
+                [](const TrackState& a, const TrackState& b) { return a.id < b.id; });
       if (!findTrack(selectedTrack_)) selectedTrack_ = tracks_.front().id;
     }
     if (!projectSequences.empty()) {
-      bool fingerprintMatches = !sidecarFp.empty() && sidecarFp == expectedFp;
       for (SequenceState& ps : projectSequences) {
         for (const SequenceState& ss : sequences_) {
           if (ss.id == ps.id) {
-            // Matching fingerprint: sidecar name is a Wingman rename.
-            // Mismatch or missing: project sequence names are truth.
-            if (fingerprintMatches && !ss.name.empty()) ps.name = ss.name;
+            // Sidecar names never override a successful project parse.
             ps.mutes = ss.mutes;
             ps.solos = ss.solos;
             break;
@@ -2481,8 +2539,19 @@ bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
 
 bool StateModel::loadProjectFromFileUnlocked(const std::string& path) {
   if (path.empty()) return false;
+  auto logProjectLoadError = [&](const std::string& reason) {
+    const char* modDir = std::getenv("WINGMAN_MOD_DIR");
+    std::string logPath = (modDir && *modDir) ? (std::string(modDir) + "/service.log")
+                                              : "/tmp/wingman-service.log";
+    if (std::ofstream lfs(logPath, std::ios::app); lfs.is_open()) {
+      lfs << "project-load failed path=" << path << " reason=" << reason << "\n";
+    }
+  };
   std::string raw;
-  if (!readFile(path, raw) || raw.empty()) return false;
+  if (!readFile(path, raw) || raw.empty()) {
+    logProjectLoadError("file-unreadable-or-empty");
+    return false;
+  }
 
   std::string jsonText = raw;
   bool wasGzip = false;
@@ -2493,8 +2562,8 @@ bool StateModel::loadProjectFromFileUnlocked(const std::string& path) {
     void* zlib = dlopen("libz.so.1", RTLD_LAZY);
     if (!zlib) zlib = dlopen("libz.so", RTLD_LAZY);
     if (!zlib) {
-      loadedProjectPath_ = path;
-      return true;
+      logProjectLoadError("zlib-missing");
+      return false;
     }
     using GzOpenFn = void* (*)(const char*, const char*);
     using GzReadFn = int (*)(void*, void*, unsigned);
@@ -2504,12 +2573,13 @@ bool StateModel::loadProjectFromFileUnlocked(const std::string& path) {
     auto gzClose = reinterpret_cast<GzCloseFn>(dlsym(zlib, "gzclose"));
     if (!gzOpen || !gzRead || !gzClose) {
       dlclose(zlib);
-      loadedProjectPath_ = path;
-      return true;
+      logProjectLoadError("zlib-symbols-missing");
+      return false;
     }
     void* gz = gzOpen(path.c_str(), "rb");
     if (!gz) {
       dlclose(zlib);
+      logProjectLoadError("gzopen-failed");
       return false;
     }
     jsonText.clear();
@@ -2520,6 +2590,10 @@ bool StateModel::loadProjectFromFileUnlocked(const std::string& path) {
     }
     gzClose(gz);
     dlclose(zlib);
+    if (n < 0) {
+      logProjectLoadError("gzread-failed");
+      return false;
+    }
   }
   // Skip real MPC Sample 1.4.0.8 5-line ACVS text header before '{'.
   size_t jsonStart = jsonText.find('{');
@@ -2592,6 +2666,11 @@ bool StateModel::loadProjectFromFileUnlocked(const std::string& path) {
         std::string tname = tj.getString("name", "");
         if (tname.rfind("Submix", 0) == 0 || tname.rfind("Outputs", 0) == 0)
           continue;
+        if (const Json* prog = tj.find("program"); prog && prog->isObject()) {
+          int64_t ptype = -1;
+          if (intField(*prog, "type", ptype) && (ptype == 8 || ptype == 9))
+            continue;
+        }
         TrackState nt;
         nt.id = tid;
         nt.name = tname.empty() ? ("Track " + std::to_string(tid)) : tname;
@@ -2650,6 +2729,14 @@ bool StateModel::loadProjectFromFileUnlocked(const std::string& path) {
         }
         if (!firstSamplePath.empty()) ts->sample = firstSamplePath;
         ++tid;
+      }
+      for (int id = tid; id <= kDefaultTrackCount; ++id) {
+        TrackState nt;
+        nt.id = id;
+        nt.name = "Track " + std::to_string(id);
+        auto colorIt = savedTrackColors.find(nt.name);
+        nt.color = colorIt != savedTrackColors.end() ? colorIt->second : "#FF3636";
+        parsedTracks.push_back(std::move(nt));
       }
       if (!parsedTracks.empty()) {
         tracks_ = std::move(parsedTracks);
@@ -2802,7 +2889,10 @@ bool StateModel::loadProjectFromFileUnlocked(const std::string& path) {
       }
     }
   }
-  if (!root.isObject()) return true;
+  if (!root.isObject()) {
+    logProjectLoadError("json-parse-failed");
+    return false;
+  }
 
   // Parse first stock song only (data.songs[0].items with item.sequenceIndex / item.repeats;
   // legacy fallback: steps / sequenceEntries).
