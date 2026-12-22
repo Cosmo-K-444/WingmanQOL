@@ -29,10 +29,13 @@ std::string trim(const std::string& s) {
   return s.substr(b, e - b + 1);
 }
 bool readFile(const std::string& path, std::string& out) {
+  std::error_code ec;
+  if (!fs::is_regular_file(path, ec) || ec) return false;
   std::ifstream in(path, std::ios::binary);
   if (!in) return false;
+  in.exceptions(std::ios::goodbit);
   out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-  return true;
+  return !in.bad();
 }
 bool writeFileAtomic(const std::string& path, const std::string& data) {
   // 0.3.56 Decision 4: shared power-loss safe write. Write a unique

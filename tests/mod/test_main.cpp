@@ -859,7 +859,7 @@ int main() {
                          "\"page\":\"nope\"}").getBool("ok"),
           "unknown page refused");
     CHECK(companionPages().size() == 15 && companionPageLabel("step-edit")=="Sequence" && companionPageLabel("phase3")=="Phase 3" &&
-              companionPageLabel("tuner-key") == "Tuner/Key" &&
+              companionPageLabel("file") == "File" && !isCompanionPage("tuner-key") &&
               isCompanionPage("step-edit") && !isCompanionPage("pads"),
           "page list/labels exact");
     // Song overlay current page wins over normal stock page reports.
@@ -3175,7 +3175,7 @@ int main() {
 
   // ---- 0.3.36 consolidated features: File Trash, Kits, Overdub, F43, BlackBox
   {
-    CHECK(std::string(kModVersion) == "0.3.36", "version is 0.3.36");
+    CHECK(std::string(kModVersion) == "0.3.60", "version is 0.3.60");
     fs::path card = fs::temp_directory_path() / "wingman-0336-test";
     fs::remove_all(card);
     fs::create_directories(card / "WingmanQOL" / "logs" / "crashes");
