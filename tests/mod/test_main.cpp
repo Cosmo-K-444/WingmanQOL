@@ -5226,7 +5226,7 @@ int main() {
     Service svc62(cfg62);
     svc62.state().configureSongPersistence(cfg62.modDir, cfg62.cardRoot, (tmp62 / "data").string());
     auto pj62 = [](const std::string& s) { Json j; jsonParse(s, j, nullptr); return j; };
-    (void)svc62.state().applyCommand(pj62("{\"type\":\"load_project\",\"path\":\"" + xpjPath + "\"}"));
+    (void)svc62.state().applyCommand(pj62("{\"type\":\"load_project\",\"confirm\":true,\"path\":\"" + xpjPath + "\"}"));
     Json fullSt62 = svc62.state().toJson();
     const Json* songPtr62 = fullSt62.find("song");
     const Json* mtArr = songPtr62 ? songPtr62->find("musicalTracks") : nullptr;
