@@ -117,6 +117,7 @@ export async function listInternalFiles(base: string, path: string): Promise<Uni
 }
 
 export interface MirrorBatch {
+  source?: string;
   generation: number;
   state: string;
   lastEndReason: string;
@@ -137,6 +138,7 @@ export async function fetchMirrorFrame(
     { signal });
   if (!r.ok) throw new Error(`Mirror frame failed (${r.status})`);
   return {
+    source: r.headers.get('x-wingman-mirror-source') ?? 'unknown',
     generation: Number(r.headers.get('x-wingman-mirror-generation') ?? 0),
     state: r.headers.get('x-wingman-mirror-state') ?? 'unknown',
     lastEndReason: r.headers.get('x-wingman-mirror-last-end-reason') ?? '',

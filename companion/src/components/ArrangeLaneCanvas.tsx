@@ -16,12 +16,15 @@ export interface LaneHit {
   isCellMuted: boolean;
 }
 
-// Plain gradient cells only. Waveform peaks and MIDI velocity bars were
-// removed in 0.3.58: a non-empty cell is flat track-gradient colour
-// (Track 1 full brightness to Track 16 at 55%), an empty cell is
-// transparent, and muted / selected / playing stay distinct.
+// Plain gradient cells only (no waveform/velocity bars).
 export function ArrangeLaneCells({
   track,
+  partKey,
+  projectTrackIdx,
+  midiNote,
+  rowColor,
+  rowMuted,
+  dimByOtherSolo,
   stepSpans,
   totalBars,
   pxPerBar,
@@ -33,6 +36,12 @@ export function ArrangeLaneCells({
   onCellLongPressEnd,
 }: {
   track: Track;
+  partKey?: string;
+  projectTrackIdx?: number;
+  midiNote?: number;
+  rowColor?: string;
+  rowMuted?: boolean;
+  dimByOtherSolo?: boolean;
   stepSpans: LaneStepSpan[];
   totalBars: number;
   pxPerBar: number;
@@ -44,7 +53,23 @@ export function ArrangeLaneCells({
   onCellLongPressEnd: () => void;
 }) {
   const laneWidthPx = Math.max(1, Math.round(totalBars * pxPerBar));
-  const baseColor = trackGradientColor(track.color || DEFAULT_TRACK_COLOR, track.id);
+  const colorSlot = partKey ? (((Number(partKey.split(':')[2]) || 1) - 1) % 16) + 1 : track.id;
+  const baseColor = trackGradientColor(rowColor || track.color || DEFAULT_TRACK_COLOR, colorSlot);
+
+  const isCellMutedForStep = (st: SongStep) => {
+    if (partKey) return Boolean(st.cellPartMutes?.includes(partKey));
+    return st.cellMutes.includes(track.id);
+  };
+
+  const stepHasPartNotes = (seq: SequenceInfo) => {
+    if (partKey && projectTrackIdx !== undefined && midiNote !== undefined) {
+      const used = seq.projectTrackUsedNotes?.[projectTrackIdx];
+      if (used) return used.includes(midiNote);
+      return false;
+    }
+    const notes = seq.trackNotes[track.id];
+    return Boolean(notes && notes.length > 0);
+  };
 
   const hitAt = (clientX: number, el: HTMLDivElement): LaneHit | null => {
     const rect = el.getBoundingClientRect();
@@ -59,7 +84,7 @@ export function ArrangeLaneCells({
           stepId: sp.step.id,
           repIdx,
           barFloat,
-          isCellMuted: sp.step.cellMutes.includes(track.id),
+          isCellMuted: isCellMutedForStep(sp.step),
         };
       }
     }
@@ -91,9 +116,13 @@ export function ArrangeLaneCells({
     >
       {stepSpans.map((sp) => {
         if (!sp.seq || sp.seqBars <= 0) return null;
-        const notes = sp.seq.trackNotes[track.id];
-        if (!notes || notes.length === 0) return null;
-        const isCellMuted = track.mute || sp.step.cellMutes.includes(track.id);
+        if (!stepHasPartNotes(sp.seq)) return null;
+        const ownCellMuted = isCellMutedForStep(sp.step);
+        const isEffectiveMuted = dimByOtherSolo
+          ? true
+          : (rowMuted !== undefined ? (rowMuted || ownCellMuted) : (track.mute || ownCellMuted));
+        const cellHex = partKey ? sp.step.cellPartColors?.[partKey] : undefined;
+        const cellBg = cellHex ? trackGradientColor(cellHex, colorSlot) : baseColor;
         const isSel = selectedStepId === sp.step.id;
         const isPlaying = playingStepId === sp.step.id;
         return Array.from({ length: sp.step.repeats }, (_, r) => {
@@ -104,14 +133,14 @@ export function ArrangeLaneCells({
             <div
               key={`${sp.step.id}-${r}`}
               aria-hidden
-              className={`song-lane-cell${isCellMuted ? ' muted' : ''}${isSel ? ' sel' : ''}${isPlaying ? ' playing' : ''}`}
+              className={`song-lane-cell${isEffectiveMuted ? ' muted' : ''}${isSel ? ' sel' : ''}${isPlaying ? ' playing' : ''}`}
               style={{
                 position: 'absolute',
                 left: `${leftPx}px`,
                 width: `${widthPx}px`,
                 top: '3px',
                 height: '28px',
-                background: isCellMuted ? undefined : baseColor,
+                background: isEffectiveMuted ? undefined : cellBg,
               }}
             />
           );

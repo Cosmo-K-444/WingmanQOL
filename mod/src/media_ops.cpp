@@ -336,9 +336,23 @@ bool parseZipCentralDir(const std::string& bytes, std::vector<ZipEntry>& entries
   return true;
 }
 
+std::string makeTrashRootForRel(const PathGuard& card, const InternalGuard& internal,
+                                const std::string& rootKind,
+                                const std::string& rel) {
+  if (rootKind == "internal") {
+    size_t slash = rel.find('/');
+    std::string top = slash == std::string::npos ? rel : rel.substr(0, slash);
+    if (top == "MPC Documents" || top == "UserContent") {
+      return internal.root() + "/" + top + "/.Trash";
+    }
+    return "";
+  }
+  return card.modDir() + "/Trash";
+}
+
 std::string makeTrashRoot(const PathGuard& card, const InternalGuard& internal,
                           const std::string& rootKind) {
-  if (rootKind == "internal") return internal.root() + "/WingmanQOL/Trash";
+  if (rootKind == "internal") return "";
   return card.modDir() + "/Trash";
 }
 
@@ -891,8 +905,10 @@ Json trashList(const PathGuard& card, const InternalGuard& internal) {
     }
   };
   scanTrashDir(makeTrashRoot(card, internal, "card"), "card");
-  if (!internal.root().empty())
-    scanTrashDir(makeTrashRoot(card, internal, "internal"), "internal");
+  if (!internal.root().empty()) {
+    scanTrashDir(internal.root() + "/MPC Documents/.Trash", "internal");
+    scanTrashDir(internal.root() + "/UserContent/.Trash", "internal");
+  }
   Json out = Json::makeObject();
   out.set("ok", Json::makeBool(true));
   out.set("items", items);
@@ -933,7 +949,13 @@ Json deleteToTrash(const PathGuard& card, const InternalGuard& internal,
   auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
       std::chrono::system_clock::now().time_since_epoch()).count();
   std::string trashFolderName = "trash-" + std::to_string(ms);
-  std::string trashBase = makeTrashRoot(card, internal, rootKind) + "/" + trashFolderName;
+  std::string trashRoot = makeTrashRootForRel(card, internal, rootKind, rel);
+  if (trashRoot.empty()) {
+    out.set("ok", Json::makeBool(false));
+    out.set("error", Json::makeString("internal trash is only allowed inside MPC Documents or UserContent"));
+    return out;
+  }
+  std::string trashBase = trashRoot + "/" + trashFolderName;
   fs::create_directories(trashBase, ec);
   std::string payloadAbs = trashBase + "/payload";
   fs::rename(*srcOpt, payloadAbs, ec);
@@ -981,7 +1003,21 @@ Json restoreFromTrash(const PathGuard& card, const InternalGuard& internal,
     out.set("error", Json::makeString("invalid trash folder name"));
     return out;
   }
-  std::string trashBase = makeTrashRoot(card, internal, rootKind) + "/" + folder;
+  std::string trashBase;
+  if (rootKind == "internal") {
+    std::error_code tec;
+    for (const char* top : {"MPC Documents", "UserContent"}) {
+      std::string cand = internal.root() + "/" + top + "/.Trash/" + folder;
+      if (fs::exists(cand + "/.manifest.json", tec)) { trashBase = cand; break; }
+    }
+    if (trashBase.empty()) {
+      out.set("ok", Json::makeBool(false));
+      out.set("error", Json::makeString("trash item not found"));
+      return out;
+    }
+  } else {
+    trashBase = makeTrashRoot(card, internal, rootKind) + "/" + folder;
+  }
   std::string manifestText;
   Json manifest;
   if (!readFile(trashBase + "/.manifest.json", manifestText) ||

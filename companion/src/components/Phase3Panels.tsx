@@ -156,11 +156,6 @@ export function TrackViewPhase3Panel() {
           Preview probability
         </button>
       </div>
-      <p className="muted">Selection, loop, fades and probability edit the shared
-        model (sent as <code>set_track_selection</code> / <code>set_selection_loop</code> /
-        <code>apply_selection_fades</code> / <code>set_note_probability</code>);
-        the banner says whether the unit applied them. Undo restores the last
-        transform/range edit (one level).</p>
     </section>
   );
 }
@@ -233,11 +228,6 @@ export function QuantizePanel() {
         <button type="button" onClick={() => quantizeNotes('spread', true)}>Preview spread</button>
         <button type="button" onClick={undoPhase3}>Undo last edit</button>
       </div>
-      <p className="muted">Humanize is deterministic: the same seed always
-        gives the same offsets, so a take can be reproduced exactly.
-        Spread redistributes the selected notes by tick, tune or slice,
-        keeping their order. All three are model edits until the unit
-        sequence hook is pinned.</p>
     </section>
   );
 }
@@ -386,7 +376,6 @@ export function SequencesSongPanel() {
 export function MetronomePanel() {
   const metronome = useStore((s) => s.state.metronome);
   const bpm = useStore((s) => s.state.transport.bpm);
-  const bars = useStore((s) => s.state.transport.bars);
   const setMetronome = useStore((s) => s.setMetronome);
   const note = useStore((s) => s.note);
   const schedule: { bar: number; beat: number; sound: string; countIn: boolean }[] = [];
@@ -440,13 +429,6 @@ export function MetronomePanel() {
           format={(v) => `${Math.round(v * 100)}%`}
           onChange={(v) => setMetronome({ volume: v })} />
       </div>
-      <p className="muted">
-        Kick on odd beats (1, 3), snare on even beats (2, 4), at {bpm} BPM.
-        Count-in is {metronome.countInBars} bar{metronome.countInBars === 1 ? '' : 's'} before
-        playback ({bars}-bar sequence). The click is <strong>monitor-only</strong>:
-        it must stay out of USB/line recordings, so routing it into a
-        recording is not offered until the click path is pinned on hardware.
-      </p>
       <div className="click-schedule" role="table" aria-label="Click schedule preview">
         {schedule.map((c, i) => (
           <span key={i} className={`click-cell${c.countIn ? ' count-in' : ''} ${c.sound}`}>
@@ -540,7 +522,7 @@ export function AutomationPanel() {
         </button>
       </div>
       {points.length === 0
-        ? <p className="muted">No {param} automation points on this track yet.</p>
+        ? null
         : <ul className="automation-list">
             {points.map((a) => (
               <li key={a.id}>
@@ -568,11 +550,6 @@ export function AutomationPanel() {
           Clear {param} lane
         </button>
       </div>
-      <p className="muted">Erasing filters by track + parameter only
-        (collision-safe); thinning is not supported and the count-in gate
-        is unmeasured. Model edits (<code>erase_automation</code> /
-        <code>clear_automation</code>) until the unit automation hook is
-        pinned.</p>
     </section>
   );
 }
@@ -584,11 +561,9 @@ export function SettingsPanel() {
   const unitUrl = useStore((s) => s.unitUrl);
   const setUnitUrl = useStore((s) => s.setUnitUrl);
   const connect = useStore((s) => s.connect);
-  const status = useStore((s) => s.status);
   const state = useStore((s) => s.state);
   const note = useStore((s) => s.note);
-  const [mcpStatus, setMcpStatus] = useState(
-    'Not checked yet. The MCP server runs on this computer, so the unit cannot see MCP clients; press Check.');
+  const [mcpStatus, setMcpStatus] = useState('');
   const unitBase = unitUrl.replace(/\/+$/, '');
   const installerUrl = `${unitBase}/api/mcp-pc/wingman-mcp-pc.zip`;
   const clientConfig = JSON.stringify({
@@ -639,8 +614,7 @@ export function SettingsPanel() {
   };
   return (
     <section className="panel" aria-label="Settings">
-      <div className="panel-head"><h2>Settings</h2>
-        <span className="muted">connection · page sync · MCP</span></div>
+      <div className="panel-head"><h2>Settings</h2></div>
 
       <h3>Unit connection</h3>
       <form className="row wrap" onSubmit={(e) => { e.preventDefault(); void connect(); }}>
@@ -649,100 +623,59 @@ export function SettingsPanel() {
             placeholder="https://192.168.155.1:7443" /></label>
         <button type="submit">Connect</button>
         <span className={mode === 'connected' ? 'badge ok' : 'badge warn-badge'}>
-          {mode === 'connected' ? 'Unit connected' : 'Disconnected — auto-retrying every 4 s'}</span>
+          {mode === 'connected' ? 'Unit connected' : 'Disconnected'}</span>
       </form>
-      <p className="muted" aria-live="polite">{status} · firmware {state.unit.firmware}
-        {' '}· mod {state.unit.modVersion}. No auth: the API is reachable only
-        over the USB network link; anyone with USB access to the unit can use it.</p>
-      <p className="muted">Page sync: companion <strong>{state.companionPage}</strong>,
-        unit <strong>{state.mpcPage}</strong>, sync applied: {String(state.pageSyncApplied)}.
-        {' '}{state.pageSyncReason}</p>
-
-      <h3>MIDI control of the unit (pads · transport · sequence)</h3>
-      <p>
-        WingmanQOL triggers pads, transport and sequence select through
-        the unit's own MIDI input — no internal hooks. Pads are channel 1
-        notes 36–51. Stock MIDI settings (MIDI Port: USB, Pad MIDI In,
-        MIDI Sync In, Receive Program Change) are set once on the unit
-        itself (Settings → MIDI) and stay in effect standalone, with or
-        without this companion. The route to stock is auto-detected:
-      </p>
       <div className="row wrap">
+        <span className="badge">Firmware {state.unit.firmware}</span>
+        <span className="badge">Mod {state.unit.modVersion}</span>
         <span className={state.midi.backendAvailable ? 'badge ok' : 'badge'}>
           {state.midi.backendAvailable
-            ? `MIDI route to stock found${state.midi.stockClientName ? ` (${state.midi.stockClientName})` : ''}`
-            : 'MIDI route to stock not detected'}</span>
+            ? `MIDI${state.midi.stockClientName ? `: ${state.midi.stockClientName}` : ''}`
+            : 'MIDI unavailable'}</span>
         <span className={state.midi.ready ? 'badge ok' : 'badge'}>
-          {state.midi.ready ? 'MIDI control ready' : 'MIDI control not ready'}</span>
+          {state.midi.ready ? 'MIDI ready' : 'MIDI not ready'}</span>
       </div>
-      <p className="muted">
-        Standalone note: companion Play starts the unit following MIDI
-        clock from the WingmanQOL service on the unit; press Stop here
-        (or in MCP) to end it. Everything else — pads, sequences — is
-        plain stock behaviour and keeps working without the companion.
-      </p>
 
-      <h3>MCP — control the unit from an AI client</h3>
-      <p>
-        WingmanQOL includes an MCP server ({MCP_TOOLS.length} tools: state,
-        transport, tracks, notes, chop, tuner, sequences, song, mutes,
-        metronome, automation, page sync). It runs <strong>on your
-        computer</strong> and talks to the unit over the USB network link at{' '}
-        <code>{unitBase}</code>. Destructive tools need <code>confirm: true</code>;
-        pads/transport/sequence report <code>applied: true</code> when the
-        MIDI route above is ready; model-side changes report their status
-        plainly.
-      </p>
+      <h3>Row label</h3>
       <div className="row wrap">
+        <button
+          type="button"
+          className={`toggle${(state.rowLabelMode ?? 'B') === 'B' ? ' on' : ''}`}
+          aria-pressed={(state.rowLabelMode ?? 'B') === 'B'}
+          onClick={() => useStore.getState().setRowLabelMode('B')}
+        >
+          B
+        </button>
+        <button
+          type="button"
+          className={`toggle${state.rowLabelMode === 'A' ? ' on' : ''}`}
+          aria-pressed={state.rowLabelMode === 'A'}
+          onClick={() => useStore.getState().setRowLabelMode('A')}
+        >
+          A
+        </button>
+      </div>
+
+      <h3>MCP</h3>
+      <div className="row wrap">
+        <a href={installerUrl} download>wingman-mcp-pc.zip</a>
         <button type="button" onClick={() => void checkMcp()}>Check MCP connection status</button>
         <span aria-live="polite">{mcpStatus}</span>
       </div>
-      <h4>Install the MCP server on this computer</h4>
-      <ol className="settings-steps">
-        <li>Download the installer package from the unit:
-          {' '}<a href={installerUrl} download>wingman-mcp-pc.zip</a>
-          {' '}(also on the card under <code>WingmanQOL/mcp-pc/</code>;
-          the link only works once a unit is connected).</li>
-        <li>Unzip it, keeping the folder layout, and read its README.</li>
-        <li>Prerequisite: <strong>Node.js 18 or newer</strong> on this computer
-          for the MCP server. If Node is missing, the installer offers a
-          guided official Node download (portable, user-folder only, your
-          confirmation first) instead of just stopping.</li>
-        <li>Run the guided installer yourself — it prints its plan and
-          asks you to type <code>INSTALL</code> before writing anything.
-          Nothing installs silently, and it never edits your MCP client
-          config for you.</li>
-        <li>Merge the client config below into your MCP client, restart
-          the client, and the <code>wingman-qol</code> tools should appear.
-          The installer also writes an example config with the real
-          installed path filled in.</li>
-      </ol>
       <div className="row wrap">
-        <strong>Client config (copy-paste)</strong>
         <button type="button" onClick={() => {
           void navigator.clipboard?.writeText(clientConfig);
           note('MCP client config copied.');
         }}>Copy config</button>
       </div>
       <pre className="config-snippet">{clientConfig}</pre>
-      <p className="muted">
-        Card note: <code>READ-FIRST.md</code> on the card is the install
-        guide — it includes the MCP section and the same download steps.
-        If <code>wingman.local</code> does not resolve, keep using the USB
-        fallback address <code>192.168.155.1</code>.
-      </p>
       <details>
         <summary>{MCP_TOOLS.length} MCP tools</summary>
         <ul className="tool-list">{MCP_TOOLS.map((t) => <li key={t}><code>{t}</code></li>)}</ul>
       </details>
 
-      <h3>Service &amp; Security Controls</h3>
       <div className="row wrap">
-        <span className="badge ok">Service Default: ON</span>
-        <span className="badge ok">HTTPS :7443 Default: ON (HTTP 7411 removed)</span>
-        <span className="badge">
-          Remote Screen password: {(state.wingman0336.settings as Record<string, unknown> | undefined)?.remoteScreenPasswordConfigured ? 'Configured on unit' : 'Set on unit Settings -> Dev Enhancements (never shown here)'}
-        </span>
+        <span className="badge ok">HTTPS :7443</span>
         <button type="button" className="danger" onClick={() => {
           if (!window.confirm('Erase All Wingman model edits and restore default settings?')) return;
           note('Restoring default model/settings.');
@@ -750,13 +683,17 @@ export function SettingsPanel() {
         }}>Erase All / Restore Defaults</button>
       </div>
 
-      <h3>Grouped settings</h3>
-      <p className="muted">Tuner, key detection, metronome, count-in and
-        Debug Black Box live here; they no longer have their own
-        sidebar pages.</p>
       <TunerPanel />
       <MetronomePanel />
       <DebugBlackBoxPanel />
+
+      <div className="settings-source-offer" aria-label="Source offer">
+        <small className="muted">
+          Bundled SMB/AFP helpers (smbclient, Samba libraries, afpcmd, afpsld) are GPL-licensed.
+          Licence files are included in WingmanQOL/bin/licences/.
+          Corresponding source code offer is available upon request from the distributor.
+        </small>
+      </div>
     </section>
   );
 }

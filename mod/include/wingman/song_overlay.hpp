@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -19,6 +20,8 @@ struct OverlayStep {
   std::string color;
   bool missingSequence = false;
   std::vector<int> cellMutes;
+  std::vector<std::string> cellPartMutes;
+  std::map<std::string, std::string> cellPartColors;
 };
 
 struct OverlayTrack {
@@ -43,7 +46,9 @@ struct SongOverlayState {
   int selectedStepIdx = 0;
   int selectedTrack = 1;             // 1..16
   int scrollTrack = 0;               // 0..8
-  int barsAcross = 16;               // 4, 8, 16, 32
+  int barsAcross = 16;               // 4, 8, 16, 32, 64
+  char padBank = 'A';                // A..H
+  bool padBankHeld = false;
   bool loopEnabled = false;
   int braceStartStep = 0;            // 0-based step index
   int braceSteps = 1;                // step count in loop

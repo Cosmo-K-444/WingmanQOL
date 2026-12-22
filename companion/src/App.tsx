@@ -292,19 +292,37 @@ function AppInner() {
     {sequenceFlash && <div className="sequence-flash" role="status">{sequenceFlash}</div>}
     <div className={inspectorVisible ? 'shell' : 'shell inspector-hidden'}>
       <Sidebar />
-      <main className="page-area">
+      <main className={`page-area${page === 'file' ? ' page-area-file' : ''}`}>
         <PageBody page={page} />
       </main>
-      {inspectorVisible && <InspectorPanel onHide={() => setInspector(false)} />}
-      <button
-        type="button"
-        className="inspector-edge-tab"
-        aria-label={inspectorVisible ? 'Hide inspector' : 'Show inspector'}
-        aria-expanded={inspectorVisible}
-        onClick={() => setInspector(!inspectorVisible)}
-      >
-        {inspectorVisible ? '›' : '‹'}
-      </button>
+      {inspectorVisible ? (
+        <div className="inspector-shell">
+          <div className="inspector-gutter">
+            <button
+              type="button"
+              className="inspector-edge-tab"
+              aria-label="Hide inspector"
+              aria-expanded={true}
+              onClick={() => setInspector(false)}
+            >
+              ›
+            </button>
+          </div>
+          <InspectorPanel onHide={() => setInspector(false)} />
+        </div>
+      ) : (
+        <div className="inspector-shell-closed">
+          <button
+            type="button"
+            className="inspector-edge-tab"
+            aria-label="Show inspector"
+            aria-expanded={false}
+            onClick={() => setInspector(true)}
+          >
+            ‹
+          </button>
+        </div>
+      )}
     </div>
   </div>;
 }

@@ -1279,9 +1279,13 @@ bool refreshOverlayDisplayLocked(uint64_t expectedGen,
       std::lock_guard<std::mutex> lock(g_powerMu);
       openNow = helper().songOverlayOpen();
       ost.shiftHeld = helper().overlayShiftHeld();
+      ost.padBank = helper().overlayPadBankLetter();
+      ost.padBankHeld = helper().overlayPadBankHeld();
       curGen = g_overlaySessionGen;
     }
     text += ost.shiftHeld ? "\nshiftHeldLocal=1" : "\nshiftHeldLocal=0";
+    text += std::string("\npadBankLocal=") + ost.padBank;
+    text += ost.padBankHeld ? "\npadBankHeldLocal=1" : "\npadBankHeldLocal=0";
     if (!openNow || curGen != expectedGen) return true;
     if (!forceRedraw &&
         !wingman::overlay::shouldRedrawOverlayState(
@@ -1369,13 +1373,23 @@ bool handleOverlayRx(const uint8_t* data, size_t len,
     bool justOpened = false;
     bool wasOpen = false;
     bool exiting = false;
+    bool prevBankHeld = false;
+    bool nowBankHeld = false;
+    char nowBankLetter = 'A';
+    wingman::helper::SurfaceSnapshot restoreSnap;
+    uint8_t rgbCh = 0x00;
     uint64_t sessionGen = 0;
     std::string exitReason;
     {
       std::lock_guard<std::mutex> lock(g_powerMu);
       wasOpen = helper().songOverlayOpen();
+      prevBankHeld = helper().overlayPadBankHeld();
       swallow = helper().feedOverlayControl(data, len, cmds, filteredOut);
       overlayNowOpen = helper().songOverlayOpen();
+      nowBankHeld = helper().overlayPadBankHeld();
+      nowBankLetter = helper().overlayPadBankLetter();
+      rgbCh = helper().lastPadRgbChannel();
+      if (prevBankHeld && !nowBankHeld) restoreSnap = helper().surface();
       justOpened = (!wasOpen && overlayNowOpen);
       for (const auto& c : cmds) {
         if (c.rfind("overlay_exit ", 0) == 0) exitReason = c.substr(13);
@@ -1386,6 +1400,69 @@ bool handleOverlayRx(const uint8_t* data, size_t len,
         ++g_overlaySessionGen;
       }
       sessionGen = g_overlaySessionGen;
+    }
+    if (overlayNowOpen && nowBankHeld) {
+      int selBankIdx = (nowBankLetter >= 'A' && nowBankLetter <= 'H')
+                           ? (nowBankLetter - 'A') : 0;
+      std::vector<int> fds;
+      {
+        std::lock_guard<std::mutex> lock(g_mu);
+        for (int sfd : g_surfaceFds) fds.push_back(sfd);
+      }
+      auto realWrite = realFn<WriteFn>("write");
+      if (realWrite) {
+        for (int sfd : fds) {
+          for (int p = 0; p < 8; ++p) {
+            uint8_t frame[32] = {0};
+            frame[0] = 0x00;
+            frame[1] = 11;
+            frame[16] = 0xF0;
+            frame[17] = 0x47;
+            frame[18] = 0x7F;
+            frame[19] = rgbCh;
+            frame[20] = 0x65;
+            frame[21] = 0x04;
+            frame[22] = static_cast<uint8_t>(p);
+            uint8_t v = (p == selBankIdx) ? 0x7F : 0x18;
+            frame[23] = v;
+            frame[24] = v;
+            frame[25] = v;
+            frame[26] = 0xF7;
+            (void)realWrite(sfd, frame, sizeof(frame));
+          }
+        }
+      }
+    } else if (prevBankHeld && (!nowBankHeld || exiting)) {
+      std::vector<int> fds;
+      {
+        std::lock_guard<std::mutex> lock(g_mu);
+        for (int sfd : g_surfaceFds) fds.push_back(sfd);
+      }
+      auto realWrite = realFn<WriteFn>("write");
+      if (realWrite) {
+        for (int sfd : fds) {
+          for (int p = 0; p < 8; ++p) {
+            uint8_t r = restoreSnap.padRgbSeen[p] ? static_cast<uint8_t>(restoreSnap.padRgb[p][0] >> 1) : 0;
+            uint8_t g = restoreSnap.padRgbSeen[p] ? static_cast<uint8_t>(restoreSnap.padRgb[p][1] >> 1) : 0;
+            uint8_t b = restoreSnap.padRgbSeen[p] ? static_cast<uint8_t>(restoreSnap.padRgb[p][2] >> 1) : 0;
+            uint8_t frame[32] = {0};
+            frame[0] = 0x00;
+            frame[1] = 11;
+            frame[16] = 0xF0;
+            frame[17] = 0x47;
+            frame[18] = 0x7F;
+            frame[19] = rgbCh;
+            frame[20] = 0x65;
+            frame[21] = 0x04;
+            frame[22] = static_cast<uint8_t>(p);
+            frame[23] = r;
+            frame[24] = g;
+            frame[25] = b;
+            frame[26] = 0xF7;
+            (void)realWrite(sfd, frame, sizeof(frame));
+          }
+        }
+      }
     }
     // Append commands before any redraw so the service receives every input
     // immediately and writes the updated overlay state for the watcher thread.

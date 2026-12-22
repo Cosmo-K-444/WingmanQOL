@@ -97,6 +97,13 @@ export interface SequenceNote {
   startTick: number; // 96 PPQ
   lengthTicks: number;
 }
+export interface MusicalTrackInfo {
+  trackIndex: number;
+  name: string;
+  noteForPad: Record<number, number>;
+  sampleNameForNote: Record<number, string>;
+  sampleFileForNote: Record<number, string>;
+}
 export interface SequenceInfo {
   id: number; name: string; bars: number;
   bpm?: number;
@@ -104,6 +111,7 @@ export interface SequenceInfo {
   mutes: Record<number, boolean>;
   solos: Record<number, boolean>;
   trackNotes: Record<number, SequenceNote[]>;
+  projectTrackUsedNotes?: Record<number, number[]>;
 }
 export interface SongStep {
   id: number; sequence: number; repeats: number;
@@ -111,8 +119,12 @@ export interface SongStep {
   tempoBpm: number;
   /** Per-step colour (#rrggbb from fixed 70-colour palette; empty = default). */
   color?: string;
-  /** Arrange per-step silenced 1-based track IDs (mutes all repeats in step). */
+  /** Legacy arrange per-step silenced 1-based track IDs (kept for downgrade). */
   cellMutes: number[];
+  /** Exact "<projectTrackIndex>:<bank>:<pad>" silenced in this step only. */
+  cellPartMutes?: string[];
+  /** Exact "<projectTrackIndex>:<bank>:<pad>" -> "#rrggbb" in this step only. */
+  cellPartColors?: Record<string, string>;
   /** True when the step's sequence id no longer exists in the project. */
   missingSequence?: boolean;
   /** Legacy fields kept optional for backwards normalization only. */
@@ -332,6 +344,15 @@ export interface UnitState {
   sidecarSyncStatus: 'ok' | 'mismatch' | 'missing_fingerprint' | 'damaged' | 'none';
   sidecarSyncWarning: string;
   songSaveFailed: boolean;
+  readOnlyDemoProject?: boolean;
+  musicalTracks?: MusicalTrackInfo[];
+  selectedProjectTrackIdx?: number;
+  selectedPartKey?: string;
+  rowLabelMode?: 'A' | 'B';
+  partMutes?: string[];
+  partSolos?: string[];
+  partColors?: Record<string, string>;
+  usedNotesByProjectTrack?: Record<number, number[]>;
   projectFingerprint: string;
   trackView: TrackViewState;
   quantize: QuantizeState;
@@ -832,6 +853,12 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
               };
             });
           }
+          const projectTrackUsedNotes: Record<number, number[]> = {};
+          for (const [k, v] of Object.entries(rec(q.projectTrackUsedNotes))) {
+            const pti = Number(k);
+            if (!Number.isInteger(pti) || !Array.isArray(v)) continue;
+            projectTrackUsedNotes[pti] = v.filter((n): n is number => typeof n === 'number' && Number.isInteger(n));
+          }
           return {
             id: Math.max(1, Math.round(num(q.id, i + 1))),
             name: str(q.name, `Sequence ${i + 1}`),
@@ -841,6 +868,7 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
             mutes,
             solos,
             trackNotes,
+            projectTrackUsedNotes,
           };
         })
       : defaultSequences(),
@@ -856,6 +884,13 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
               .map((v) => (typeof v === 'object' && v ? Math.round(num(rec(v).track, 0)) : Math.round(num(v, 0))))
               .filter((v) => v >= 1 && v <= 64)
           : [];
+        const cpm = Array.isArray(st.cellPartMutes)
+          ? st.cellPartMutes.filter((v): v is string => typeof v === 'string' && v.length > 0)
+          : [];
+        const cpc: Record<string, string> = {};
+        for (const [k, v] of Object.entries(rec(st.cellPartColors))) {
+          if (typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v)) cpc[k] = v;
+        }
         return {
           id: Math.max(1, Math.round(num(st.id, i + 1))),
           sequence: Math.max(1, Math.round(num(st.sequence, 1))),
@@ -863,6 +898,8 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
           tempoBpm: clamp(Math.round(num(st.tempoBpm, 0)), 0, 300),
           color: typeof st.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(st.color) ? st.color : '',
           cellMutes: Array.from(new Set(cm)).sort((a, b) => a - b),
+          cellPartMutes: Array.from(new Set(cpm)).sort(),
+          cellPartColors: cpc,
           missingSequence: typeof st.missingSequence === 'boolean' ? st.missingSequence : undefined,
         };
       });
@@ -895,6 +932,62 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
     songSaveFailed: typeof s.songSaveFailed === 'boolean'
       ? s.songSaveFailed
       : bool(rec(s.song).songSaveFailed, false),
+    readOnlyDemoProject: typeof s.readOnlyDemoProject === 'boolean'
+      ? s.readOnlyDemoProject
+      : bool(rec(s.song).readOnlyDemoProject, fallback?.readOnlyDemoProject ?? false),
+    musicalTracks: (() => {
+      const raw = rec(s.song).musicalTracks;
+      if (!Array.isArray(raw)) return fallback?.musicalTracks ?? [];
+      return arr(raw).map((m) => {
+        const o = rec(m);
+        const noteForPad: Record<number, number> = {};
+        for (const [k, v] of Object.entries(rec(o.noteForPad))) {
+          if (typeof v === 'number') noteForPad[Number(k)] = v;
+        }
+        const sampleNameForNote: Record<number, string> = {};
+        for (const [k, v] of Object.entries(rec(o.sampleNameForNote))) {
+          if (typeof v === 'string') sampleNameForNote[Number(k)] = v;
+        }
+        const sampleFileForNote: Record<number, string> = {};
+        for (const [k, v] of Object.entries(rec(o.sampleFileForNote))) {
+          if (typeof v === 'string') sampleFileForNote[Number(k)] = v;
+        }
+        return {
+          trackIndex: Math.round(num(o.trackIndex, 0)),
+          name: str(o.name, ''),
+          noteForPad,
+          sampleNameForNote,
+          sampleFileForNote,
+        };
+      });
+    })(),
+    selectedProjectTrackIdx: Math.max(0, Math.round(num(rec(s.song).selectedProjectTrackIdx, fallback?.selectedProjectTrackIdx ?? 0))),
+    selectedPartKey: typeof rec(s.song).selectedPartKey === 'string' ? String(rec(s.song).selectedPartKey) : (fallback?.selectedPartKey ?? ''),
+    rowLabelMode: rec(s.song).rowLabelMode === 'A' ? 'A' : (rec(s.song).rowLabelMode === 'B' ? 'B' : (fallback?.rowLabelMode ?? 'B')),
+    partMutes: Array.isArray(rec(s.song).partMutes)
+      ? arr(rec(s.song).partMutes).filter((v): v is string => typeof v === 'string')
+      : (fallback?.partMutes ?? []),
+    partSolos: Array.isArray(rec(s.song).partSolos)
+      ? arr(rec(s.song).partSolos).filter((v): v is string => typeof v === 'string')
+      : (fallback?.partSolos ?? []),
+    partColors: (() => {
+      const raw = rec(s.song).partColors;
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return fallback?.partColors ?? {};
+      const out: Record<string, string> = {};
+      for (const [k, v] of Object.entries(rec(raw))) {
+        if (typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v)) out[k] = v;
+      }
+      return out;
+    })(),
+    usedNotesByProjectTrack: (() => {
+      const raw = rec(s.song).usedNotesByProjectTrack;
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return fallback?.usedNotesByProjectTrack ?? {};
+      const out: Record<number, number[]> = {};
+      for (const [k, v] of Object.entries(rec(raw))) {
+        if (Array.isArray(v)) out[Number(k)] = v.filter((x): x is number => typeof x === 'number' && Number.isInteger(x));
+      }
+      return out;
+    })(),
     projectFingerprint: typeof s.projectFingerprint === 'string'
       ? s.projectFingerprint
       : (typeof rec(s.song).projectFingerprint === 'string' ? String(rec(s.song).projectFingerprint) : (fallback?.projectFingerprint ?? '')),

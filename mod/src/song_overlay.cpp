@@ -463,22 +463,32 @@ void renderSongOverlayRgba(const SongOverlayState& st, uint8_t* rgbaOut) {
     fillRect(rgbaOut, bx, 56, 1, 127, Rgba{32, 35, 42, 255});
   }
 
-  // Step headers & vertical dividers
+  // Step headers & vertical dividers (thinned at 32 and 64 bars across to prevent overlap)
+  int lastHdrEndX = -1000;
+  int lastBarNumEndX = -1000;
   for (int i = 0; i < stepCount; ++i) {
     int sb = spans[i].startBar;
     int eb = sb + spans[i].bars;
     if (eb <= winStartBar || sb >= winStartBar + barsAcross) continue;
     int visS = std::max(sb, winStartBar);
-    int visE = std::min(eb, winStartBar + barsAcross);
     int x0 = gx + ((visS - winStartBar) * gw) / barsAcross;
-    int x1 = gx + ((visE - winStartBar) * gw) / barsAcross;
     fillRect(rgbaOut, x0, 38, 1, 145, gridLine);
     std::string hdr = st.steps[i].name.empty()
                           ? ("S" + std::to_string(st.steps[i].sequence))
                           : st.steps[i].name;
-    if (hdr.size() > 7) hdr = hdr.substr(0, 7);
-    drawText(rgbaOut, x0 + 3, 39, hdr, white, 1);
-    drawText(rgbaOut, x0 + 3, 48, std::to_string(sb + 1), muted, 1);
+    int maxHdrChars = barsAcross >= 64 ? 4 : (barsAcross >= 32 ? 5 : 7);
+    if (static_cast<int>(hdr.size()) > maxHdrChars) hdr = hdr.substr(0, maxHdrChars);
+    int hdrW = textWidth(hdr, 1);
+    if (barsAcross < 32 || x0 >= lastHdrEndX + 4) {
+      drawText(rgbaOut, x0 + 3, 39, hdr, white, 1);
+      lastHdrEndX = x0 + 3 + hdrW;
+    }
+    std::string barTxt = std::to_string(sb + 1);
+    int barW = textWidth(barTxt, 1);
+    if (barsAcross < 32 || x0 >= lastBarNumEndX + 6) {
+      drawText(rgbaOut, x0 + 3, 48, barTxt, muted, 1);
+      lastBarNumEndX = x0 + 3 + barW;
+    }
   }
 
   // Loop brace: green when Loop on, grey when Loop off (editable while off).
@@ -497,17 +507,15 @@ void renderSongOverlayRgba(const SongOverlayState& st, uint8_t* rgbaOut) {
     }
   }
 
-  // 8 Track rows (T01..T08 or scrolled T09..T16)
-  int scroll = std::max(0, std::min(8, st.scrollTrack));
-  if (st.selectedTrack - 1 < scroll) scroll = st.selectedTrack - 1;
-  if (st.selectedTrack - 1 >= scroll + 8) scroll = st.selectedTrack - 8;
-  scroll = std::max(0, std::min(8, scroll));
-
-  for (int r = 0; r < 8; ++r) {
-    int tid = scroll + r + 1;
-    int y = 62 + r * 15;
+  // All 16 pad rows of the current pad bank (A..H), including empty rows.
+  char bankCh = (st.padBank >= 'A' && st.padBank <= 'H') ? st.padBank : 'A';
+  int rowH = 8;
+  int rowY0 = 60;
+  for (int r = 0; r < 16; ++r) {
+    int tid = r + 1;
+    int y = rowY0 + r * rowH;
     bool trackMuted = false;
-    bool hasNotes = true;
+    bool hasNotes = false;
     std::string trColor;
     for (const auto& tr : st.tracks) {
       if (tr.id == tid) {
@@ -520,10 +528,14 @@ void renderSongOverlayRgba(const SongOverlayState& st, uint8_t* rgbaOut) {
     Rgba baseCol = parseHexColor(trColor, kDefaultTrackBase);
     Rgba rowCol = applyTrackGradient(baseCol, tid);
     bool isSelTrack = (tid == st.selectedTrack);
-    fillRect(rgbaOut, 2, y + 1, 31, 13, isSelTrack ? yellow : Rgba{static_cast<uint8_t>(rowCol.r / 2), static_cast<uint8_t>(rowCol.g / 2), static_cast<uint8_t>(rowCol.b / 2), 255});
+    fillRect(rgbaOut, 2, y, 31, rowH - 1,
+             isSelTrack ? yellow
+                        : Rgba{static_cast<uint8_t>(rowCol.r / 2),
+                               static_cast<uint8_t>(rowCol.g / 2),
+                               static_cast<uint8_t>(rowCol.b / 2), 255});
     char tbuf[8];
-    std::snprintf(tbuf, sizeof(tbuf), "T%02d", tid);
-    drawText(rgbaOut, 6, y + 5, tbuf, isSelTrack ? black : white, 1);
+    std::snprintf(tbuf, sizeof(tbuf), "%c%02d", bankCh, tid);
+    drawText(rgbaOut, 6, y, tbuf, isSelTrack ? black : white, 1);
 
     for (int i = 0; i < stepCount; ++i) {
       int sb = spans[i].startBar;
@@ -532,35 +544,41 @@ void renderSongOverlayRgba(const SongOverlayState& st, uint8_t* rgbaOut) {
       if (eb <= winStartBar || sb >= winStartBar + barsAcross) continue;
       int visS = std::max(sb, winStartBar);
       int visE = std::min(eb, winStartBar + barsAcross);
-      int x0 = gx + ((visS - winStartBar) * gw) / barsAcross + 1;
-      int x1 = gx + ((visE - winStartBar) * gw) / barsAcross - 1;
-      int bw = x1 - x0;
-      if (bw < 4) continue;
+      int x0 = gx + ((visS - winStartBar) * gw) / barsAcross;
+      int x1 = gx + ((visE - winStartBar) * gw) / barsAcross;
+      int bw = std::max(1, x1 - x0 - (barsAcross >= 64 ? 0 : 1));
       if (!hasNotes) continue;
 
-      bool cellMuted = trackMuted ||
+      bool partCellMuted = false;
+      std::string cellColHex;
+      char suffix[16];
+      std::snprintf(suffix, sizeof(suffix), ":%c:%d", bankCh, tid);
+      std::string sfx(suffix);
+      for (const auto& pk : st.steps[i].cellPartMutes) {
+        if (pk.size() >= sfx.size() &&
+            pk.compare(pk.size() - sfx.size(), sfx.size(), sfx) == 0) {
+          partCellMuted = true;
+          break;
+        }
+      }
+      for (const auto& kv : st.steps[i].cellPartColors) {
+        if (kv.first.size() >= sfx.size() &&
+            kv.first.compare(kv.first.size() - sfx.size(), sfx.size(), sfx) == 0) {
+          cellColHex = kv.second;
+          break;
+        }
+      }
+      Rgba cellCol = cellColHex.empty()
+                         ? rowCol
+                         : applyTrackGradient(parseHexColor(cellColHex, baseCol), tid);
+      bool cellMuted = trackMuted || partCellMuted ||
                        (std::find(st.steps[i].cellMutes.begin(), st.steps[i].cellMutes.end(), tid) !=
                         st.steps[i].cellMutes.end());
       if (cellMuted) {
-        // Distinct muted look: dark charcoal + dashed-looking grey border, unmistakable vs Track 16 55%.
-        fillRect(rgbaOut, x0, y + 1, bw, 13, {18, 20, 26, 255});
-        strokeRect(rgbaOut, x0, y + 1, bw, 13, {118, 124, 138, 255});
-        for (int dx = x0 + 2; dx < x1 - 2; dx += 6) {
-          fillRect(rgbaOut, dx, y + 1, 2, 1, {24, 26, 32, 255});
-          fillRect(rgbaOut, dx, y + 13, 2, 1, {24, 26, 32, 255});
-        }
+        fillRect(rgbaOut, x0, y, bw, rowH - 1, {18, 20, 26, 255});
+        if (bw >= 3) strokeRect(rgbaOut, x0, y, bw, rowH - 1, {118, 124, 138, 255});
       } else {
-        fillRect(rgbaOut, x0, y + 1, bw, 13, rowCol);
-      }
-
-      char sbuf[8];
-      std::snprintf(sbuf, sizeof(sbuf), "S%02d", st.steps[i].sequence);
-      int lum = (rowCol.r * 299 + rowCol.g * 587 + rowCol.b * 114) / 1000;
-      Rgba textCol = cellMuted ? muted : (lum > 165 ? black : white);
-      if (bw >= 18) drawText(rgbaOut, x0 + 3, y + 5, sbuf, textCol, 1);
-      // Mini activity ticks
-      for (int tx = x0 + 20; tx < x1 - 3; tx += 4) {
-        fillRect(rgbaOut, tx, y + 6, 1, 3, textCol);
+        fillRect(rgbaOut, x0, y, bw, rowH - 1, cellCol);
       }
     }
   }
@@ -604,6 +622,8 @@ std::string serializeOverlayState(const SongOverlayState& st) {
      << "selectedTrack=" << st.selectedTrack << "\n"
      << "scrollTrack=" << st.scrollTrack << "\n"
      << "barsAcross=" << st.barsAcross << "\n"
+     << "padBank=" << ((st.padBank >= 'A' && st.padBank <= 'H') ? st.padBank : 'A') << "\n"
+     << "padBankHeld=" << (st.padBankHeld ? 1 : 0) << "\n"
      << "loopEnabled=" << (st.loopEnabled ? 1 : 0) << "\n"
      << "braceStartStep=" << st.braceStartStep << "\n"
      << "braceSteps=" << st.braceSteps << "\n"
@@ -644,6 +664,8 @@ bool parseOverlayState(const std::string& text, SongOverlayState& out) {
     else if (k == "selectedTrack") next.selectedTrack = std::atoi(v.c_str());
     else if (k == "scrollTrack") next.scrollTrack = std::atoi(v.c_str());
     else if (k == "barsAcross") next.barsAcross = std::atoi(v.c_str());
+    else if (k == "padBank" && !v.empty() && v[0] >= 'A' && v[0] <= 'H') next.padBank = v[0];
+    else if (k == "padBankHeld") next.padBankHeld = (std::atoi(v.c_str()) != 0);
     else if (k == "loopEnabled") next.loopEnabled = (std::atoi(v.c_str()) != 0);
     else if (k == "braceStartStep") next.braceStartStep = std::atoi(v.c_str());
     else if (k == "braceSteps") next.braceSteps = std::atoi(v.c_str());

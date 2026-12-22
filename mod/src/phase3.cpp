@@ -366,6 +366,13 @@ Json StateModel::sequencesToJsonUnlocked() const {
     j.set("bpm", Json::makeNumber(seq.bpm));
     j.set("tempoEnable", Json::makeBool(seq.tempoEnable));
     j.set("current", Json::makeBool(seq.id == sequence_));
+    Json ptun = Json::makeObject();
+    for (const auto& kv : seq.projectTrackUsedNotes) {
+      Json arrNotes = Json::makeArray();
+      for (int p : kv.second) arrNotes.arr.push_back(Json::makeNumber(p));
+      ptun.set(std::to_string(kv.first), arrNotes);
+    }
+    j.set("projectTrackUsedNotes", ptun);
     Json mutes = Json::makeObject();
     for (const auto& kv : seq.mutes)
       mutes.set(std::to_string(kv.first), Json::makeBool(kv.second));
@@ -415,6 +422,12 @@ Json StateModel::songToJsonUnlocked() const {
     Json cm = Json::makeArray();
     for (int tid : step.cellMutes) cm.arr.push_back(Json::makeNumber(tid));
     j.set("cellMutes", cm);
+    Json cpm = Json::makeArray();
+    for (const std::string& pk : step.cellPartMutes) cpm.arr.push_back(Json::makeString(pk));
+    j.set("cellPartMutes", cpm);
+    Json cpc = Json::makeObject();
+    for (const auto& kv : step.cellPartColors) cpc.set(kv.first, Json::makeString(kv.second));
+    j.set("cellPartColors", cpc);
     if (songPlaying_ && step.id == songCurrentStepId_) {
       currentId = step.id;
       if (i + 1 < song_.size()) nextId = song_[i + 1].id;
@@ -437,8 +450,59 @@ Json StateModel::songToJsonUnlocked() const {
   song.set("overlayError", Json::makeString(songOverlayError_));
   song.set("sidecarSyncStatus", Json::makeString(sidecarSyncStatus_));
   song.set("sidecarSyncWarning", Json::makeString(sidecarSyncWarning_));
-  song.set("songSaveFailed", Json::makeBool(songSaveFailed_));
+  song.set("songSaveFailed", Json::makeBool(
+      isReadOnlyDemoProjectUnlocked(loadedProjectPath_) ? false : songSaveFailed_));
+  song.set("readOnlyDemoProject", Json::makeBool(
+      isReadOnlyDemoProjectUnlocked(loadedProjectPath_)));
   song.set("projectFingerprint", Json::makeString(computeProjectFingerprintUnlocked()));
+  Json mtracks = Json::makeArray();
+  for (const auto& mt : musicalTracks_) {
+    Json mj = Json::makeObject();
+    mj.set("trackIndex", Json::makeNumber(mt.trackIndex));
+    mj.set("name", Json::makeString(mt.name));
+    Json nfp = Json::makeObject();
+    for (const auto& kv : mt.noteForPad)
+      nfp.set(std::to_string(kv.first), Json::makeNumber(kv.second));
+    mj.set("noteForPad", nfp);
+    Json snm = Json::makeObject();
+    for (const auto& kv : mt.sampleNameForNote)
+      snm.set(std::to_string(kv.first), Json::makeString(kv.second));
+    mj.set("sampleNameForNote", snm);
+    Json sfl = Json::makeObject();
+    for (const auto& kv : mt.sampleFileForNote)
+      sfl.set(std::to_string(kv.first), Json::makeString(kv.second));
+    mj.set("sampleFileForNote", sfl);
+    mtracks.arr.push_back(mj);
+  }
+  song.set("musicalTracks", mtracks);
+  song.set("selectedProjectTrackIdx", Json::makeNumber(selectedProjectTrackIdx_));
+  song.set("selectedPartKey", Json::makeString(selectedPartKey_));
+  song.set("rowLabelMode", Json::makeString(rowLabelMode_ == "A" ? "A" : "B"));
+  Json pmArr = Json::makeArray();
+  for (const std::string& k : partMutes_) pmArr.arr.push_back(Json::makeString(k));
+  song.set("partMutes", pmArr);
+  Json psArr = Json::makeArray();
+  for (const std::string& k : partSolos_) psArr.arr.push_back(Json::makeString(k));
+  song.set("partSolos", psArr);
+  Json pcObj = Json::makeObject();
+  for (const auto& kv : partColors_) pcObj.set(kv.first, Json::makeString(kv.second));
+  song.set("partColors", pcObj);
+  Json usedByPt = Json::makeObject();
+  for (const auto& mt : musicalTracks_) {
+    std::set<int> usedSet;
+    for (const SongStep& st : song_) {
+      if (const SequenceState* q = findSequence(st.sequence)) {
+        auto it = q->projectTrackUsedNotes.find(mt.trackIndex);
+        if (it != q->projectTrackUsedNotes.end()) {
+          for (int p : it->second) usedSet.insert(p);
+        }
+      }
+    }
+    Json arrN = Json::makeArray();
+    for (int p : usedSet) arrN.arr.push_back(Json::makeNumber(p));
+    usedByPt.set(std::to_string(mt.trackIndex), arrN);
+  }
+  song.set("usedNotesByProjectTrack", usedByPt);
   return song;
 }
 Json StateModel::trackViewToJsonUnlocked() const {
@@ -540,8 +604,33 @@ Json StateModel::phase3ToJsonUnlocked() const {
   out.set("phase3Version", Json::makeNumber(1));
   out.set("companionPage", Json::makeString(companionPage_));
   out.set("mpcPage", Json::makeString(mpcPage_));
-  out.set("sequences", sequencesToJsonUnlocked());
+  // Item 13: do NOT persist copied project sequence names in sidecar.
+  // Store explicit Wingman rename overrides only.
+  Json seqSidecarArr = sequencesToJsonUnlocked();
+  for (Json& sj : seqSidecarArr.arr) {
+    if (sj.isObject()) {
+      sj.obj.erase(
+          std::remove_if(sj.obj.begin(), sj.obj.end(),
+                         [](const auto& kv) { return kv.first == "name"; }),
+          sj.obj.end());
+    }
+  }
+  out.set("sequences", seqSidecarArr);
+  if (!explicitSequenceRenames_.empty()) {
+    Json renames = Json::makeObject();
+    for (const auto& kv : explicitSequenceRenames_) {
+      renames.set(std::to_string(kv.first), Json::makeString(kv.second));
+    }
+    out.set("explicitSequenceRenames", renames);
+  }
   { Json wm = Json::makeArray(); for (int tid : wholeTrackMutes_) wm.arr.push_back(Json::makeNumber(tid)); out.set("wholeTrackMutes", wm); }
+  Json pstate = Json::makeObject();
+  pstate.set("selectedProjectTrackIdx", Json::makeNumber(selectedProjectTrackIdx_));
+  pstate.set("rowLabelMode", Json::makeString(rowLabelMode_ == "A" ? "A" : "B"));
+  { Json arr = Json::makeArray(); for (const auto& k : partMutes_) arr.arr.push_back(Json::makeString(k)); pstate.set("partMutes", arr); }
+  { Json arr = Json::makeArray(); for (const auto& k : partSolos_) arr.arr.push_back(Json::makeString(k)); pstate.set("partSolos", arr); }
+  { Json obj = Json::makeObject(); for (const auto& kv : partColors_) obj.set(kv.first, Json::makeString(kv.second)); pstate.set("partColors", obj); }
+  out.set("songPartState", pstate);
   out.set("song", songToJsonUnlocked());
   out.set("trackView", trackViewToJsonUnlocked());
   out.set("quantize", quantizeToJsonUnlocked());
@@ -689,6 +778,21 @@ bool StateModel::loadPhase3Json(const Json& phase3, std::string* error) {
         return fail("song step.mode must be loop or once");
       std::string extraErr;
       if (!songStepExtras(sj, step, extraErr)) return fail(extraErr);
+      if (const Json* cpm = sj.find("cellPartMutes"); cpm && cpm->isArray()) {
+        for (const Json& elem : cpm->arr) {
+          if (elem.isString() && !elem.str.empty() &&
+              std::find(step.cellPartMutes.begin(), step.cellPartMutes.end(), elem.str) == step.cellPartMutes.end()) {
+            step.cellPartMutes.push_back(elem.str);
+          }
+        }
+        std::sort(step.cellPartMutes.begin(), step.cellPartMutes.end());
+      }
+      if (const Json* cpc = sj.find("cellPartColors"); cpc && cpc->isObject()) {
+        for (const auto& kv : cpc->obj) {
+          if (kv.second.isString() && !kv.second.str.empty())
+            step.cellPartColors[kv.first] = kv.second.str;
+        }
+      }
       song.push_back(step);
     }
   }
@@ -816,7 +920,8 @@ bool StateModel::loadPhase3Json(const Json& phase3, std::string* error) {
   static const char* kKnown[] = {
       "phase3Version", "companionPage", "mpcPage",   "sequences",
       "song",          "trackView",     "quantize",  "metronome",
-      "nextSequenceId", "nextSongStepId", "nextAutomationId", "wholeTrackMutes"};
+      "nextSequenceId", "nextSongStepId", "nextAutomationId", "wholeTrackMutes",
+      "explicitSequenceRenames", "songPartState"};
   for (const auto& kv : phase3.obj) {
     bool known = false;
     for (const char* k : kKnown)
@@ -833,8 +938,51 @@ bool StateModel::loadPhase3Json(const Json& phase3, std::string* error) {
     }
     std::sort(wholeMutes.begin(), wholeMutes.end());
   }
+  std::map<int, std::string> renamesLoaded;
+  if (const Json* ren = phase3.find("explicitSequenceRenames"); ren && ren->isObject()) {
+    for (const auto& kv : ren->obj) {
+      if (kv.second.isString() && !kv.second.str.empty()) {
+        int sid = std::atoi(kv.first.c_str());
+        if (sid >= 1 && sid <= 128) renamesLoaded[sid] = kv.second.str;
+      }
+    }
+  }
+  std::vector<std::string> partMutesLoaded;
+  std::vector<std::string> partSolosLoaded;
+  std::map<std::string, std::string> partColorsLoaded;
+  std::string rowLabelLoaded = "B";
+  int selProjTrackLoaded = 0;
+  bool hasPartState = false;
+  if (const Json* ps = phase3.find("songPartState"); ps && ps->isObject()) {
+    hasPartState = true;
+    int64_t pt = 0;
+    if (intField(*ps, "selectedProjectTrackIdx", pt) && pt >= 0)
+      selProjTrackLoaded = static_cast<int>(pt);
+    std::string rlm = ps->getString("rowLabelMode", "B");
+    rowLabelLoaded = (rlm == "A") ? "A" : "B";
+    if (const Json* arr = ps->find("partMutes"); arr && arr->isArray()) {
+      for (const Json& v : arr->arr) if (v.isString() && !v.str.empty()) partMutesLoaded.push_back(v.str);
+      std::sort(partMutesLoaded.begin(), partMutesLoaded.end());
+    }
+    if (const Json* arr = ps->find("partSolos"); arr && arr->isArray()) {
+      for (const Json& v : arr->arr) if (v.isString() && !v.str.empty()) partSolosLoaded.push_back(v.str);
+      std::sort(partSolosLoaded.begin(), partSolosLoaded.end());
+    }
+    if (const Json* obj = ps->find("partColors"); obj && obj->isObject()) {
+      for (const auto& kv : obj->obj)
+        if (kv.second.isString() && !kv.second.str.empty()) partColorsLoaded[kv.first] = kv.second.str;
+    }
+  }
   std::lock_guard<std::mutex> lock(mutex_);
   wholeTrackMutes_ = wholeMutes;
+  explicitSequenceRenames_ = std::move(renamesLoaded);
+  if (hasPartState) {
+    partMutes_ = std::move(partMutesLoaded);
+    partSolos_ = std::move(partSolosLoaded);
+    partColors_ = std::move(partColorsLoaded);
+    rowLabelMode_ = rowLabelLoaded;
+    selectedProjectTrackIdx_ = selProjTrackLoaded;
+  }
   companionPage_ = companionPage;
   mpcPage_ = mpcPage;
   if (!sequences.empty()) {
@@ -1081,10 +1229,13 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
       reason = kPageReason;
       if (followUnit_) {
         if (page == "song") {
+          songOverlayView_ = "arrange";
           enterSongOverlayUnlocked();
           writeSongOverlayStateUnlocked();
+          bool sent = writeHelperTriggerForPhase3("overlay_open follow");
           applied = true;
-          reason = "song overlay opened for Follow unit";
+          reason = sent ? "song overlay opened in Arrange view for Follow unit"
+                        : "song overlay opened in model; helper trigger write failed";
         } else if (songOverlayOpen_) {
           exitSongOverlayUnlocked();
           companionPage_ = page;
@@ -1653,6 +1804,7 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
         return true;
       }
       findSequence(static_cast<int>(id))->name = newName;
+      explicitSequenceRenames_[static_cast<int>(id)] = newName;
     } else if (name == "duplicate_sequence") {
       if (sequences_.size() >= 128) {
         ok = false;
@@ -1928,6 +2080,21 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
             step.repeats = static_cast<int>(v);
           }
           if (!songStepExtras(sj, step, error)) { ok = false; return true; }
+          if (const Json* cpm = sj.find("cellPartMutes"); cpm && cpm->isArray()) {
+            for (const Json& elem : cpm->arr) {
+              if (elem.isString() && !elem.str.empty() &&
+                  std::find(step.cellPartMutes.begin(), step.cellPartMutes.end(), elem.str) == step.cellPartMutes.end()) {
+                step.cellPartMutes.push_back(elem.str);
+              }
+            }
+            std::sort(step.cellPartMutes.begin(), step.cellPartMutes.end());
+          }
+          if (const Json* cpc = sj.find("cellPartColors"); cpc && cpc->isObject()) {
+            for (const auto& kv : cpc->obj) {
+              if (kv.second.isString() && !kv.second.str.empty())
+                step.cellPartColors[kv.first] = kv.second.str;
+            }
+          }
         } else {
           ok = false;
           error = "each song step needs a sequence id";
@@ -2385,6 +2552,88 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
       result.set("thinningSupported", Json::makeBool(false));
       result.set("countInGate", Json::makeString("unknown"));
     }
+    return true;
+  }
+
+  if (name == "select_project_track" || name == "select_song_part" ||
+      name == "set_part_mute" || name == "set_part_solo" ||
+      name == "set_part_color" || name == "set_cell_part_mute" ||
+      name == "set_cell_part_color" || name == "set_row_label_mode") {
+    reason = kF17Reason;
+    if (name == "select_project_track") {
+      int64_t ti = 0;
+      if (!intField(cmd, "trackIndex", ti) || ti < 0) {
+        ok = false; error = "trackIndex >= 0 required"; return true;
+      }
+      selectedProjectTrackIdx_ = static_cast<int>(ti);
+      modelUpdated = true;
+    } else if (name == "select_song_part") {
+      selectedPartKey_ = cmd.getString("partKey", "");
+      modelUpdated = true;
+    } else if (name == "set_row_label_mode") {
+      std::string mode = cmd.getString("mode", "B");
+      if (mode != "A" && mode != "B") {
+        ok = false; error = "mode must be A or B"; return true;
+      }
+      rowLabelMode_ = mode;
+      markSongDirtyUnlocked("set_row_label_mode");
+      modelUpdated = true;
+    } else if (name == "set_part_mute") {
+      std::string pk = cmd.getString("partKey", "");
+      if (pk.empty()) { ok = false; error = "partKey required"; return true; }
+      bool muted = cmd.getBool("muted", true);
+      auto it = std::find(partMutes_.begin(), partMutes_.end(), pk);
+      if (muted && it == partMutes_.end()) { partMutes_.push_back(pk); std::sort(partMutes_.begin(), partMutes_.end()); }
+      else if (!muted && it != partMutes_.end()) partMutes_.erase(it);
+      markSongDirtyUnlocked("set_part_mute");
+      modelUpdated = true;
+    } else if (name == "set_part_solo") {
+      std::string pk = cmd.getString("partKey", "");
+      if (pk.empty()) { ok = false; error = "partKey required"; return true; }
+      bool soloed = cmd.getBool("soloed", true);
+      auto it = std::find(partSolos_.begin(), partSolos_.end(), pk);
+      if (soloed && it == partSolos_.end()) { partSolos_.push_back(pk); std::sort(partSolos_.begin(), partSolos_.end()); }
+      else if (!soloed && it != partSolos_.end()) partSolos_.erase(it);
+      markSongDirtyUnlocked("set_part_solo");
+      modelUpdated = true;
+    } else if (name == "set_part_color") {
+      std::string pk = cmd.getString("partKey", "");
+      std::string col = cmd.getString("color", "");
+      if (pk.empty()) { ok = false; error = "partKey required"; return true; }
+      if (col.empty()) partColors_.erase(pk);
+      else partColors_[pk] = col;
+      markSongDirtyUnlocked("set_part_color");
+      modelUpdated = true;
+    } else if (name == "set_cell_part_mute" || name == "set_cell_part_color") {
+      int64_t sid = 0;
+      if (!intField(cmd, "songStepId", sid) && !intField(cmd, "stepId", sid)) {
+        ok = false; error = "songStepId required"; return true;
+      }
+      std::string pk = cmd.getString("partKey", "");
+      if (pk.empty()) { ok = false; error = "partKey required"; return true; }
+      auto it = std::find_if(song_.begin(), song_.end(),
+                             [&](const SongStep& s) { return s.id == sid; });
+      if (it == song_.end()) { ok = false; error = "unknown song step"; return true; }
+      if (name == "set_cell_part_mute") {
+        bool muted = cmd.getBool("muted", true);
+        auto mit = std::find(it->cellPartMutes.begin(), it->cellPartMutes.end(), pk);
+        if (muted && mit == it->cellPartMutes.end()) {
+          it->cellPartMutes.push_back(pk);
+          std::sort(it->cellPartMutes.begin(), it->cellPartMutes.end());
+        } else if (!muted && mit != it->cellPartMutes.end()) {
+          it->cellPartMutes.erase(mit);
+        }
+      } else {
+        std::string col = cmd.getString("color", "");
+        if (col.empty()) it->cellPartColors.erase(pk);
+        else it->cellPartColors[pk] = col;
+      }
+      markSongDirtyUnlocked(name);
+      modelUpdated = true;
+    }
+    result = Json::makeObject();
+    result.set("song", songToJsonUnlocked());
+    hasResult = true;
     return true;
   }
 

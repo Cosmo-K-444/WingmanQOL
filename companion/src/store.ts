@@ -14,7 +14,7 @@ export type Mode = 'disconnected' | 'connected';
 /** This companion build. Shown right of "Companion" in the
  * header and compared with the unit mod version: a mismatch
  * means this tab is stale and must be hard-reloaded. */
-export const COMPANION_VERSION = '0.3.60';
+export const COMPANION_VERSION = '0.3.61';
 
 /** Last command verdict, shown in the result banner. */
 export interface LastResult extends CommandResult { at: number; }
@@ -42,6 +42,20 @@ export function logControlClick(sourceId: string, sourceColor: SourceColorKind) 
   blackboxPush({ at: Date.now(), command: `ui:${sourceId}`, ok: true, sourceId, sourceColor });
 }
 
+export interface FileUploadItem {
+  id: number; name: string; size: number; sent: number;
+  status: 'queued' | 'uploading' | 'done' | 'error' | 'cancelled';
+  error?: string;
+}
+export interface FileInspectorBridge {
+  uploads: FileUploadItem[];
+  trash: Record<string, unknown>[];
+  snapshots: Record<string, unknown>[];
+  onCancelUpload?: (id: number) => void;
+  onClearFinishedUploads?: () => void;
+  onRestoreTrash?: (id: string, originalPath: string) => void;
+  onRestoreSnapshot?: (name: string) => void;
+}
 export interface UndoSnapshot {
   song: SongStep[];
   songSelected: number;
@@ -58,6 +72,10 @@ export interface UndoSnapshot {
   quantize: QuantizeState;
   routing: UnitState['routing'];
   wingman0336: Record<string, unknown>;
+  partMutes?: string[];
+  partSolos?: string[];
+  partColors?: Record<string, string>;
+  rowLabelMode?: 'A' | 'B';
 }
 
 export interface UndoEntry {
@@ -93,6 +111,10 @@ function pickUndoSnapshot(s: UnitState): UndoSnapshot {
     quantize: structuredClone(s.quantize),
     routing: structuredClone(s.routing),
     wingman0336: structuredClone(s.wingman0336),
+    partMutes: structuredClone(s.partMutes ?? []),
+    partSolos: structuredClone(s.partSolos ?? []),
+    partColors: structuredClone(s.partColors ?? {}),
+    rowLabelMode: s.rowLabelMode ?? 'B',
   };
 }
 
@@ -156,6 +178,16 @@ interface Store {
   updateSongStep: (stepId: number,
     patch: { repeats?: number; tempoBpm?: number; sequence?: number; cellMutes?: number[]; color?: string }) => void;
   toggleCellMute: (stepId: number, trackId: number) => void;
+  fileInspector: FileInspectorBridge;
+  setFileInspector: (patch: Partial<FileInspectorBridge>) => void;
+  selectProjectTrack: (trackIndex: number) => void;
+  selectSongPart: (partKey: string) => void;
+  setPartMute: (partKey: string, muted: boolean) => void;
+  setPartSolo: (partKey: string, soloed: boolean) => void;
+  setPartColor: (partKey: string, color: string) => void;
+  setCellPartMute: (stepId: number, partKey: string, muted: boolean) => void;
+  setCellPartColor: (stepId: number, partKey: string, color: string) => void;
+  setRowLabelMode: (mode: 'A' | 'B') => void;
   setSongLoop: (patch: { loopEnabled?: boolean; braceStartBar?: number; braceLengthBars?: number }) => void;
   seekSongPlayhead: (bar: number) => void;
   selectSongStep: (stepId: number) => void;
@@ -247,6 +279,8 @@ export const useStore = create<Store>((set, get) => ({
   })(),
   undoStack: [],
   redoStack: [],
+  fileInspector: { uploads: [], trash: [], snapshots: [] },
+  setFileInspector: (patch) => set((s) => ({ fileInspector: { ...s.fileInspector, ...patch } })),
   canUndo: () => get().undoStack.length > 0,
   canRedo: () => get().redoStack.length > 0,
   undoCompanion: () => {
@@ -285,6 +319,10 @@ export const useStore = create<Store>((set, get) => ({
       s.quantize = structuredClone(target.quantize);
       s.routing = structuredClone(target.routing);
       s.wingman0336 = structuredClone(target.wingman0336);
+      if (target.partMutes !== undefined) s.partMutes = structuredClone(target.partMutes);
+      if (target.partSolos !== undefined) s.partSolos = structuredClone(target.partSolos);
+      if (target.partColors !== undefined) s.partColors = structuredClone(target.partColors);
+      if (target.rowLabelMode !== undefined) s.rowLabelMode = target.rowLabelMode;
       return s;
     };
     set((s) => ({ undoStack: nextUndo, redoStack: nextRedo, state: applySnap(structuredClone(s.state)) }));
@@ -348,6 +386,10 @@ export const useStore = create<Store>((set, get) => ({
       s.quantize = structuredClone(target.quantize);
       s.routing = structuredClone(target.routing);
       s.wingman0336 = structuredClone(target.wingman0336);
+      if (target.partMutes !== undefined) s.partMutes = structuredClone(target.partMutes);
+      if (target.partSolos !== undefined) s.partSolos = structuredClone(target.partSolos);
+      if (target.partColors !== undefined) s.partColors = structuredClone(target.partColors);
+      if (target.rowLabelMode !== undefined) s.rowLabelMode = target.rowLabelMode;
       return s;
     };
     set((s) => ({ undoStack: nextUndo, redoStack: nextRedo, state: applySnap(structuredClone(s.state)) }));
@@ -1417,6 +1459,63 @@ export const useStore = create<Store>((set, get) => ({
           ? step.cellMutes.filter((id) => id !== trackId)
           : [...step.cellMutes, trackId].sort((a, b) => a - b);
       }
+      return s;
+    });
+  },
+  selectProjectTrack: (trackIndex) => {
+    void get().command({ type: 'select_project_track', trackIndex }, (s) => {
+      s.selectedProjectTrackIdx = trackIndex;
+      return s;
+    });
+  },
+  selectSongPart: (partKey) => {
+    set((s) => ({ state: { ...s.state, selectedPartKey: partKey } }));
+  },
+  setPartMute: (partKey, muted) => {
+    void get().command({ type: 'set_part_mute', partKey, muted }, (s) => {
+      const cur = new Set(s.partMutes ?? []);
+      if (muted) cur.add(partKey); else cur.delete(partKey);
+      s.partMutes = [...cur].sort();
+      return s;
+    });
+  },
+  setPartSolo: (partKey, soloed) => {
+    void get().command({ type: 'set_part_solo', partKey, soloed }, (s) => {
+      const cur = new Set(s.partSolos ?? []);
+      if (soloed) cur.add(partKey); else cur.delete(partKey);
+      s.partSolos = [...cur].sort();
+      return s;
+    });
+  },
+  setPartColor: (partKey, color) => {
+    void get().command({ type: 'set_part_color', partKey, color }, (s) => {
+      s.partColors = { ...(s.partColors ?? {}), [partKey]: color };
+      return s;
+    });
+  },
+  setCellPartMute: (stepId, partKey, muted) => {
+    void get().command({ type: 'set_cell_part_mute', songStepId: stepId, partKey, muted }, (s) => {
+      const step = s.song.find((x) => x.id === stepId);
+      if (step) {
+        const cur = new Set(step.cellPartMutes ?? []);
+        if (muted) cur.add(partKey); else cur.delete(partKey);
+        step.cellPartMutes = [...cur].sort();
+      }
+      return s;
+    });
+  },
+  setCellPartColor: (stepId, partKey, color) => {
+    void get().command({ type: 'set_cell_part_color', songStepId: stepId, partKey, color }, (s) => {
+      const step = s.song.find((x) => x.id === stepId);
+      if (step) {
+        step.cellPartColors = { ...(step.cellPartColors ?? {}), [partKey]: color };
+      }
+      return s;
+    });
+  },
+  setRowLabelMode: (mode) => {
+    void get().command({ type: 'set_row_label_mode', mode }, (s) => {
+      s.rowLabelMode = mode;
       return s;
     });
   },

@@ -17,7 +17,7 @@
 
 namespace wingman {
 
-inline const char* kModVersion = "0.3.60";
+inline const char* kModVersion = "0.3.61";
 inline const char* kTargetFirmware = "1.4.0.8";
 inline const char* kModFolderName = "WingmanQOL";
 inline const char* kSidecarExtension = ".wmqol";
@@ -515,6 +515,14 @@ struct TrackState {
 // companion/MPC page state for the sidebar redesign. Model only:
 // every stock-facing change stays applied:false with an unpinned
 // reason until hardware evidence pins the matching hook.
+struct MusicalTrackInfo {
+  int trackIndex = 0;
+  std::string name;
+  std::map<int, int> noteForPad;
+  std::map<int, std::string> sampleNameForNote;
+  std::map<int, std::string> sampleFileForNote;
+};
+
 struct SequenceState {
   int id = 0;
   std::string name;
@@ -524,6 +532,7 @@ struct SequenceState {
   std::map<int, bool> mutes;  // track id -> muted (F18 recall)
   std::map<int, bool> solos;  // track id -> soloed (F18 recall)
   std::map<int, std::vector<SequenceNote>> trackNotes;  // track id -> notes
+  std::map<int, std::vector<int>> projectTrackUsedNotes;  // projectTrackIndex -> sorted pitches (incl. muted)
 };
 struct SongStep {
   int id = 0;
@@ -533,7 +542,9 @@ struct SongStep {
   int tempoBpm = 0;           // F17 per-step tempo; 0 = follow transport
   std::string color;          // #rrggbb from fixed 70-colour palette, empty = default
   std::string mode = "loop";  // legacy F17 field kept for backwards-compatible deserialization
-  std::vector<int> cellMutes; // per-step silenced 1-based track IDs (mutes all repeats in step)
+  std::vector<int> cellMutes; // legacy per-step silenced 1-based track IDs (kept for downgrade)
+  std::vector<std::string> cellPartMutes;  // exact "<projTrack>:<bank>:<pad>" silenced in this step
+  std::map<std::string, std::string> cellPartColors;  // exact partKey -> "#rrggbb" in this step
 };
 struct TrackSelectionState {
   int track = 1;
@@ -663,7 +674,11 @@ class StateModel {
   void configureSongPersistence(const std::string& modDir,
                                 const std::string& cardRoot,
                                 const std::string& internalRoot = "/data");
-  bool flushSongAutosave(const std::string& reason, bool force = false);
+  bool flushSongAutosave(const std::string& reason, bool force = false,
+                         std::string* errorOut = nullptr);
+  bool isReadOnlyDemoProjectUnlocked(const std::string& path) const;
+  bool isProjectFolderWritableUnlocked(const std::string& path) const;
+  void logSaveProjectDiagnostics(const Json& diag) const;
   bool songSaveFailed() const;
   bool songAutosaveDirty() const;
   // 0.3.36: record telemetry/blackbox health events without secrets/audio.
@@ -730,17 +745,29 @@ class StateModel {
   std::string songOverlayError_;
   std::string songOverlayView_ = "arrange";  // arrange | list | edit
   int songOverlayBarsAcross_ = 16;
+  char songOverlayPadBank_ = 'A';
+  bool songOverlayPadBankHeld_ = false;
   int songOverlaySelectedTrack_ = 1;
   int songOverlayEditField_ = 0;
   bool songOverlayShiftHeld_ = false;
-  std::vector<int> wholeTrackMutes_;  // song-wide, stays across steps/sequences
+  std::vector<int> wholeTrackMutes_;  // legacy song-wide track mutes (kept for downgrade)
   std::vector<int> appliedStockMutes_;  // assumed stock mute set (diff tracking)
+  std::vector<MusicalTrackInfo> musicalTracks_;
+  int selectedProjectTrackIdx_ = 0;
+  std::string selectedPartKey_;
+  std::string rowLabelMode_ = "B";  // "B" = sample first, "A" = bank+pad first
+  std::vector<std::string> partMutes_;
+  std::vector<std::string> partSolos_;
+  std::map<std::string, std::string> partColors_;
+  std::map<int, std::string> explicitSequenceRenames_;
   int64_t lastOverlayCmdSeq_ = 0;
   std::string lastHelperLoadedProject_;
   std::string lastHelperProjectEvent_;
   size_t lastProjectEventLineCount_ = 0;
   std::string lastProjectEventFirstLine_;
   std::string lastProjectEventLastLine_;
+  int64_t lastHelperProjectEventTime_ = 0;
+  bool helperProjectCloseWriteObserved_ = false;
   std::string sidecarSyncStatus_ = "none";  // ok | mismatch | missing_fingerprint | damaged | none
   std::string sidecarSyncWarning_;
   std::string sidecarFingerprint_;

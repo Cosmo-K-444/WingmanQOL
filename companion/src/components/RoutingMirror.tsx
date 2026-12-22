@@ -27,6 +27,7 @@ const HELPER_HEALTH = 'http://127.0.0.1:47821/health';
 /* ------------------------------------------------------------------ */
 
 interface HubCurrent {
+  source: string;
   state: string;
   diag: string;
   lastOkAt: number;
@@ -35,7 +36,7 @@ interface HubCurrent {
 }
 
 const hub = {
-  current: { state: 'idle', diag: '', lastOkAt: 0, generation: 0, lastFull: null } as HubCurrent,
+  current: { source: '', state: 'idle', diag: '', lastOkAt: 0, generation: 0, lastFull: null } as HubCurrent,
   listeners: new Set<(batch: MirrorBatch | null) => void>(),
   since: 0,
   timer: 0,
@@ -44,6 +45,16 @@ const hub = {
   abort: null as AbortController | null,
   epoch: 0,
 };
+
+export function invalidateMirrorHub() {
+  hub.epoch += 1;
+  hub.abort?.abort();
+  window.clearTimeout(hub.timer);
+  hub.running = false;
+  hub.since = 0;
+  hub.current = { ...hub.current, source: '', lastFull: null, generation: 0 };
+  if (hub.listeners.size) hubPoll();
+}
 
 function hubNotify(batch: MirrorBatch | null) {
   hub.listeners.forEach((fn) => fn(batch));
@@ -61,10 +72,17 @@ function hubPoll() {
       if (epoch !== hub.epoch) return; // superseded by stop/restart
       window.clearTimeout(timeout);
       hub.running = false;
+      const src = batch.source ?? 'unknown';
+      const sourceChanged = Boolean(hub.current.source && src && hub.current.source !== src);
+      if (sourceChanged) {
+        hub.current.lastFull = null;
+        hub.since = 0;
+      }
       const bytes = new Uint8Array(batch.bytes);
       const magic = bytes.length >= 4 ? String.fromCharCode(...bytes.slice(0, 4)) : '';
       if (magic === 'WQMF') hub.current.lastFull = batch.bytes;
       hub.current = {
+        source: src,
         state: batch.state,
         diag: batch.lastEndReason
           ? `last end: ${batch.lastEndReason}` +
@@ -74,14 +92,17 @@ function hubPoll() {
         generation: batch.generation,
         lastFull: batch.state === 'live' ? hub.current.lastFull : null,
       };
-      // Recovery: never advance past a generation we could not use.
-      // A live relay with no cached full frame must send one, so a
-      // newly opened inspector/expanded view never needs a refresh.
-      if (batch.generation < hub.since) hub.since = 0;
-      else if (bytes.length === 0)
+      if (sourceChanged) {
+        hub.since = 0;
+      } else if (batch.generation < hub.since) {
+        hub.since = 0;
+      } else if (bytes.length === 0) {
         hub.since = batch.state === 'live' && !hub.current.lastFull ? 0 : batch.generation;
-      else if (magic === 'WQMF' || magic === 'WQMT') hub.since = batch.generation;
-      else hub.since = 0;
+      } else if (magic === 'WQMF' || magic === 'WQMT') {
+        hub.since = batch.generation;
+      } else {
+        hub.since = 0;
+      }
       hubNotify(batch);
       if (hub.listeners.size)
         hub.timer = window.setTimeout(hubPoll, 100);
@@ -102,7 +123,7 @@ function hubSubscribe(unitUrl: string, fn: (batch: MirrorBatch | null) => void) 
   if (hub.unitUrl !== unitUrl) {
     hub.unitUrl = unitUrl;
     hub.since = 0;
-    hub.current = { state: 'idle', diag: '', lastOkAt: 0, generation: 0, lastFull: null };
+    hub.current = { source: '', state: 'idle', diag: '', lastOkAt: 0, generation: 0, lastFull: null };
     hub.epoch += 1;
     hub.abort?.abort();
     window.clearTimeout(hub.timer);
@@ -129,7 +150,7 @@ function hubSubscribe(unitUrl: string, fn: (batch: MirrorBatch | null) => void) 
       hub.abort?.abort();
       hub.running = false;
       hub.since = 0;
-      hub.current = { state: 'idle', diag: '', lastOkAt: 0, generation: 0, lastFull: null };
+      hub.current = { source: '', state: 'idle', diag: '', lastOkAt: 0, generation: 0, lastFull: null };
     }
   };
 }
@@ -184,9 +205,16 @@ function drawBatch(canvas: HTMLCanvasElement, bytesIn: ArrayBuffer): boolean {
 function MirrorCanvas({ expanded = false }: { expanded?: boolean }) {
   const mode = useStore((s) => s.mode);
   const unitUrl = useStore((s) => s.unitUrl);
+  const companionPage = useStore((s) => s.state.companionPage);
+  const autoFollowMpc = useStore((s) => s.autoFollowMpc);
+  const songOverlayOpen = useStore((s) => s.state.songOverlayOpen);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [live, setLive] = useState(false);
   const [overlay, setOverlay] = useState('Mirror starting…');
+
+  useEffect(() => {
+    invalidateMirrorHub();
+  }, [companionPage, autoFollowMpc, songOverlayOpen]);
 
   useEffect(() => {
     const clear = (message: string) => {
@@ -864,11 +892,6 @@ export function MirrorPanel() {
     <ShiftOneTapStrip />
     <p className="muted" aria-live="polite">{status}</p>
     <p className="muted" aria-live="polite">{shiftStatus}</p><p className="muted" aria-live="polite">{padBankStatus} Device bank {padBank.letter} · {padBank.source}{padBank.disconnected ? ' · watchdog fail-closed' : ''}</p>
-    <p className="muted">
-      Hold SHIFT with one finger and tap another control with a second finger,
-      or use the lock side (left third) of the combined SHIFT button.
-      Double-press STOP itself for silence — there is no separate Double STOP button.
-    </p>
   </section>;
 }
 
@@ -892,10 +915,8 @@ export function RoutingPanel() {
     }
   };
   return <section className="panel" aria-label="Routing">
-    <div className="panel-head"><h2>Routing</h2>
-      <span className="muted">audio routing control surface (native helper on this computer)</span></div>
+    <div className="panel-head"><h2>Routing</h2></div>
     <div className="routing-body">
-    <p className="muted">Audio routing runs in a small native helper on this computer. This panel is only its control surface — it never installs anything by itself.</p>
     <div className="row wrap">
       <button onClick={detect}>Check for helper</button>
       <span className={routing.helperPresent ? 'badge ok' : 'badge'}>{routing.helperPresent ? 'Helper present' : 'Helper not detected'}</span>
@@ -935,7 +956,6 @@ export function RoutingPanel() {
         {['MPC → Scarlett','PC → Sample','MPC → Computer (monitor)'].map((p) => <option key={p}>{p}</option>)}
       </select></label>
     </div>
-    {!ready && <p className="muted">Direction, buffer and preset unlock after the helper answers and pairing succeeds.</p>}
     <div className="callout" aria-label="Feedback detector">
       <div className="row wrap">
         <strong>Feedback loop detection</strong>
@@ -968,7 +988,6 @@ export function RoutingPanel() {
       {browserAudio.selectedInput && (
         <p className="muted">Selected input: {browserAudio.selectedInput}</p>)}
       <p className="muted" aria-live="polite">{browserAudio.message}</p>
-      <p className="muted">Browser audio is the default convenience route with tens of milliseconds of latency. Audinaut remains the low-latency playing route.</p>
     </div>
     </div>
   </section>;

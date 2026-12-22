@@ -2529,8 +2529,8 @@ int main() {
 
   // Current version + HTTPS-only transport (http 7411 removed).
   {
-    CHECK(std::string(kModVersion) == "0.3.60",
-          "version is 0.3.60");
+    CHECK(std::string(kModVersion) == "0.3.61",
+          "version is 0.3.61");
     StateModel versionState;
     CHECK(versionState.toJson().find("unit")->getString("modVersion") ==
               std::string(kModVersion),
@@ -3104,31 +3104,33 @@ int main() {
     // Fixture /data: allowed + blocked + evidence + card-style
     // trap folder.
     fs::path data = root / "data";
-    fs::create_directories(data / "Projects");
-    fs::create_directories(data / "Samples" / "User");
+    fs::create_directories(data / "MPC Documents");
+    fs::create_directories(data / "UserContent");
     fs::create_directories(data / "TempProjects");
+    fs::create_directories(data / "WingmanQOLTemps");
+    fs::create_directories(data / "qol-snap");
     fs::create_directories(data / "factory");
     fs::create_directories(data / "etc");
-    { std::ofstream out(data / "Projects" / "song.wmqol"); out << "{}"; }
+    { std::ofstream out(data / "MPC Documents" / "song.wmqol"); out << "{}"; }
     { std::ofstream out(data / "TempProjects" / "temp.wav"); out << "x"; }
     setenv("WINGMAN_INTERNAL_ROOT", data.string().c_str(), 1);
     InternalGuard ig;
     InternalGuard::Discovery d = ig.discover();
     CHECK(d.rootReadable && d.status == "ok",
           "internal: fixture root readable, status ok");
-    CHECK(d.allowedFound.size() >= 2,
-          "internal: Projects and Samples discovered as allowed");
-    CHECK(d.blockedSkipped >= 2,
-          "internal: factory/etc/TempProjects counted as skipped");
+    CHECK(d.allowedFound.size() == 2,
+          "internal: MPC Documents and UserContent discovered as allowed");
+    CHECK(d.blockedSkipped >= 4,
+          "internal: factory/etc/TempProjects/WingmanQOLTemps/qol-snap skipped");
     // Card-style Internal folder must never be internal memory.
     fs::create_directories(root / "Internal");
     { std::ofstream out(root / "Internal" / "fake.wav"); out << "x"; }
     CHECK(!ig.resolveRead("Internal/fake.wav").has_value(),
           "internal: card Internal folder is not internal memory");
-    CHECK(ig.resolveRead("Projects/song.wmqol").has_value(),
-          "internal: /data/Projects readable when present");
-    CHECK(ig.resolveRead("Samples/User").has_value(),
-          "internal: /data/Samples/User readable when present");
+    CHECK(ig.resolveRead("MPC Documents/song.wmqol").has_value(),
+          "internal: /data/MPC Documents readable when present");
+    CHECK(ig.resolveRead("UserContent").has_value(),
+          "internal: /data/UserContent readable when present");
     CHECK(!ig.resolveWrite("TempProjects/x.wav").has_value(),
           "internal: TempProjects write blocked");
     CHECK(!ig.resolveWrite("factory/lib.so").has_value(),
@@ -3137,21 +3139,27 @@ int main() {
           "internal: .. traversal write blocked");
     CHECK(!ig.resolveRead("../escape.wav").has_value(),
           "internal: .. traversal read blocked");
-    CHECK(ig.resolveWrite("Projects/song.wmqol").has_value(),
-          "internal: sidecar write beside project allowed");
+    CHECK(ig.resolveWrite("MPC Documents/song.wmqol").has_value(),
+          "internal: sidecar write beside project in MPC Documents allowed");
+    CHECK(ig.resolveWrite("UserContent/song.wmqol").has_value(),
+          "internal: sidecar write beside project in UserContent allowed");
     CHECK(ig.resolveWrite("WingmanQOL/data.json").has_value(),
           "internal: WingmanQOL folder write allowed");
-    CHECK(!ig.resolveWrite("Projects/evil.txt").has_value(),
-          "internal: non-sidecar write inside Projects blocked");
-    CHECK(!ig.listableName("TempProjects"),
-          "internal: TempProjects hidden from normal list");
+    CHECK(!ig.resolveWrite("MPC Documents/evil.txt").has_value(),
+          "internal: non-sidecar write inside MPC Documents blocked");
+    CHECK(!ig.listableName("TempProjects") &&
+              !ig.listableName("WingmanQOLTemps") &&
+              !ig.listableName("qol-snap") &&
+              !ig.listableName("System") &&
+              !ig.listableName("System Volume Information"),
+          "internal: TempProjects/WingmanQOLTemps/qol-snap/System hidden");
     // Symlink escape: link inside the allowed area pointing outside.
     {
       std::error_code ec;
-      fs::path link = data / "Projects" / "escape-link";
+      fs::path link = data / "MPC Documents" / "escape-link";
       fs::create_directory_symlink(root, link, ec);
       if (!ec) {
-        CHECK(!ig.resolveRead("Projects/escape-link/x.wav").has_value(),
+        CHECK(!ig.resolveRead("MPC Documents/escape-link/x.wav").has_value(),
               "internal: symlink escape refused");
         fs::remove(link, ec);
       }
@@ -3166,8 +3174,8 @@ int main() {
     InternalGuard empty(root.string());
     CHECK(empty.discover().status == "no-user-area" &&
               std::string(InternalGuard::noUserAreaMessage()) ==
-                  "Internal memory user area not found. No allowed "
-                  "Projects or Samples folder under /data.",
+                  "Internal memory user area not found. No MPC Documents "
+                  "or UserContent folder under /data.",
           "internal: no-user-area message exact");
     unsetenv("WINGMAN_INTERNAL_ROOT");
     fs::remove_all(root);
@@ -3175,7 +3183,7 @@ int main() {
 
   // ---- 0.3.36 consolidated features: File Trash, Kits, Overdub, F43, BlackBox
   {
-    CHECK(std::string(kModVersion) == "0.3.60", "version is 0.3.60");
+    CHECK(std::string(kModVersion) == "0.3.61", "version is 0.3.61");
     fs::path card = fs::temp_directory_path() / "wingman-0336-test";
     fs::remove_all(card);
     fs::create_directories(card / "WingmanQOL" / "logs" / "crashes");
@@ -3207,8 +3215,11 @@ int main() {
     CHECK(dumps.getBool("ok") && dumps.find("dumps")->arr.size() == 5,
           "0.3.36: crash dump retention keeps max 5 dumps");
 
-    Json refusedAuto = fileops::deleteToTrash(pg, ig, "card", "autorun.sh", "", true);
-    CHECK(!refusedAuto.getBool("ok"), "0.3.36: root autorun.sh protected from delete");
+    Json autoAllowed = fileops::deleteToTrash(pg, ig, "card", "autorun.sh", "", true);
+    CHECK(autoAllowed.getBool("ok"), "0.3.61: autorun.sh allowed via Trash after UI confirm");
+    if (autoAllowed.getBool("ok")) {
+      (void)fileops::restoreFromTrash(pg, ig, autoAllowed.getString("id"), true, true);
+    }
 
     Json refusedProj = fileops::deleteToTrash(pg, ig, "card", "Projects/Demo", "Projects/Demo/song.xpj", true);
     CHECK(!refusedProj.getBool("ok"), "0.3.36: loaded project folder protected from delete");
@@ -5035,6 +5046,140 @@ int main() {
           "0359 delete saved server removes it");
     }
     fs::remove_all(netRoot);
+  }
+
+  // ---- 0.3.61 consolidated tests (Items 5, 6, 7, 9, 11, 12, 13)
+  {
+    fs::path tmp61 = fs::temp_directory_path() / "wingman-0361-test";
+    fs::remove_all(tmp61);
+    fs::create_directories(tmp61 / "WingmanQOL" / "logs");
+    fs::create_directories(tmp61 / "data" / "MPC Documents");
+    fs::create_directories(tmp61 / "data" / "UserContent");
+    fs::create_directories(tmp61 / "autorun");
+    fs::create_directories(tmp61 / "System");
+    fs::create_directories(tmp61 / "System Volume Information");
+    { std::ofstream o(tmp61 / "autorun.sh"); o << "#!/bin/sh\n"; }
+    { std::ofstream o(tmp61 / ".hidden"); o << "x"; }
+    { std::ofstream o(tmp61 / "data" / "MPC Documents" / "clip.wav"); o << "w"; }
+    ::setenv("WINGMAN_INTERNAL_ROOT", (tmp61 / "data").string().c_str(), 1);
+
+    // Item 5: internal .Trash lives inside MPC Documents / UserContent only.
+    PathGuard pg61(tmp61.string(), (tmp61 / "WingmanQOL").string());
+    InternalGuard ig61((tmp61 / "data").string());
+    Json itTrash = fileops::deleteToTrash(pg61, ig61, "internal", "MPC Documents/clip.wav", "", true);
+    CHECK(itTrash.getBool("ok") &&
+              itTrash.getString("trashPath").find("MPC Documents/.Trash/") != std::string::npos,
+          "0361 internal trash uses MPC Documents/.Trash");
+    Json itList = fileops::trashList(pg61, ig61);
+    CHECK(itList.getBool("ok") && itList.find("items") && itList.find("items")->arr.size() == 1,
+          "0361 internal trashList sees MPC Documents/.Trash item");
+    Json itRestore = fileops::restoreFromTrash(pg61, ig61, itTrash.getString("id"), true, false);
+    CHECK(itRestore.getBool("ok") && fs::exists(tmp61 / "data" / "MPC Documents" / "clip.wav"),
+          "0361 internal trash restores from MPC Documents/.Trash");
+
+    // Item 6: /api/files always shows autorun/autorun.sh and hides System/System Volume Information/dot entries.
+    ServiceConfig cfg61;
+    cfg61.cardRoot = tmp61.string();
+    cfg61.modDir = (tmp61 / "WingmanQOL").string();
+    Service svc61(cfg61);
+    svc61.state().configureSongPersistence(cfg61.modDir, cfg61.cardRoot, (tmp61 / "data").string());
+    std::string filesResp = svc61.handleRequest("GET /api/files HTTP/1.1\r\n\r\n");
+    CHECK(filesResp.find("\"autorun.sh\"") != std::string::npos &&
+              filesResp.find("\"autorun\"") != std::string::npos &&
+              filesResp.find("\"System\"") == std::string::npos &&
+              filesResp.find("System Volume Information") == std::string::npos &&
+              filesResp.find(".hidden") == std::string::npos,
+          "0361 /api/files always shows autorun and hides System/SVI/dot entries");
+
+    auto pj = [](const std::string& s) { Json j; jsonParse(s, j, nullptr); return j; };
+    // Item 7: save_project diagnostics-only (14 fields + logs/wingman.log line).
+    Json saveRes = svc61.state().applyCommand(pj("{\"type\":\"save_project\"}"));
+    const Json* sr = saveRes.find("result");
+    CHECK(sr && sr->isObject() &&
+              sr->has("loadedProjectPath") && sr->has("projectFolderWritable") &&
+              sr->has("readOnlyDemoProject") && sr->has("sidecarPathAttempted") &&
+              sr->has("sidecarWriteSucceeded") && sr->has("sidecarWriteError") &&
+              sr->has("stockSaveTriggered") && !sr->getBool("stockSaveTriggered", true) &&
+              sr->getString("stockSaveCompletionSignal") == "none" &&
+              sr->has("helperProjectCloseWriteObserved") &&
+              sr->has("lastHelperProjectEventTime") &&
+              sr->has("songAutosaveDirty") && sr->has("songSaveFailed") &&
+              sr->has("ok") && sr->has("error"),
+          "0361 save_project returns all 14 diagnostic fields with stockSaveTriggered=false");
+    std::string wlog;
+    readFile((tmp61 / "WingmanQOL" / "logs" / "wingman.log").string(), wlog);
+    CHECK(wlog.find("save_project_diag") != std::string::npos &&
+              wlog.find("stockSaveCompletionSignal") != std::string::npos,
+          "0361 save_project appends diagnostic line to logs/wingman.log");
+
+    // Item 9: Mirror source header switches between stock and song-overlay.
+    std::string mStock = svc61.handleRequest("GET /api/mirror/frame?since=0 HTTP/1.1\r\n\r\n");
+    CHECK(mStock.find("X-Wingman-Mirror-Source: stock") != std::string::npos,
+          "0361 mirror frame header reports stock source when overlay closed");
+    (void)svc61.state().applyCommand(pj(
+        "{\"type\":\"set_companion_page\",\"page\":\"song\",\"origin\":\"companion\",\"followUnit\":true}"));
+    std::string mSong = svc61.handleRequest("GET /api/mirror/frame?since=0 HTTP/1.1\r\n\r\n");
+    CHECK(mSong.find("X-Wingman-Mirror-Source: song-overlay") != std::string::npos,
+          "0361 mirror frame header reports song-overlay source when open");
+
+    // Item 11: overlay state serializes/parses barsAcross=64 and padBank.
+    wingman::overlay::SongOverlayState ost;
+    ost.open = true;
+    ost.barsAcross = 64;
+    ost.padBank = 'D';
+    ost.padBankHeld = true;
+    wingman::overlay::SongOverlayState ostParsed;
+    CHECK(wingman::overlay::parseOverlayState(wingman::overlay::serializeOverlayState(ost), ostParsed) &&
+              ostParsed.barsAcross == 64 && ostParsed.padBank == 'D' && ostParsed.padBankHeld,
+          "0361 overlay state preserves barsAcross=64 and padBank/held");
+
+    // Item 12: sequence track part commands + helper PAD BANK tap/jump.
+    (void)svc61.state().applyCommand(pj(
+        "{\"type\":\"set_part_mute\",\"partKey\":\"0:A:1\",\"muted\":true}"));
+    (void)svc61.state().applyCommand(pj(
+        "{\"type\":\"set_part_solo\",\"partKey\":\"0:A:2\",\"soloed\":true}"));
+    (void)svc61.state().applyCommand(pj(
+        "{\"type\":\"set_part_color\",\"partKey\":\"0:A:1\",\"color\":\"#1AFF2F\"}"));
+    (void)svc61.state().applyCommand(pj(
+        "{\"type\":\"set_row_label_mode\",\"mode\":\"A\"}"));
+    // Item 13: sidecar omits copied sequence names and keeps explicit renames.
+    (void)svc61.state().applyCommand(pj(
+        "{\"type\":\"rename_sequence\",\"sequence\":1,\"name\":\"MyVerse\"}"));
+    Json p3 = svc61.state().phase3ToJson();
+    const Json* seqsArr = p3.find("sequences");
+    bool seqNameOmitted = seqsArr && seqsArr->isArray() && !seqsArr->arr.empty() &&
+                          !seqsArr->arr[0].has("name");
+    const Json* rens = p3.find("explicitSequenceRenames");
+    const Json* pstate = p3.find("songPartState");
+    CHECK(seqNameOmitted && rens && rens->getString("1") == "MyVerse",
+          "0361 sidecar omits copied sequence name and stores explicit rename override");
+    CHECK(pstate && pstate->getString("rowLabelMode") == "A" &&
+              pstate->find("partMutes") && pstate->find("partMutes")->arr.size() == 1 &&
+              pstate->find("partSolos") && pstate->find("partSolos")->arr.size() == 1,
+          "0361 songPartState persists partMutes/partSolos/rowLabelMode");
+
+    // Helper PAD BANK tap cycles A->B, hold+PAD3 jumps to C.
+    wingman::helper::Config hcfg;
+    hcfg.firmware = wingman::helper::kExpectedFirmware;
+    hcfg.stockHash = wingman::helper::kExpectedStockHashPrefix;
+    wingman::helper::Helper hcore(hcfg);
+    hcore.setSongOverlayOpen(true);
+    std::vector<std::string> hcmds;
+    uint8_t bankDown[3] = {0x90, 35, 127};
+    uint8_t bankUp[3] = {0x80, 35, 0};
+    (void)hcore.feedOverlayControl(bankDown, 3, hcmds);
+    (void)hcore.feedOverlayControl(bankUp, 3, hcmds);
+    CHECK(hcore.overlayPadBankLetter() == 'B',
+          "0361 PAD BANK tap in Arrange cycles bank A->B");
+    uint8_t pad3Down[3] = {0x99, 42, 100};
+    (void)hcore.feedOverlayControl(bankDown, 3, hcmds);
+    (void)hcore.feedOverlayControl(pad3Down, 3, hcmds);
+    (void)hcore.feedOverlayControl(bankUp, 3, hcmds);
+    CHECK(hcore.overlayPadBankLetter() == 'C',
+          "0361 PAD BANK hold + PAD 3 in Arrange jumps directly to bank C");
+
+    ::unsetenv("WINGMAN_INTERNAL_ROOT");
+    fs::remove_all(tmp61);
   }
 
   std::printf("%d checks, %d failures\n", checks, failures);

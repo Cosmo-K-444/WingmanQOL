@@ -524,7 +524,10 @@ Json StateModel::toJson() const {
   state.set("loadedProjectPath", Json::makeString(loadedProjectPath_));
   state.set("sidecarSyncStatus", Json::makeString(sidecarSyncStatus_));
   state.set("sidecarSyncWarning", Json::makeString(sidecarSyncWarning_));
-  state.set("songSaveFailed", Json::makeBool(songSaveFailed_));
+  state.set("songSaveFailed", Json::makeBool(
+      isReadOnlyDemoProjectUnlocked(loadedProjectPath_) ? false : songSaveFailed_));
+  state.set("readOnlyDemoProject", Json::makeBool(
+      isReadOnlyDemoProjectUnlocked(loadedProjectPath_)));
   state.set("songAutosaveDirty", Json::makeBool(songDirty_));
   state.set("projectFingerprint", Json::makeString(
       loadFingerprint_.empty() ? computeProjectFingerprintUnlocked()
@@ -941,9 +944,20 @@ bool StateModel::syncFromHelperFiles() {
     }
     debugSongAutosave("project-" + kind + " detail=" + detail + " path=" + proj);
     if (kind == "read-open") {
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        lastHelperProjectEventTime_ = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+      }
       bindLoadedProject(proj, "helper-read-open");
       changed = true;
     } else if (kind == "close-write") {
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        lastHelperProjectEventTime_ = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        helperProjectCloseWriteObserved_ = true;
+      }
       bindSavedProject(proj, "helper-close-write");
       changed = true;
     }
@@ -1008,9 +1022,41 @@ void StateModel::markSongDirtyUnlocked(const std::string& reason) {
   }
 }
 
+bool StateModel::isProjectFolderWritableUnlocked(const std::string& path) const {
+  if (path.empty()) return false;
+  std::filesystem::path p(path);
+  std::filesystem::path dir = p.has_parent_path() ? p.parent_path() : p;
+  std::error_code ec;
+  if (!std::filesystem::is_directory(dir, ec) || ec) return false;
+  return ::access(dir.string().c_str(), W_OK) == 0;
+}
+bool StateModel::isReadOnlyDemoProjectUnlocked(const std::string& path) const {
+  if (path.empty()) return false;
+  if (path.compare(0, 8, "/content") == 0 &&
+      (path.size() == 8 || path[8] == '/'))
+    return true;
+  return !isProjectFolderWritableUnlocked(path);
+}
+void StateModel::logSaveProjectDiagnostics(const Json& diag) const {
+  std::string dir;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    dir = persistenceDir_;
+  }
+  if (dir.empty()) return;
+  std::lock_guard<std::mutex> lock(songDebugMutex_);
+  std::error_code ec;
+  std::filesystem::create_directories(dir + "/logs", ec);
+  std::ofstream out(dir + "/logs/wingman.log", std::ios::app);
+  if (!out) return;
+  auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count();
+  out << now << " save_project_diag " << jsonSerialize(diag) << "\n";
+  out.flush();
+}
 bool StateModel::songSaveFailed() const {
   std::lock_guard<std::mutex> lock(mutex_);
-  return songSaveFailed_;
+  return isReadOnlyDemoProjectUnlocked(loadedProjectPath_) ? false : songSaveFailed_;
 }
 bool StateModel::songAutosaveDirty() const {
   std::lock_guard<std::mutex> lock(mutex_);
@@ -1070,6 +1116,11 @@ void StateModel::clearSongForProjectSwitchUnlocked() {
   songBraceStartBar_ = 0;
   songBraceLengthBars_ = 0;
   wholeTrackMutes_.clear();
+  partMutes_.clear();
+  partSolos_.clear();
+  partColors_.clear();
+  selectedPartKey_.clear();
+  explicitSequenceRenames_.clear();
   companionUndoHistory_ = Json::makeObject();
   sidecarSyncStatus_ = "none";
   sidecarSyncWarning_.clear();
@@ -1082,7 +1133,8 @@ void StateModel::clearSongForProjectSwitchUnlocked() {
   songSavedGeneration_ = songGeneration_;
 }
 
-bool StateModel::flushSongAutosave(const std::string& reason, bool force) {
+bool StateModel::flushSongAutosave(const std::string& reason, bool force,
+                                   std::string* errorOut) {
   std::lock_guard<std::mutex> flushLock(songFlushMutex_);
   std::string target;
   std::string data;
@@ -1138,6 +1190,10 @@ bool StateModel::flushSongAutosave(const std::string& reason, bool force) {
                        .has_value();
   }
   bool ok = writeAllowed && writeFileAtomic(target, data);
+  if (!ok && errorOut) {
+    *errorOut = writeAllowed ? ("sidecar write failed: " + target)
+                             : ("sidecar write refused by path guard: " + target);
+  }
   if (ok && unsaved) {
     std::string marker;
     {
@@ -1330,6 +1386,9 @@ bool StateModel::bindLoadedProject(const std::string& path,
     clearSongForProjectSwitchUnlocked();
     sequences_.clear();
     tracks_.clear();
+    musicalTracks_.clear();
+    selectedProjectTrackIdx_ = 0;
+    helperProjectCloseWriteObserved_ = false;
     sequence_ = 1;
     sequenceBars_ = 4;
     nextSequenceId_ = 1;
@@ -1927,6 +1986,10 @@ bool StateModel::readFromSidecar(const Sidecar& sidecar, std::string* error) {
             break;
           }
         }
+        auto renIt = explicitSequenceRenames_.find(ps.id);
+        if (renIt != explicitSequenceRenames_.end() && !renIt->second.empty()) {
+          ps.name = renIt->second;
+        }
       }
       sequences_ = std::move(projectSequences);
       if (!findSequence(sequence_)) {
@@ -2037,6 +2100,8 @@ void StateModel::writeSongOverlayStateUnlocked() const {
   ost.selectedTrack = std::max(1, std::min(16, songOverlaySelectedTrack_));
   ost.scrollTrack = std::max(0, std::min(8, ost.selectedTrack - 1));
   ost.barsAcross = songOverlayBarsAcross_;
+  ost.padBank = songOverlayPadBank_;
+  ost.padBankHeld = songOverlayPadBankHeld_;
   ost.loopEnabled = songLoopEnabled_;
   ost.playheadPos = songPlayheadPos_;
   ost.totalBars = computeSongTotalBarsUnlocked();
@@ -2060,6 +2125,8 @@ void StateModel::writeSongOverlayStateUnlocked() const {
     os.missingSequence = (q == nullptr);
     os.name = q ? q->name : ("Missing Seq " + std::to_string(st.sequence));
     os.cellMutes = st.cellMutes;
+    os.cellPartMutes = st.cellPartMutes;
+    os.cellPartColors = st.cellPartColors;
     if (st.id == songSelectedStepId_) ost.selectedStepIdx = static_cast<int>(i);
     if (offset <= songBraceStartBar_) braceStartStep = static_cast<int>(i);
     int stepBars = os.bars * os.repeats;
@@ -2130,6 +2197,8 @@ std::string StateModel::buildSongOverlayMirrorBatch(uint64_t since,
     ost.selectedTrack = std::max(1, std::min(16, songOverlaySelectedTrack_));
     ost.scrollTrack = std::max(0, std::min(8, ost.selectedTrack - 1));
     ost.barsAcross = songOverlayBarsAcross_;
+    ost.padBank = songOverlayPadBank_;
+    ost.padBankHeld = songOverlayPadBankHeld_;
     ost.loopEnabled = songLoopEnabled_;
     ost.playheadPos = songPlayheadPos_;
     ost.totalBars = computeSongTotalBarsUnlocked();
@@ -2153,6 +2222,10 @@ std::string StateModel::buildSongOverlayMirrorBatch(uint64_t since,
       os.missingSequence = (q == nullptr);
       os.name = q ? q->name : ("Missing Seq " + std::to_string(st.sequence));
       os.cellMutes = st.cellMutes;
+      os.cellPartMutes = st.cellPartMutes;
+      os.cellPartColors = st.cellPartColors;
+    os.cellPartMutes = st.cellPartMutes;
+    os.cellPartColors = st.cellPartColors;
       if (st.id == songSelectedStepId_) ost.selectedStepIdx = static_cast<int>(i);
       if (offset <= songBraceStartBar_) braceStartStep = static_cast<int>(i);
       int stepBars = os.bars * os.repeats;
@@ -2417,11 +2490,26 @@ bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
   if (cmd == "shift_encoder_zoom") {
     int delta = 0;
     is >> delta;
-    static const int kZooms[4] = {4, 8, 16, 32};
+    static const int kZooms[5] = {4, 8, 16, 32, 64};
     int zi = 2;
-    for (int i = 0; i < 4; ++i) if (kZooms[i] == songOverlayBarsAcross_) zi = i;
-    zi = std::max(0, std::min(3, zi + (delta >= 0 ? 1 : -1)));
+    for (int i = 0; i < 5; ++i) if (kZooms[i] == songOverlayBarsAcross_) zi = i;
+    zi = std::max(0, std::min(4, zi + (delta >= 0 ? 1 : -1)));
     songOverlayBarsAcross_ = kZooms[zi];
+    return true;
+  }
+  if (cmd == "pad_bank") {
+    std::string b;
+    is >> b;
+    if (!b.empty() && b[0] >= 'A' && b[0] <= 'H') {
+      songOverlayPadBank_ = b[0];
+      return true;
+    }
+    return false;
+  }
+  if (cmd == "pad_bank_held") {
+    int v = 0;
+    is >> v;
+    songOverlayPadBankHeld_ = (v != 0);
     return true;
   }
   if (cmd == "track_nav") {
@@ -2495,8 +2583,8 @@ bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
   if (cmd == "k3_bars_across") {
     int val = 0;
     is >> val;
-    static const int kZooms[4] = {4, 8, 16, 32};
-    songOverlayBarsAcross_ = kZooms[std::max(0, std::min(3, (val * 4) / 128))];
+    static const int kZooms[5] = {4, 8, 16, 32, 64};
+    songOverlayBarsAcross_ = kZooms[std::max(0, std::min(4, (val * 5) / 128))];
     return true;
   }
   if (cmd == "transport_play") {
@@ -2661,15 +2749,39 @@ bool StateModel::loadProjectFromFileUnlocked(const std::string& path) {
         if (!old.name.empty() && !old.color.empty())
           savedTrackColors[old.name] = old.color;
       int tid = 1;
-      for (const Json& tj : trArr->arr) {
+      for (size_t trIdx = 0; trIdx < trArr->arr.size(); ++trIdx) {
+        const Json& tj = trArr->arr[trIdx];
         if (!tj.isObject() || tid > kMaxTracks) break;
         std::string tname = tj.getString("name", "");
         if (tname.rfind("Submix", 0) == 0 || tname.rfind("Outputs", 0) == 0)
           continue;
-        if (const Json* prog = tj.find("program"); prog && prog->isObject()) {
+        bool isMusicalDrum = false;
+        const Json* prog = tj.find("program");
+        if (prog && prog->isObject()) {
           int64_t ptype = -1;
           if (intField(*prog, "type", ptype) && (ptype == 8 || ptype == 9))
             continue;
+          const Json* drum = prog->find("drum");
+          const Json* insts = (drum && drum->isObject()) ? drum->find("instruments") : nullptr;
+          if (ptype == 0 && insts && insts->isArray()) {
+            isMusicalDrum = true;
+          }
+        }
+        MusicalTrackInfo mti;
+        if (isMusicalDrum) {
+          mti.trackIndex = static_cast<int>(trIdx);
+          mti.name = tname.empty() ? ("Track " + std::to_string(tid)) : tname;
+          const Json* pnm = prog->find("padNoteMap");
+          const Json* nfp = (pnm && pnm->isObject()) ? pnm->find("noteForPad") : nullptr;
+          if (nfp && nfp->isObject()) {
+            for (int pi = 0; pi < 128; ++pi) {
+              std::string vk = "value" + std::to_string(pi);
+              int64_t mv = -1;
+              if (intField(*nfp, vk.c_str(), mv) && mv >= 0 && mv <= 127) {
+                mti.noteForPad[pi] = static_cast<int>(mv);
+              }
+            }
+          }
         }
         TrackState nt;
         nt.id = tid;
@@ -2688,7 +2800,7 @@ bool StateModel::loadProjectFromFileUnlocked(const std::string& path) {
         if (finiteNumber(tj, "pan", tv)) ts->pan = std::max(-1.0, std::min(1.0, tv * 2.0 - 1.0));
         ts->noteSamples.clear();
         std::string firstSamplePath;
-        if (const Json* prog = tj.find("program"); prog && prog->isObject()) {
+        if (prog && prog->isObject()) {
           const Json* pnm = prog->find("padNoteMap");
           const Json* nfp = (pnm && pnm->isObject()) ? pnm->find("noteForPad") : nullptr;
           const Json* drum = prog->find("drum");
@@ -2723,12 +2835,20 @@ bool StateModel::loadProjectFromFileUnlocked(const std::string& path) {
                 relWav = dataDirRel + "/" + sf;
               }
               ts->noteSamples[midiNote] = relWav;
+              if (isMusicalDrum) {
+                mti.sampleFileForNote[midiNote] = relWav;
+                mti.sampleNameForNote[midiNote] = fs::path(sf).stem().string();
+              }
               if (firstSamplePath.empty()) firstSamplePath = relWav;
             }
           }
         }
+        if (isMusicalDrum) musicalTracks_.push_back(std::move(mti));
         if (!firstSamplePath.empty()) ts->sample = firstSamplePath;
         ++tid;
+      }
+      if (!musicalTracks_.empty()) {
+        selectedProjectTrackIdx_ = musicalTracks_.front().trackIndex;
       }
       for (int id = tid; id <= kDefaultTrackCount; ++id) {
         TrackState nt;
@@ -2812,6 +2932,10 @@ bool StateModel::loadProjectFromFileUnlocked(const std::string& path) {
                 const Json* evs = (el && el->isObject()) ? el->find("events") : nullptr;
                 if (!evs || !evs->isArray()) continue;
                 auto& dstNotes = seq.trackNotes[tid];
+                std::vector<int> matchingMusicalIdxs;
+                for (const auto& mt : musicalTracks_) {
+                  if (mt.name == clipKey) matchingMusicalIdxs.push_back(mt.trackIndex);
+                }
                 for (const Json& ev : evs->arr) {
                   if (!ev.isObject()) continue;
                   int64_t etype = 0;
@@ -2831,6 +2955,16 @@ bool StateModel::loadProjectFromFileUnlocked(const std::string& path) {
                   int64_t lenPulses = 240;
                   if (intField(*nObj, "length", lenPulses)) sn.lengthTicks = std::max<int64_t>(1, lenPulses / 10);
                   dstNotes.push_back(sn);
+                  for (int mIdx : matchingMusicalIdxs) {
+                    auto& used = seq.projectTrackUsedNotes[mIdx];
+                    if (std::find(used.begin(), used.end(), sn.pitch) == used.end()) {
+                      used.push_back(sn.pitch);
+                    }
+                  }
+                }
+                for (int mIdx : matchingMusicalIdxs) {
+                  auto& used = seq.projectTrackUsedNotes[mIdx];
+                  std::sort(used.begin(), used.end());
                 }
               }
             }
@@ -4321,19 +4455,52 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
       snapshotOk = writeSaveSnapshot(logger);
       if (hasResult) result.set("safetySnapshot", Json::makeBool(snapshotOk));
     }
+    std::string sidecarPathAttempted;
+    std::string sidecarWriteErr;
+    bool sidecarOk = false;
+    bool folderWritable = false;
+    bool readOnlyDemo = false;
+    bool closeWriteObs = false;
+    int64_t lastEventTime = 0;
+    std::string loadedProj;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      loadedProj = loadedProjectPath_;
+      folderWritable = isProjectFolderWritableUnlocked(loadedProj);
+      readOnlyDemo = isReadOnlyDemoProjectUnlocked(loadedProj);
+      closeWriteObs = helperProjectCloseWriteObserved_;
+      lastEventTime = lastHelperProjectEventTime_;
+      sidecarPathAttempted = loadedProj.empty() ? unsavedSongFileUnlocked()
+                                                : (loadedProj + kSidecarExtension);
+    }
     if (!snapshotOk) {
       ok = false;
       error = "safety snapshot failed before multi-track stock save";
+      sidecarWriteErr = error;
     } else if (!pendingSaveProject.empty()) {
-      bool sidecarOk = bindSavedProject(pendingSaveProject,
-                                        "companion-save-project");
-      if (hasResult) result.set("sidecarSaved", Json::makeBool(sidecarOk));
-      if (!sidecarOk) warning = "Song save failed";
+      sidecarOk = flushSongAutosave("save-project-diag", true, &sidecarWriteErr);
     } else {
-      bool sidecarOk = flushSongAutosave("save-project-unsaved", true);
-      if (hasResult) result.set("sidecarSaved", Json::makeBool(sidecarOk));
-      if (!sidecarOk) warning = "Song save failed";
+      sidecarOk = flushSongAutosave("save-project-unsaved", true, &sidecarWriteErr);
     }
+    if (!hasResult) result = Json::makeObject();
+    hasResult = true;
+    result.set("loadedProjectPath", Json::makeString(loadedProj));
+    result.set("projectFolderWritable", Json::makeBool(folderWritable));
+    result.set("readOnlyDemoProject", Json::makeBool(readOnlyDemo));
+    result.set("sidecarPathAttempted", Json::makeString(sidecarPathAttempted));
+    result.set("sidecarWriteSucceeded", Json::makeBool(sidecarOk));
+    result.set("sidecarWriteError", Json::makeString(sidecarWriteErr));
+    result.set("stockSaveTriggered", Json::makeBool(false));
+    result.set("stockSaveCompletionSignal", Json::makeString("none"));
+    result.set("helperProjectCloseWriteObserved", Json::makeBool(closeWriteObs));
+    result.set("lastHelperProjectEventTime", Json::makeNumber(static_cast<double>(lastEventTime)));
+    result.set("songAutosaveDirty", Json::makeBool(songAutosaveDirty()));
+    result.set("songSaveFailed", Json::makeBool(songSaveFailed()));
+    result.set("ok", Json::makeBool(ok && sidecarOk));
+    result.set("error", Json::makeString(ok ? sidecarWriteErr : error));
+    result.set("sidecarSaved", Json::makeBool(sidecarOk));
+    logSaveProjectDiagnostics(result);
+    if (!sidecarOk && !readOnlyDemo) warning = "Song save failed";
   }
   if (ok && (name == "stop" || name == "stop_all")) {
     flushSongAutosave("transport-stop");

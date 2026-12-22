@@ -35,11 +35,18 @@ const extOf = (name: string) => {
 };
 const joinPath = (dir: string, name: string) => (dir ? `${dir}/${name}` : name);
 
-/** Protected system folders: never rename/move/copy/trash (as before). */
+const ROOT_ID = '__wingman_root__';
+const fromChonkyId = (id: string) => (id === ROOT_ID ? '' : id);
+
+function touchesAutorun(p: string): boolean {
+  const segs = p.split('/').filter(Boolean).map((s) => s.toLowerCase());
+  return segs.includes('autorun') || segs.includes('autorun.sh');
+}
+
 function isProtectedSystemFolder(name: string, parentPath: string): boolean {
   const low = name.toLowerCase();
-  if (low === 'trash') return true;
-  if (!parentPath && (low === 'autorun' || low === 'wingmanqol' || low === 'settings')) return true;
+  if (low === 'trash' || low === '.trash') return true;
+  if (!parentPath && (low === 'wingmanqol' || low === 'settings' || low === 'system' || low === 'system volume information')) return true;
   return false;
 }
 
@@ -104,10 +111,10 @@ type FileDialog =
   | { kind: 'uploadOverwrite'; files: File[]; destDir: string; conflicts: string[] }
   | { kind: 'copyToCard'; full: string; name: string; isDir: boolean }
   | { kind: 'deleteServer'; server: SavedNetworkServer }
+  | { kind: 'autorunWarn'; next: () => void }
   | null;
 
 export function FileExplorerPanel() {
-  const state = useStore((s) => s.state);
   const unitUrl = useStore((s) => s.unitUrl);
   const command = useStore((s) => s.command);
   const note = useStore((s) => s.note);
@@ -117,8 +124,8 @@ export function FileExplorerPanel() {
   const [entries, setEntries] = useState<UnitFileEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [hideSystem, setHideSystem] = useState(true);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const setFileInspector = useStore((s) => s.setFileInspector);
   const [trash, setTrash] = useState<Record<string, unknown>[]>([]);
   const [snapshots, setSnapshots] = useState<Record<string, unknown>[]>([]);
   const [dialog, setDialog] = useState<FileDialog>(null);
@@ -192,9 +199,8 @@ export function FileExplorerPanel() {
   }, [unitUrl, tab]);
 
   const shown = useMemo(() => entries.filter((e) =>
-    isNetwork || !hideSystem
-    || (!e.name.startsWith('.') && e.name !== 'autorun' && e.name !== 'autorun.sh' && e.name !== 'System')),
-  [entries, hideSystem, isNetwork]);
+    isNetwork || (!e.name.startsWith('.') && e.name !== 'System' && e.name !== 'System Volume Information')),
+  [entries, isNetwork]);
 
   const files: FileData[] = useMemo(() => shown.map((e) => {
     const protectedDir = !isNetwork && e.directory && isProtectedSystemFolder(e.name, path);
@@ -215,7 +221,7 @@ export function FileExplorerPanel() {
     : activeServer ? `${activeServer.name || activeServer.host}${activeServer.share ? `/${activeServer.share}` : ''}`
       : tab.toUpperCase();
   const folderChain: FileData[] = useMemo(() => {
-    const chain: FileData[] = [{ id: '', name: rootLabel, isDir: true, droppable: !isNetwork }];
+    const chain: FileData[] = [{ id: ROOT_ID, name: rootLabel, isDir: true, droppable: !isNetwork }];
     let acc = '';
     for (const part of path.split('/').filter(Boolean)) {
       acc = joinPath(acc, part);
@@ -287,18 +293,42 @@ export function FileExplorerPanel() {
     void runUploadQueue();
   };
 
-  /** Confirm overwrite against the destination listing before uploading. */
+  const guardAutorun = (paths: string[], next: () => void) => {
+    if (!isNetwork && paths.some((p) => touchesAutorun(p))) {
+      openDialog({ kind: 'autorunWarn', next });
+      return;
+    }
+    next();
+  };
+
+  useEffect(() => {
+    setFileInspector({
+      uploads,
+      trash,
+      snapshots,
+      onCancelUpload: cancelUpload,
+      onClearFinishedUploads: () => setUploads((items) => items.filter((i) => i.status === 'queued' || i.status === 'uploading')),
+      onRestoreTrash: (id, originalPath) => openDialog({ kind: 'restore', id, originalPath }),
+      onRestoreSnapshot: (name) => openDialog({ kind: 'restoreSnapshot', name }),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [uploads, trash, snapshots]);
+
   const startUpload = async (list: File[], destDir: string) => {
     if (list.length === 0 || isNetwork) return;
+    const cleanDest = fromChonkyId(destDir);
     let existing: string[] = [];
     try {
-      const listing = destDir === path ? entries
-        : localRoot === 'card' ? await listFiles(unitUrl, destDir) : await listInternalFiles(unitUrl, destDir);
+      const listing = cleanDest === path ? entries
+        : localRoot === 'card' ? await listFiles(unitUrl, cleanDest) : await listInternalFiles(unitUrl, cleanDest);
       existing = listing.map((e) => e.name);
     } catch { existing = []; }
     const conflicts = list.map((f) => f.name).filter((n) => existing.includes(n));
-    if (conflicts.length > 0) openDialog({ kind: 'uploadOverwrite', files: list, destDir, conflicts });
-    else queueUploads(list, destDir);
+    const proceed = () => {
+      if (conflicts.length > 0) openDialog({ kind: 'uploadOverwrite', files: list, destDir: cleanDest, conflicts });
+      else queueUploads(list, cleanDest);
+    };
+    guardAutorun([cleanDest, ...list.map((f) => joinPath(cleanDest, f.name))], proceed);
   };
 
   const cancelUpload = (id: number) => {
@@ -349,30 +379,31 @@ export function FileExplorerPanel() {
         const target = (payload.targetFile as FileData | undefined)
           ?? (payload.files as FileData[] | undefined)?.[0];
         if (!target) return;
-        if (target.isDir) void refresh(target.id);
-        else setSelectedIds([target.id]);
+        const tid = fromChonkyId(target.id);
+        if (target.isDir) void refresh(tid);
+        else setSelectedIds([tid]);
         return;
       }
       case ChonkyActions.ChangeSelection.id:
-        setSelectedIds([...(payload.selection as Set<string>)]);
+        setSelectedIds([...(payload.selection as Set<string>)].map(fromChonkyId).filter(Boolean));
         return;
       case ChonkyActions.MoveFiles.id: {
         if (isNetwork) return;
-        const destDir = (payload.destination as FileData).id;
-        const items = (payload.files as FileData[]).map((f) => ({ full: f.id, name: f.name }));
+        const destDir = fromChonkyId((payload.destination as FileData).id);
+        const items = (payload.files as FileData[]).map((f) => ({ full: fromChonkyId(f.id), name: f.name }));
         if (items.some((i) => joinPath(destDir, i.name) === i.full)) return;
         openDialog({ kind: 'batchMove', items, destDir });
         return;
       }
       case ChonkyActions.CopyFilesTo.id: {
         if (isNetwork) return;
-        const destDir = (payload.destination as FileData).id;
-        const items = (payload.files as FileData[]).map((f) => ({ full: f.id, name: f.name }));
+        const destDir = fromChonkyId((payload.destination as FileData).id);
+        const items = (payload.files as FileData[]).map((f) => ({ full: fromChonkyId(f.id), name: f.name }));
         openDialog({ kind: 'batchCopy', items, destDir });
         return;
       }
       case ChonkyActions.DropFiles.id:
-        if (!isNetwork) void startUpload(payload.files as File[], (payload.destination as FileData).id);
+        if (!isNetwork) void startUpload(payload.files as File[], fromChonkyId((payload.destination as FileData).id));
         return;
       case ChonkyActions.UploadFiles.id:
         fileInputRef.current?.click();
@@ -425,16 +456,24 @@ export function FileExplorerPanel() {
     if (!d) return;
     setDialog(null);
     switch (d.kind) {
+      case 'autorunWarn':
+        d.next();
+        return;
       case 'trash':
         logControlClick('file-trash', 'dfos');
-        void runBatch('Move to Trash', d.items.map((i) => () => deleteToTrash(unitUrl, localRoot, i.full)));
+        guardAutorun(d.items.map((i) => i.full), () => {
+          void runBatch('Move to Trash', d.items.map((i) => () => deleteToTrash(unitUrl, localRoot, i.full)));
+        });
         return;
       case 'rename': {
         const next = dialogInput.trim();
         if (!next || next === d.name) return;
+        const parent = d.full.includes('/') ? d.full.slice(0, d.full.lastIndexOf('/')) : '';
         logControlClick('file-rename', 'dfos');
-        void renameUnitFile(unitUrl, localRoot, d.full, next).then(() => void refresh(path))
-          .catch((e) => setError(e instanceof Error ? e.message : 'rename failed'));
+        guardAutorun([d.full, joinPath(parent, next)], () => {
+          void renameUnitFile(unitUrl, localRoot, d.full, next).then(() => void refresh(path))
+            .catch((e) => setError(e instanceof Error ? e.message : 'rename failed'));
+        });
         return;
       }
       case 'copy':
@@ -442,20 +481,24 @@ export function FileExplorerPanel() {
         const dst = dialogInput.trim();
         if (!dst || dst === d.full) return;
         logControlClick(d.kind === 'copy' ? 'file-copy' : 'file-move', 'dfos');
-        const op = d.kind === 'copy'
-          ? copyUnitFile(unitUrl, localRoot, d.full, dst, dialogOverwrite)
-          : moveUnitFile(unitUrl, localRoot, d.full, dst, dialogOverwrite);
-        void op.then(() => void refresh(path))
-          .catch((e) => setError(e instanceof Error ? e.message : `${d.kind} failed`));
+        guardAutorun([d.full, dst], () => {
+          const op = d.kind === 'copy'
+            ? copyUnitFile(unitUrl, localRoot, d.full, dst, dialogOverwrite)
+            : moveUnitFile(unitUrl, localRoot, d.full, dst, dialogOverwrite);
+          void op.then(() => void refresh(path))
+            .catch((e) => setError(e instanceof Error ? e.message : `${d.kind} failed`));
+        });
         return;
       }
       case 'batchCopy':
       case 'batchMove': {
         const move = d.kind === 'batchMove';
         logControlClick(move ? 'file-drag-move' : 'file-paste-copy', 'dfos');
-        void runBatch(move ? 'Move' : 'Copy', d.items.map((i) => () => move
-          ? moveUnitFile(unitUrl, localRoot, i.full, joinPath(d.destDir, i.name), dialogOverwrite)
-          : copyUnitFile(unitUrl, localRoot, i.full, joinPath(d.destDir, i.name), dialogOverwrite)));
+        guardAutorun([...d.items.map((i) => i.full), ...d.items.map((i) => joinPath(d.destDir, i.name))], () => {
+          void runBatch(move ? 'Move' : 'Copy', d.items.map((i) => () => move
+            ? moveUnitFile(unitUrl, localRoot, i.full, joinPath(d.destDir, i.name), dialogOverwrite)
+            : copyUnitFile(unitUrl, localRoot, i.full, joinPath(d.destDir, i.name), dialogOverwrite)));
+        });
         return;
       }
       case 'mkdir': {
@@ -514,7 +557,8 @@ export function FileExplorerPanel() {
                       : dialog.kind === 'uploadOverwrite' ? 'Overwrite existing file(s)?'
                         : dialog.kind === 'copyToCard' ? `Copy "${dialog.name}" to card path`
                           : dialog.kind === 'deleteServer' ? `Delete saved server "${dialog.server.name || dialog.server.host}"?`
-                            : '';
+                            : dialog.kind === 'autorunWarn' ? 'Modifying autorun can break WingmanQOL boot. Continue?'
+                              : '';
 
   const discover = async () => {
     setDiscovering(true); setError('');
@@ -543,9 +587,7 @@ export function FileExplorerPanel() {
   return (
     <DndProvider backend={HTML5Backend}>
     <section className="panel file-explorer" aria-label="File">
-      <div className="panel-head"><h2>File — unit files</h2>
-        <span className="muted">{browsing ? `${path || rootLabel} · ${shown.length} shown` : `${tab.toUpperCase()} servers`}
-          {' '}· Trash ({trash.length}) · Snapshots ({snapshots.length})</span></div>
+      <div className="panel-head"><h2>File</h2></div>
 
       <div className="row wrap">
         {(['card', 'internal', 'smb', 'afp'] as Tab[]).map((t) => (
@@ -555,11 +597,7 @@ export function FileExplorerPanel() {
           </button>
         ))}
         {!isNetwork && (
-          <>
-            <button type="button" className={`src-dfos toggle${hideSystem ? ' on' : ''}`}
-              onClick={() => setHideSystem(!hideSystem)}>Hide autorun/system {hideSystem ? 'on' : 'off'}</button>
-            <button type="button" className="src-dfos" onClick={() => fileInputRef.current?.click()}>Upload…</button>
-          </>
+          <button type="button" className="src-dfos" onClick={() => fileInputRef.current?.click()}>Upload…</button>
         )}
         <button type="button" className="src-sampqol"
           onClick={() => { logControlClick('file-save-project', 'sampqol'); void command({ type: 'save_project' }, (s) => s); }}>
@@ -626,8 +664,6 @@ export function FileExplorerPanel() {
               ))}
             </ul>
           )}
-          <p className="muted">{tab.toUpperCase()} is read-only here: browse, download, or copy to card.
-            No rename, move, delete or upload on the server.</p>
         </div>
       )}
 
@@ -643,7 +679,7 @@ export function FileExplorerPanel() {
                 e.preventDefault(); setDropActive(false);
                 void startUpload([...e.dataTransfer.files], path);
               }}>
-              Drop files here to upload to {path || rootLabel}, or use Upload…
+              Drop files here
             </div>
           )}
           <div className="file-explorer-main">
@@ -721,63 +757,12 @@ export function FileExplorerPanel() {
                   )}
                 </>
               ) : (
-                <p className="muted">Select a file or folder to see its details here.</p>
+                null
               )}
             </aside>
           </div>
         </>
       )}
-
-      {uploads.length > 0 && (
-        <div className="file-explorer-uploads" aria-label="Upload queue">
-          <div className="row wrap"><strong>Uploads</strong>
-            <button type="button" className="src-dfos"
-              onClick={() => setUploads((items) => items.filter((i) => i.status === 'queued' || i.status === 'uploading'))}>
-              Clear finished</button></div>
-          <ul className="file-list">
-            {uploads.map((u) => (
-              <li key={u.id} className="file-explorer-upload-row">
-                <span>{u.name} <small className="muted">{fmtSize(u.sent)} / {fmtSize(u.size)} · {u.status}
-                  {u.error && u.status === 'error' ? ` · ${u.error}` : ''}</small></span>
-                <progress value={u.size ? u.sent : 0} max={u.size || 1} />
-                {(u.status === 'queued' || u.status === 'uploading') && (
-                  <button type="button" className="src-dfos danger" onClick={() => cancelUpload(u.id)}>Cancel</button>
-                )}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {trash.length > 0 && (
-        <div className="callout">
-          <strong>Trash ({trash.length}) — restore anytime:</strong>
-          <ul className="file-list">
-            {trash.map((t) => (
-              <li key={String(t.id)} className="row wrap">
-                <span><code>{String(t.originalPath)}</code> · {String(t.itemCount)} items · {String(t.size)} bytes</span>
-                <button type="button" className="src-dfos" onClick={() =>
-                  openDialog({ kind: 'restore', id: String(t.id), originalPath: String(t.originalPath) })}>Restore</button>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-      {snapshots.length > 0 && (
-        <div className="callout">
-          <strong>Snapshots ({snapshots.length}):</strong>
-          <ul className="file-list">
-            {snapshots.slice(0, 8).map((s) => (
-              <li key={String(s.name)} className="row wrap">
-                <code>{String(s.name)}</code>
-                <button type="button" className="src-sampqol" onClick={() =>
-                  openDialog({ kind: 'restoreSnapshot', name: String(s.name) })}>Restore snapshot</button>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-      <p className="muted">Active jobs: {state.jobs.length}. Loaded project protected: <code>{state.loadedProjectPath || 'none'}</code>. Trash is never permanent.</p>
 
       <KitDialog open={Boolean(dialog)} title={dialogTitle} onClose={() => setDialog(null)}>
         {dialog?.kind === 'trash' && (
@@ -807,14 +792,15 @@ export function FileExplorerPanel() {
         <div className="row" style={{ justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
           <KitButton variant="normal" onClick={() => setDialog(null)}>Cancel</KitButton>
           <KitButton
-            variant={dialog?.kind === 'trash' || dialog?.kind === 'deleteServer' ? 'danger' : 'primary'}
+            variant={dialog?.kind === 'trash' || dialog?.kind === 'deleteServer' || dialog?.kind === 'autorunWarn' ? 'danger' : 'primary'}
             disabled={(dialog?.kind === 'rename' && (!dialogInput.trim() || dialogInput.trim() === dialog.name))
               || ((dialog?.kind === 'copy' || dialog?.kind === 'move') && (!dialogInput.trim() || dialogInput.trim() === dialog.full))
               || (dialog?.kind === 'mkdir' && !dialogInput.trim())
               || (dialog?.kind === 'copyToCard' && !dialogInput.trim())}
             onClick={confirmDialog}
           >
-            {dialog?.kind === 'trash' ? 'Move to Trash'
+            {dialog?.kind === 'autorunWarn' ? 'Continue'
+              : dialog?.kind === 'trash' ? 'Move to Trash'
               : dialog?.kind === 'rename' ? 'Rename'
                 : dialog?.kind === 'copy' || dialog?.kind === 'batchCopy' ? 'Copy'
                   : dialog?.kind === 'move' || dialog?.kind === 'batchMove' ? 'Move'

@@ -165,14 +165,13 @@ std::string PathGuard::deleteRefusalReason(
   if (!norm || norm->empty())
     return "delete refused: invalid or root path cannot be deleted";
   const std::string& n = *norm;
-  if (n == "autorun" || n == "autorun.sh" || n == "autorun/autorun.sh")
-    return "delete refused: root autorun files are protected";
   if (n == modRel_ || n.rfind(modRel_ + "/", 0) == 0)
     return "delete refused: active WingmanQOL mod folder cannot be deleted";
   std::string firstSeg = n.substr(0, n.find('/'));
   if (!firstSeg.empty() && firstSeg[0] == '.')
     return "delete refused: system/hidden entries are protected";
-  if (firstSeg == "System" || firstSeg == "system" || firstSeg == "Factory")
+  if (firstSeg == "System" || firstSeg == "system" ||
+      firstSeg == "System Volume Information" || firstSeg == "Factory")
     return "delete refused: stock system paths are protected";
   if (!loadedProjectRel.empty()) {
     auto lp = normaliseRelative(loadedProjectRel);
@@ -203,10 +202,7 @@ std::optional<std::string> PathGuard::resolveWrite(const std::string& rel) const
 // reject traversal, canonicalise symlinks so an escape outside the
 // root is refused (an unresolvable symlink target blocks the write).
 std::vector<std::string> InternalGuard::allowList() {
-  return {"Projects", "Samples", "User", "MPC-Sample",
-          "MPC-Sample/Projects", "MPC-Sample/Samples",
-          "MPC-Sample/Projects/User", "MPC-Sample/Samples/User",
-          "Projects/User", "Samples/User", "WingmanQOL"};
+  return {"MPC Documents", "UserContent"};
 }
 InternalGuard::InternalGuard(std::string root) {
   if (root.empty()) {
@@ -295,12 +291,13 @@ const char* InternalGuard::unavailableMessage() {
   return "Internal memory unavailable: /data not readable";
 }
 const char* InternalGuard::noUserAreaMessage() {
-  return "Internal memory user area not found. No allowed Projects or Samples folder under /data.";
+  return "Internal memory user area not found. No MPC Documents or UserContent folder under /data.";
 }
 bool InternalGuard::listableName(const std::string& name) const {
-  // Hide TempProjects (read-only evidence) and dot/system entries
-  // from the normal Internal list.
-  if (name == "TempProjects") return false;
+  if (name == "TempProjects" || name == "WingmanQOLTemps" ||
+      name == "qol-snap" || name == "System" ||
+      name == "System Volume Information")
+    return false;
   if (!name.empty() && name[0] == '.') return false;
   return true;
 }
@@ -334,8 +331,7 @@ std::string InternalGuard::deleteRefusalReason(
   const std::string& n = *norm;
   if (!allowedReadFolder(n))
     return "internal delete refused: system/TempProjects/unlisted /data paths are protected";
-  if (n == "Projects" || n == "Samples" || n == "User" || n == "MPC-Sample" ||
-      n == "MPC-Sample/Projects" || n == "MPC-Sample/Samples" || n == "WingmanQOL")
+  if (n == "MPC Documents" || n == "UserContent")
     return "internal delete refused: top-level user-area folder is protected";
   if (!loadedProjectRel.empty()) {
     auto lp = normalise(loadedProjectRel);
@@ -365,8 +361,8 @@ std::optional<std::string> InternalGuard::resolveWrite(const std::string& rel) c
     std::string dir = *norm;
     size_t slash = dir.find_last_of('/');
     if (slash != std::string::npos) dir = dir.substr(0, slash);
-    ok = startsWithFolder(dir, "Projects") ||
-         startsWithFolder(dir, "MPC-Sample/Projects");
+    ok = startsWithFolder(dir, "MPC Documents") ||
+         startsWithFolder(dir, "UserContent");
   }
   if (!ok) return std::nullopt;
   std::string abs = root_ + "/" + *norm;

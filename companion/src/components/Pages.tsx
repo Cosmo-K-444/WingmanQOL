@@ -19,6 +19,7 @@ import {
 } from './kit';
 import { ArrangeLaneCells } from './ArrangeLaneCanvas';
 import { FileExplorerPanel } from './FileExplorer';
+import { PalettePicker } from './PalettePicker';
 import { DEFAULT_TRACK_COLOR, contrastTextColor } from '../palette';
 import * as Timeline from '../vendor/daw-ui/react/timeline.parts';
 import { musicalGrid } from '../vendor/daw-ui/core/grid';
@@ -40,6 +41,7 @@ export function SongPanel() {
   const stopSong = useStore((s) => s.stopSong);
   const selectSongStep = useStore((s) => s.selectSongStep);
   const toggleCellMute = useStore((s) => s.toggleCellMute);
+  const updateSongStep = useStore((s) => s.updateSongStep);
   const setSongLoop = useStore((s) => s.setSongLoop);
   const seekSongPlayhead = useStore((s) => s.seekSongPlayhead);
   const setMutes = useStore((s) => s.setMutes);
@@ -47,6 +49,19 @@ export function SongPanel() {
   const setTrack = useStore((s) => s.setTrack);
   const selectedTrack = useStore((s) => s.selectedTrack);
   const selectTrack = useStore((s) => s.selectTrack);
+  const selectProjectTrack = useStore((s) => s.selectProjectTrack);
+  const selectSongPart = useStore((s) => s.selectSongPart);
+  const setPartMute = useStore((s) => s.setPartMute);
+  const setPartSolo = useStore((s) => s.setPartSolo);
+  const setCellPartMute = useStore((s) => s.setCellPartMute);
+  const setCellPartColor = useStore((s) => s.setCellPartColor);
+
+  const [foldAll128, setFoldAll128] = useState(false);
+  const [colorPickerModal, setColorPickerModal] = useState<
+    | { kind: 'cell'; stepId: number; partKey: string; color: string }
+    | { kind: 'step'; stepId: number; color: string }
+    | null
+  >(null);
 
   const song = state.song;
   const selected = song.find((x) => x.id === state.songSelected) ?? song[0];
@@ -66,8 +81,54 @@ export function SongPanel() {
   }, [song, state.sequences]);
 
   const tracks = state.tracks.slice(0, 16);
+  const musicalTracks = state.musicalTracks ?? [];
+  const activeMusicalTrack = musicalTracks.find((m) => m.trackIndex === state.selectedProjectTrackIdx) ?? musicalTracks[0];
+  const hasMusicalRows = Boolean(activeMusicalTrack);
+  const anyPartSolo = (state.partSolos?.length ?? 0) > 0;
+  const partRows = useMemo(() => {
+    if (!activeMusicalTrack) return [];
+    const usedSet = new Set(state.usedNotesByProjectTrack?.[activeMusicalTrack.trackIndex] ?? []);
+    const mode = state.rowLabelMode ?? 'B';
+    const out: {
+      bank: string;
+      pad: number;
+      padIdx: number;
+      midiNote: number;
+      partKey: string;
+      label: string;
+      muted: boolean;
+      soloed: boolean;
+      color: string;
+    }[] = [];
+    for (let bi = 0; bi < 8; bi++) {
+      const bank = String.fromCharCode(65 + bi);
+      for (let pad = 1; pad <= 16; pad++) {
+        const padIdx = bi * 16 + (pad - 1);
+        const midiNote = activeMusicalTrack.noteForPad[padIdx] ?? (36 + padIdx);
+        if (!foldAll128 && !usedSet.has(midiNote)) continue;
+        const partKey = `${activeMusicalTrack.trackIndex}:${bank}:${pad}`;
+        const sampleName = activeMusicalTrack.sampleNameForNote[midiNote] ?? '';
+        const bp = `${bank}${String(pad).padStart(2, '0')}`;
+        const label = mode === 'A'
+          ? (sampleName ? `${bp} ${sampleName}` : bp)
+          : (sampleName ? `${sampleName} ${bp}` : bp);
+        out.push({
+          bank,
+          pad,
+          padIdx,
+          midiNote,
+          partKey,
+          label,
+          muted: Boolean(state.partMutes?.includes(partKey)),
+          soloed: Boolean(state.partSolos?.includes(partKey)),
+          color: state.partColors?.[partKey] || DEFAULT_TRACK_COLOR,
+        });
+      }
+    }
+    return out;
+  }, [activeMusicalTrack, state.usedNotesByProjectTrack, state.rowLabelMode, state.partMutes, state.partSolos, state.partColors, foldAll128]);
 
-  // Independent Companion zoom: 2 to 64 bars across (device stays 4, 8, 16, 32).
+  // Item 1: Companion zoom 1 to 64 bars across so >= 640 px/bar 16ths are reachable.
   const [barsAcross, setBarsAcross] = useState<number>(16);
   const scrollWrapRef = useRef<HTMLDivElement | null>(null);
   const [viewportWidth, setViewportWidth] = useState<number>(720);
@@ -85,11 +146,20 @@ export function SongPanel() {
     return () => ro.disconnect();
   }, []);
 
-  const pxPerBar = Math.max(6, viewportWidth / Math.max(2, Math.min(64, barsAcross)));
+  const pxPerBar = Math.max(6, viewportWidth / Math.max(1, Math.min(64, barsAcross)));
   const timelineWidthPx = Math.max(1, Math.round(totalBars * pxPerBar));
-  // daw-ui Timeline in beats unit: musicalGrid bpm 60 means 1 beat = 1 unit,
-  // bar 1 beat 1 at time 0, labels 1, 1.2, 2, ... Tempo changes do not move view.
-  const timelineGrid = useMemo(() => musicalGrid({ bpm: 60, beatsPerBar: 4, divisions: 1 }), []);
+  // Item 1: divisions: 4 enables 16th-note subdivisions; label thresholds + width guard prevent overlap.
+  const timelineGrid = useMemo(() => musicalGrid({ bpm: 60, beatsPerBar: 4, divisions: 4 }), []);
+  const maxBarChars = String(Math.max(1, totalBars)).length;
+  const labelW16 = (maxBarChars + 4) * 6.5;
+  const labelWBeat = (maxBarChars + 2) * 6.5;
+  const show16thLabels = pxPerBar >= 640 && (pxPerBar / 16) >= (labelW16 + 8);
+  const showBeatLabels = !show16thLabels && pxPerBar >= 120 && (pxPerBar / 4) >= (labelWBeat + 8);
+  const rulerSpacing = show16thLabels
+    ? pxPerBar / 16
+    : showBeatLabels
+      ? pxPerBar / 4
+      : Math.max(24, pxPerBar);
 
 
   // Context menu state (step menu OR arrange cell menu)
@@ -166,7 +236,8 @@ export function SongPanel() {
   const openStepMenu = (x: number, y: number, stepId?: number) => {
     const targetId = stepId ?? selected?.id;
     if (stepId !== undefined) selectSongStep(stepId);
-    const hasStep = targetId !== undefined && song.some((s) => s.id === targetId);
+    const targetStep = song.find((s) => s.id === targetId);
+    const hasStep = Boolean(targetStep);
     setMenu({
       x,
       y,
@@ -174,6 +245,13 @@ export function SongPanel() {
         { label: 'Add', onSelect: () => addSongStepAtPlayhead() },
         { label: 'Delete', disabled: !hasStep, onSelect: () => { if (targetId !== undefined) removeSongStep(targetId); } },
         { label: 'Duplicate', disabled: !hasStep, onSelect: () => { if (targetId !== undefined) duplicateSongStep(targetId); } },
+        {
+          label: 'Step color',
+          disabled: !hasStep,
+          onSelect: () => {
+            if (targetStep) setColorPickerModal({ kind: 'step', stepId: targetStep.id, color: targetStep.color || DEFAULT_TRACK_COLOR });
+          },
+        },
         {
           label: 'Clear All',
           danger: true,
@@ -184,17 +262,24 @@ export function SongPanel() {
     });
   };
 
-  const openCellMenu = (x: number, y: number, stepId: number, trackId: number, isCellMuted: boolean) => {
-    setMenu({
-      x,
-      y,
-      items: [
-        {
-          label: isCellMuted ? 'Unmute cell' : 'Mute cell',
-          onSelect: () => toggleCellMute(stepId, trackId),
-        },
-      ],
-    });
+  const openCellMenu = (x: number, y: number, stepId: number, trackId: number, isCellMuted: boolean, partKey?: string, curColor?: string) => {
+    const items: ContextMenuItem[] = [];
+    if (partKey) {
+      items.push({
+        label: 'Cell colour',
+        onSelect: () => setColorPickerModal({ kind: 'cell', stepId, partKey, color: curColor || DEFAULT_TRACK_COLOR }),
+      });
+      items.push({
+        label: isCellMuted ? 'Unmute cell' : 'Mute cell',
+        onSelect: () => setCellPartMute(stepId, partKey, !isCellMuted),
+      });
+    } else {
+      items.push({
+        label: isCellMuted ? 'Unmute cell' : 'Mute cell',
+        onSelect: () => toggleCellMute(stepId, trackId),
+      });
+    }
+    setMenu({ x, y, items });
   };
 
   // Loop brace drag state (editable even when Loop is off).
@@ -314,7 +399,7 @@ export function SongPanel() {
 
   // Ctrl+wheel zooms centred on playhead; plain wheel scrolls normally.
   const applyZoom = (nextBarsAcross: number) => {
-    const clamped = Math.max(2, Math.min(64, Math.round(nextBarsAcross)));
+    const clamped = Math.max(1, Math.min(64, Math.round(nextBarsAcross)));
     if (clamped === barsAcross) return;
     const el = scrollWrapRef.current;
     const playBar = displayBarRef.current;
@@ -382,7 +467,7 @@ export function SongPanel() {
               <span>Zoom</span>
               <input
                 type="range"
-                min={2}
+                min={1}
                 max={64}
                 step={1}
                 value={barsAcross}
@@ -390,6 +475,27 @@ export function SongPanel() {
                 onChange={(e) => applyZoom(Number(e.target.value))}
               />
             </label>
+            {hasMusicalRows && (
+              <KitButton
+                variant="toggle"
+                active={foldAll128}
+                aria-pressed={foldAll128}
+                onClick={() => setFoldAll128(!foldAll128)}
+              >
+                Fold
+              </KitButton>
+            )}
+            {musicalTracks.length > 1 && activeMusicalTrack && (
+              <select
+                aria-label="Project track"
+                value={activeMusicalTrack.trackIndex}
+                onChange={(e) => selectProjectTrack(Number(e.target.value))}
+              >
+                {musicalTracks.map((mt) => (
+                  <option key={mt.trackIndex} value={mt.trackIndex}>{mt.name}</option>
+                ))}
+              </select>
+            )}
           </div>
         </div>
 
@@ -503,13 +609,14 @@ export function SongPanel() {
                   if (totalBars <= 0) return;
                   const rect = e.currentTarget.getBoundingClientRect();
                   const localX = Math.max(0, e.clientX - rect.left);
-                  const beatSnapped = Math.max(0, Math.min(totalBars, Math.round((localX / pxPerBar) * 4) / 4));
-                  seekSongPlayhead(beatSnapped);
+                  const snapDiv = show16thLabels ? 16 : 4;
+                  const snapped = Math.max(0, Math.min(totalBars, Math.round((localX / pxPerBar) * snapDiv) / snapDiv));
+                  seekSongPlayhead(snapped);
                 }}
               >
                 {totalBars > 0 && (
                   <Timeline.Root start={0} end={totalBars * 4} className="song-daw-ruler-root" style={{ width: `${timelineWidthPx}px`, height: '22px' }}>
-                    <Timeline.Ruler grid={timelineGrid} spacing={pxPerBar >= 56 ? Math.max(12, pxPerBar / 4) : Math.max(24, pxPerBar)} className="song-daw-ruler" />
+                    <Timeline.Ruler grid={timelineGrid} spacing={rulerSpacing} className="song-daw-ruler" />
                   </Timeline.Root>
                 )}
               </div>
@@ -526,7 +633,100 @@ export function SongPanel() {
                 </div>
               )}
 
-              {tracks.map((t) => {
+              {hasMusicalRows && activeMusicalTrack ? (() => {
+                let lastBank = '';
+                return partRows.map((pr) => {
+                  const showBankHeader = pr.bank !== lastBank;
+                  lastBank = pr.bank;
+                  const rowSelected = state.selectedPartKey === pr.partKey;
+                  const dimByOtherSolo = anyPartSolo && !pr.soloed;
+                  const fallbackTrack = tracks[0] ?? state.tracks[0];
+                  return (
+                    <div key={pr.partKey}>
+                      {showBankHeader && (
+                        <div className="song-bank-header" aria-label={pr.bank}>
+                          <strong>{pr.bank}</strong>
+                        </div>
+                      )}
+                      <KitArrangeLane
+                        dimmed={pr.muted || dimByOtherSolo}
+                        selected={rowSelected}
+                        controls={
+                          <>
+                            <button
+                              type="button"
+                              className="song-track-name song-track-select"
+                              aria-pressed={rowSelected}
+                              onClick={() => selectSongPart(pr.partKey)}
+                            >
+                              {pr.label}
+                            </button>
+                            <button
+                              type="button"
+                              className={`song-ms-btn${pr.muted ? ' m-on' : ''}`}
+                              aria-pressed={pr.muted}
+                              onClick={() => setPartMute(pr.partKey, !pr.muted)}
+                            >
+                              M
+                            </button>
+                            <button
+                              type="button"
+                              className={`song-ms-btn${pr.soloed ? ' s-on' : ''}`}
+                              aria-pressed={pr.soloed}
+                              onClick={() => setPartSolo(pr.partKey, !pr.soloed)}
+                            >
+                              S
+                            </button>
+                            <HorizontalSlider
+                              value={0}
+                              min={0}
+                              max={100}
+                              step={1}
+                              disabled={true}
+                              ariaLabel={`${pr.label} volume`}
+                              format={(v) => `${Math.round(v)}%`}
+                              onChange={() => {}}
+                              onCommit={() => {}}
+                            />
+                          </>
+                        }
+                        blocks={
+                          <ArrangeLaneCells
+                            track={fallbackTrack}
+                            partKey={pr.partKey}
+                            projectTrackIdx={activeMusicalTrack.trackIndex}
+                            midiNote={pr.midiNote}
+                            rowColor={pr.color}
+                            rowMuted={pr.soloed ? false : pr.muted}
+                            dimByOtherSolo={dimByOtherSolo}
+                            stepSpans={stepSpans}
+                            totalBars={totalBars}
+                            pxPerBar={pxPerBar}
+                            selectedStepId={selected?.id}
+                            playingStepId={state.songPlaying ? state.songCurrent : undefined}
+                            onSelectCell={(hit) => {
+                              selectSongPart(pr.partKey);
+                              selectSongStep(hit.stepId);
+                            }}
+                            onCellContextMenu={(x, y, hit) => {
+                              const curStep = song.find((s) => s.id === hit.stepId);
+                              openCellMenu(x, y, hit.stepId, pr.pad, hit.isCellMuted, pr.partKey, curStep?.cellPartColors?.[pr.partKey] || pr.color);
+                            }}
+                            onCellLongPressStart={(x, y, hit) => {
+                              clearLongPress();
+                              longPressTimer.current = window.setTimeout(() => {
+                                const curStep = song.find((s) => s.id === hit.stepId);
+                                openCellMenu(x, y, hit.stepId, pr.pad, hit.isCellMuted, pr.partKey, curStep?.cellPartColors?.[pr.partKey] || pr.color);
+                              }, 500);
+                            }}
+                            onCellLongPressEnd={clearLongPress}
+                          />
+                        }
+                      />
+                    </div>
+                  );
+                });
+              })() : tracks.map((t) => {
                 const volPct = volDrafts[t.id] ?? Math.round(t.volume * 100);
                 return (
                   <KitArrangeLane
@@ -634,6 +834,27 @@ export function SongPanel() {
       {menu && (
         <KitContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />
       )}
+
+      <KitDialog
+        open={Boolean(colorPickerModal)}
+        title={colorPickerModal?.kind === 'cell' ? 'Cell colour' : 'Step color'}
+        onClose={() => setColorPickerModal(null)}
+      >
+        {colorPickerModal && (
+          <PalettePicker
+            label={colorPickerModal.kind === 'cell' ? 'Cell colour' : 'Step color'}
+            value={colorPickerModal.color}
+            onSelect={(hex) => {
+              if (colorPickerModal.kind === 'cell') {
+                setCellPartColor(colorPickerModal.stepId, colorPickerModal.partKey, hex);
+              } else {
+                updateSongStep(colorPickerModal.stepId, { color: hex });
+              }
+              setColorPickerModal(null);
+            }}
+          />
+        )}
+      </KitDialog>
 
       <KitDialog
         open={clearConfirmOpen}

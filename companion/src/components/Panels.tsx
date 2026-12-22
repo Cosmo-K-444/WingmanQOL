@@ -34,6 +34,8 @@ export function InspectorPanel({ onHide: _onHide }: { onHide?: () => void }) {
   const selectPad = useStore((s) => s.selectPad);
   const updateSongStep = useStore((s) => s.updateSongStep);
   const renameSequence = useStore((s) => s.renameSequence);
+  const setPartColor = useStore((s) => s.setPartColor);
+  const fileInspector = useStore((s) => s.fileInspector);
   const page = state.companionPage;
   const pageLabel = PAGES.find((p) => p.id === page)?.label ?? page;
   const track = state.tracks.find((t) => t.id === selectedTrack) ?? state.tracks[0];
@@ -85,7 +87,7 @@ export function InspectorPanel({ onHide: _onHide }: { onHide?: () => void }) {
   return <aside className="panel inspector-panel" aria-label="Inspector">
     <div className="panel-head"><h2>Inspector</h2><span className="row">
       <span className="muted">{pageLabel}</span></span></div>
-    {state.songSaveFailed && <p role="alert">Song save failed</p>}
+    {state.songSaveFailed && !state.readOnlyDemoProject && <p role="alert">Song save failed</p>}
 
     {page === 'song' && (
       <div className="inspector">
@@ -206,22 +208,40 @@ export function InspectorPanel({ onHide: _onHide }: { onHide?: () => void }) {
       <CompactMirror />
     </section>
 
-    {page === 'song' && track && (
-      <div className="inspector">
-        <div className="inspector-selected-card" aria-label="Track">
-          <h3>Track</h3>
-          <div className="inspector-kv">
-            <span>{track.id}</span>
-            <strong>{track.name}</strong>
+    {page === 'song' && (() => {
+      const partKey = state.selectedPartKey ?? '';
+      const partColor = (partKey && state.partColors?.[partKey]) || track?.color || DEFAULT_TRACK_COLOR;
+      const partLabel = (() => {
+        if (!partKey) return track?.name ?? '';
+        const [ptStr, bank, padStr] = partKey.split(':');
+        const mt = (state.musicalTracks ?? []).find((m) => String(m.trackIndex) === ptStr);
+        const padIdx = (bank ? (bank.charCodeAt(0) - 65) : 0) * 16 + (Number(padStr) - 1);
+        const note = mt?.noteForPad?.[padIdx] ?? (36 + padIdx);
+        const sname = mt?.sampleNameForNote?.[note] ?? '';
+        const bp = `${bank}${String(padStr).padStart(2, '0')}`;
+        return (state.rowLabelMode === 'A')
+          ? (sname ? `${bp} ${sname}` : bp)
+          : (sname ? `${sname} ${bp}` : bp);
+      })();
+      return (
+        <div className="inspector">
+          <div className="inspector-selected-card" aria-label="Track">
+            <h3>Track</h3>
+            <div className="inspector-kv">
+              <strong>{partLabel}</strong>
+            </div>
+            <PalettePicker
+              label="Track colour"
+              value={partColor}
+              onSelect={(hex) => {
+                if (partKey) setPartColor(partKey, hex);
+                else if (track) setTrack(track.id, { color: hex });
+              }}
+            />
           </div>
-          <PalettePicker
-            label="Track colour"
-            value={track.color || DEFAULT_TRACK_COLOR}
-            onSelect={(hex) => setTrack(track.id, { color: hex })}
-          />
         </div>
-      </div>
-    )}
+      );
+    })()}
     {trackPages && track && <div className="inspector">
       <label>Track <select value={track.id} onChange={(e) => selectTrack(Number(e.target.value))}>
         {state.tracks.map((t) => <option key={t.id} value={t.id}>{t.id}. {t.name}</option>)}</select></label>
@@ -255,15 +275,67 @@ export function InspectorPanel({ onHide: _onHide }: { onHide?: () => void }) {
         ? <p className="muted">{pad.sample.name} · trim {Math.round(pad.sample.trimStart * 100)}–{Math.round(pad.sample.trimEnd * 100)}%{pad.sample.loop ? ' · loop' : ''}{pad.sample.reverse ? ' · reverse' : ''}</p>
         : <p className="muted">No sample on this pad in the model.</p>}
     </div>}
-    {page === 'settings' && <div className="inspector">
-      <p className="muted">Connection and MCP setup live on the Settings
-        page. Unit firmware {state.unit.firmware}, mod {state.unit.modVersion}.</p>
-    </div>}
-    {['file', 'routing', 'mirror'].includes(page) && track && pad && (
+    {page === 'file' && (
+      <div className="inspector-file-lists">
+        <section className="inspector-file-section" aria-label="Uploads">
+          <div className="row wrap">
+            <h3>Uploads ({fileInspector.uploads.length})</h3>
+            {fileInspector.uploads.some((u) => u.status !== 'queued' && u.status !== 'uploading') && (
+              <button type="button" className="src-dfos" onClick={() => fileInspector.onClearFinishedUploads?.()}>
+                Clear finished
+              </button>
+            )}
+          </div>
+          {fileInspector.uploads.length > 0 && (
+            <ul className="file-list">
+              {fileInspector.uploads.map((u) => (
+                <li key={u.id} className="file-explorer-upload-row">
+                  <span>{u.name} <small className="muted">{u.status}{u.error && u.status === 'error' ? ` · ${u.error}` : ''}</small></span>
+                  <progress value={u.size ? u.sent : 0} max={u.size || 1} />
+                  {(u.status === 'queued' || u.status === 'uploading') && (
+                    <button type="button" className="src-dfos danger" onClick={() => fileInspector.onCancelUpload?.(u.id)}>Cancel</button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+        <section className="inspector-file-section" aria-label="Trash">
+          <h3>Trash ({fileInspector.trash.length})</h3>
+          {fileInspector.trash.length > 0 && (
+            <ul className="file-list">
+              {fileInspector.trash.map((t) => (
+                <li key={String(t.id)} className="row wrap">
+                  <span><code>{String(t.originalPath)}</code></span>
+                  <button type="button" className="src-dfos" onClick={() =>
+                    fileInspector.onRestoreTrash?.(String(t.id), String(t.originalPath))}>Restore</button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+        <section className="inspector-file-section" aria-label="Snapshots">
+          <h3>Snapshots ({fileInspector.snapshots.length})</h3>
+          {fileInspector.snapshots.length > 0 && (
+            <ul className="file-list">
+              {fileInspector.snapshots.map((s) => (
+                <li key={String(s.name)} className="row wrap">
+                  <code>{String(s.name)}</code>
+                  <button type="button" className="src-sampqol" onClick={() =>
+                    fileInspector.onRestoreSnapshot?.(String(s.name))}>Restore snapshot</button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </div>
+    )}
+    {['routing', 'mirror'].includes(page) && track && pad && (
       <div className="inspector">
-        <p className="muted">Selected track {track.id} {track.name} ·
-          pad {pad.id} {pad.name} · sequence {state.transport.sequence}
-          {' '}({state.transport.bars} bars) · {state.transport.bpm} BPM</p>
+        <div className="inspector-kv"><span>Track</span><strong>{track.id} {track.name}</strong></div>
+        <div className="inspector-kv"><span>Pad</span><strong>{pad.id} {pad.name}</strong></div>
+        <div className="inspector-kv"><span>Sequence</span><strong>{state.transport.sequence}</strong></div>
+        <div className="inspector-kv"><span>BPM</span><strong>{state.transport.bpm}</strong></div>
       </div>)}
   </aside>;
 }

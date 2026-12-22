@@ -762,7 +762,8 @@ struct ProcResult {
 // never put a password in argv.
 ProcResult runProcess(const std::vector<std::string>& argv,
                       const std::string& stdinData,
-                      const std::string& cwd, int timeoutSec) {
+                      const std::string& cwd, int timeoutSec,
+                      const std::string& modDir = "") {
   ProcResult result;
   int outPipe[2], errPipe[2], inPipe[2];
   if (::pipe(outPipe) || ::pipe(errPipe) || ::pipe(inPipe)) return result;
@@ -776,6 +777,15 @@ ProcResult runProcess(const std::vector<std::string>& argv,
                   inPipe[0], inPipe[1]})
       ::close(f);
     if (!cwd.empty() && ::chdir(cwd.c_str()) != 0) _exit(126);
+    if (!modDir.empty()) {
+      std::string libDir = modDir + "/bin/lib";
+      std::error_code ec;
+      if (fs::is_directory(libDir, ec)) {
+        const char* prev = ::getenv("LD_LIBRARY_PATH");
+        std::string next = (prev && *prev) ? (libDir + ":" + prev) : libDir;
+        ::setenv("LD_LIBRARY_PATH", next.c_str(), 1);
+      }
+    }
     std::vector<char*> args;
     for (const std::string& a : argv)
       args.push_back(const_cast<char*>(a.c_str()));
@@ -965,7 +975,7 @@ ProcResult runSmbclient(const std::string& modDir, const Server& server,
     argv.push_back(auth.path);
   }
   argv.insert(argv.end(), extraArgs.begin(), extraArgs.end());
-  ProcResult r = runProcess(argv, "", "", timeoutSec);
+  ProcResult r = runProcess(argv, "", "", timeoutSec, modDir);
   if (r.timedOut)
     error = "smbclient timed out after " + std::to_string(timeoutSec) + "s";
   return r;  // auth file deleted here, before any caller logging
@@ -1059,7 +1069,7 @@ ProcResult runAfpcmd(const std::string& modDir, const Server& server,
   std::string stdinData;
   if (!server.username.empty()) stdinData += server.password + "\n";
   stdinData += commands;
-  ProcResult r = runProcess({binary, url}, stdinData, cwd, timeoutSec);
+  ProcResult r = runProcess({binary, url}, stdinData, cwd, timeoutSec, modDir);
   if (r.timedOut)
     error = "afpcmd timed out after " + std::to_string(timeoutSec) + "s";
   return r;

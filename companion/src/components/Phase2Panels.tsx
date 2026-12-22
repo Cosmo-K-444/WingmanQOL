@@ -47,7 +47,6 @@ export function TrackViewPanel() {
   const clearTrack = useStore((s) => s.clearTrack);
   const moveNote = useStore((s) => s.moveNote);
   const removeNote = useStore((s) => s.removeNote);
-  const note = useStore((s) => s.note);
   const { bars, steps: seqSteps } = useSequenceSteps();
 
   const track = tracks.find((t) => t.id === selectedTrack) ?? tracks[0];
@@ -227,11 +226,7 @@ export function TrackViewPanel() {
           })}
         </div>
       </div>
-      {track.notes.length === 0 && (
-        <p className="muted">No notes on this track yet — add some in Sequence below.
-          <button type="button" className="linkish" onClick={() => note('Use the Sequence pencil to add notes.')}>How?</button>
-        </p>
-      )}
+      {track.notes.length === 0 && null}
     </section>
   );
 }
@@ -276,7 +271,6 @@ export function StepEditPanel() {
     <section className="panel" aria-label="Sequence">
       <div className="panel-head">
         <h2>Sequence</h2>
-        <span className="muted">F03 · 16 pads × steps · track {track.id} {track.name}</span>
       </div>
 
       <div className="row wrap">
@@ -322,14 +316,6 @@ export function StepEditPanel() {
         <button type="button" className="src-sampqol" onClick={() => void useStore.getState().command({ type: 'capture_sequence_state' }, (s) => s)}>Capture State</button>
         <button type="button" className="src-sampqol" onClick={() => void useStore.getState().command({ type: 'recall_sequence_state' }, (s) => s)}>Recall State</button>
       </div>
-      <p className="muted">
-        {fold
-          ? padsWithNotes.size > 0
-            ? `Folding on: showing only the ${visiblePads.length} pad row${visiblePads.length === 1 ? '' : 's'} with notes on this track. Turn folding off for all 16 pads.`
-            : 'Folding on, but this track has no notes yet — showing all 16 pads so you can add some.'
-          : 'Folding off: all 16 pad rows shown.'}
-        {' '}New notes preview with a browser tone (placeholder, not sample audio).
-      </p>
 
       <div className="step-scroll">
         <div
@@ -496,12 +482,6 @@ export function SamplePanel() {
         </div>
         <p className="muted">External Rubber Band (GPLv2/commercial), Signalsmith (MIT), and ONNX stem model weights require separate installation; jobs fail closed with exact missing-engine status (no silent fallback).</p>
       </div>
-      <p className="muted">Trim, loop, reverse, normalize, gain and tune edit the companion
-        model and are sent as <code>set_sample_trim</code> / <code>set_sample_loop</code> /
-        <code>set_sample_gain</code> / <code>set_sample_tune</code> etc.; the banner above
-        says whether the unit applied them.{!dur && smp.name
-          ? ' Duration is not in state, so trim is shown normalised and frame conversion uses the last known duration.'
-          : ''}</p>
     </section>
   );
 }
@@ -635,15 +615,6 @@ export function ChopPanel() {
             </li>))}
         </ol>
       )}
-      <p className="muted">
-        Detect sends <code>chop_analyze</code> (sensitivity + minimum slice). Connected,
-        it downloads the source sample and sends its audio for measured transient
-        detection. A fetch failure says plainly that chop detect did not run and
-        offers Retry; previous real slices stay unchanged; no model slices.
-        Assign/auto-assign send
-        <code>chop_assign</code>; nudging an assigned slice sends <code>nudge_slice</code>.
-        Audition plays the real sample audio fetched from the unit.
-      </p>
 
       {chop.slices.length > 0 && (
         <div className="slice-strip" role="group" aria-label="Slice map">
@@ -659,7 +630,7 @@ export function ChopPanel() {
       )}
 
       {chop.slices.length === 0
-        ? <p className="muted">No slices yet — pick a source pad and press Detect slices.</p>
+        ? null
         : (
           <ol className="slice-list">
             {chop.slices.map((s) => (

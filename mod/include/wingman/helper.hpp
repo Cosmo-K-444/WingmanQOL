@@ -1169,7 +1169,12 @@ class Helper {
 
   bool songOverlayOpen() const { return songOverlayOpen_; }
   bool overlayShiftHeld() const { return surface_.shiftHeldSurface || shiftHeld_; }
-  void setSongOverlayOpen(bool v) { songOverlayOpen_ = v; }
+  bool overlayPadBankHeld() const { return overlayPadBankHeld_; }
+  char overlayPadBankLetter() const {
+    return (overlayPadBank_ >= 'A' && overlayPadBank_ <= 'H') ? overlayPadBank_ : 'A';
+  }
+  uint8_t lastPadRgbChannel() const { return lastPadRgbCh_; }
+  void setSongOverlayOpen(bool v) { songOverlayOpen_ = v; if (!v) overlayPadBankHeld_ = false; }
   bool powerShutdownPromptPending() const { return powerShutdownPromptPending_; }
   void setPowerShutdownPromptPending(bool v) { powerShutdownPromptPending_ = v; }
 
@@ -1196,6 +1201,26 @@ class Helper {
           if (songOverlayOpen_) outCmds.push_back(pressed ? "shift_held 1" : "shift_held 0");
           // Never swallow SHIFT release so stock exits SHIFT LED mode back to white.
           if (!pressed) passThis = true;
+          { passEvents.push_back(passThis); continue; }
+        }
+        if (songOverlayOpen_ && ch == 0 && note == kPadBankNote) {
+          passThis = false;
+          if (pressed) {
+            overlayPadBankHeld_ = true;
+            overlayPadBankUsedJump_ = false;
+            outCmds.push_back("pad_bank_held 1");
+          } else {
+            bool didJump = overlayPadBankUsedJump_;
+            overlayPadBankHeld_ = false;
+            overlayPadBankUsedJump_ = false;
+            if (!didJump) {
+              int idx = (overlayPadBank_ >= 'A' && overlayPadBank_ <= 'H')
+                            ? (overlayPadBank_ - 'A') : 0;
+              overlayPadBank_ = static_cast<char>('A' + ((idx + 1) % 8));
+              outCmds.push_back(std::string("pad_bank ") + overlayPadBank_);
+            }
+            outCmds.push_back("pad_bank_held 0");
+          }
           { passEvents.push_back(passThis); continue; }
         }
         if (!songOverlayOpen_) {
@@ -1308,7 +1333,13 @@ class Helper {
         } else if (ch == kPadChannel) {
           int pad = padForMeasuredNote(note);
           if (pad >= 1 && pad <= 16) {
-            outCmds.push_back("select_track " + std::to_string(pad));
+            if (overlayPadBankHeld_ && pad >= 1 && pad <= 8) {
+              overlayPadBankUsedJump_ = true;
+              overlayPadBank_ = static_cast<char>('A' + (pad - 1));
+              outCmds.push_back(std::string("pad_bank ") + overlayPadBank_);
+            } else {
+              outCmds.push_back("select_track " + std::to_string(pad));
+            }
           }
         }
       } else if (kind == 0xB0 && songOverlayOpen_ && ch == 0) {
@@ -1377,6 +1408,10 @@ class Helper {
 
  private:
   bool songOverlayOpen_ = false;
+  bool overlayPadBankHeld_ = false;
+  bool overlayPadBankUsedJump_ = false;
+  char overlayPadBank_ = 'A';
+  uint8_t lastPadRgbCh_ = 0x00;
   bool powerShutdownPromptPending_ = false;
   struct Held { uint8_t status; int note; int64_t releaseDueMs; };
   Config cfg_;

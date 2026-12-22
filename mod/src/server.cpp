@@ -703,20 +703,19 @@ std::string Service::route(const std::string& method, const std::string& path,
   }
   if (path == "/api/files" && method == "GET") {
     std::string rel = query.count("path") ? query.at("path") : "";
-    bool hideSystem = !query.count("showSystem") || query.at("showSystem") != "true";
     auto abs = guard_.resolveRead(rel);
     if (!abs) return jsonResponse(403, errorJson("path refused"));
     std::error_code ec;
     if (!fs::exists(*abs)) return jsonResponse(404, errorJson("not found"));
     Json out = Json::makeObject();
     out.set("path", Json::makeString(rel));
-    out.set("hideSystem", Json::makeBool(hideSystem));
+    out.set("hideSystem", Json::makeBool(true));
     Json entries = Json::makeArray();
     if (fs::is_directory(*abs)) {
       for (auto& e : fs::directory_iterator(*abs, ec)) {
         std::string name = e.path().filename().string();
-        if (hideSystem && (!name.empty() && name[0] == '.')) continue;
-        if (hideSystem && (name == "autorun" || name == "autorun.sh" || name == "System"))
+        if (!name.empty() && name[0] == '.') continue;
+        if (name == "System" || name == "System Volume Information")
           continue;
         entries.arr.push_back(network::entryJson(
             name, e.is_directory(ec),
@@ -1002,7 +1001,8 @@ std::string Service::route(const std::string& method, const std::string& path,
       uint64_t generation = 0;
       std::string batch = state_.buildSongOverlayMirrorBatch(since, &generation);
       std::string headers =
-          "X-Wingman-Mirror-Generation: " + std::to_string(generation) +
+          "X-Wingman-Mirror-Source: song-overlay"
+          "\r\nX-Wingman-Mirror-Generation: " + std::to_string(generation) +
           "\r\nX-Wingman-Mirror-State: live"
           "\r\nX-Wingman-Mirror-Last-End-Reason: "
           "\r\nX-Wingman-Mirror-Reconnect-Delay-Ms: 0"
@@ -1018,7 +1018,8 @@ std::string Service::route(const std::string& method, const std::string& path,
     std::string batch = mirror_.relayBatch(since, &generation);
     Json status = mirror_.statusJson();
     std::string headers =
-        "X-Wingman-Mirror-Generation: " + std::to_string(generation) +
+        "X-Wingman-Mirror-Source: stock"
+        "\r\nX-Wingman-Mirror-Generation: " + std::to_string(generation) +
         "\r\nX-Wingman-Mirror-State: " + status.getString("state") +
         "\r\nX-Wingman-Mirror-Last-End-Reason: " +
         status.getString("lastStreamEndReason") +
