@@ -982,9 +982,19 @@ export function PadFxPanel() {
   const remoteTap = useStore((s) => s.remoteTap);
   const pf = recObj(state.wingman0336.padFx);
   const stack = Array.isArray(pf.stack) ? pf.stack.map(String) : [];
-  const [fxType, setFxType] = useState(typeof pf.knobFxSelected === 'string' ? pf.knobFxSelected : 'Filter');
+  const bypass = Array.isArray(pf.bypass) ? pf.bypass.map(Boolean) : [];
+  const fixedValue = typeof pf.fixedValue === 'number' ? Math.max(0, Math.min(100, pf.fixedValue)) : 100;
+  const KNOB_FX_PRESETS = ['Filter', 'Lowpass', 'Highpass', 'Bitcrush', 'Delay', 'Reverb', 'Tape Stop', 'Distortion'];
+  const [fxType, setFxType] = useState(typeof pf.knobFxSelected === 'string' && pf.knobFxSelected !== 'None' ? pf.knobFxSelected : 'Filter');
   const [amount, setAmount] = useState(typeof pf.amount === 'number' ? pf.amount : 0.5);
   const [newSlotFx, setNewSlotFx] = useState('Beat Repeat');
+
+  useEffect(() => {
+    if (typeof pf.knobFxSelected === 'string' && pf.knobFxSelected !== 'None') {
+      setFxType(pf.knobFxSelected);
+    }
+    if (typeof pf.amount === 'number') setAmount(pf.amount);
+  }, [pf.knobFxSelected, pf.amount]);
 
   const sendPf = (id: string, color: 'sampqol' | 'dfos' | 'both', patch: Record<string, unknown>) => {
     logControlClick(id, color);
@@ -994,10 +1004,26 @@ export function PadFxPanel() {
     });
   };
 
+  const moveSlot = (i: number, dir: -1 | 1) => {
+    const j = i + dir;
+    if (j < 0 || j >= stack.length) return;
+    const nextStack = [...stack];
+    const nextBypass = stack.map((_, idx) => Boolean(bypass[idx]));
+    [nextStack[i], nextStack[j]] = [nextStack[j], nextStack[i]];
+    [nextBypass[i], nextBypass[j]] = [nextBypass[j], nextBypass[i]];
+    sendPf(`padfx-slot-move-${i}`, 'sampqol', { stack: nextStack, bypass: nextBypass });
+  };
+
   return (
     <section className="panel" aria-label="Pad FX">
-      <div className="panel-head"><h2>Pad FX</h2>
-        <span className="muted">stack up to 4 · latch · Fixed fader · Flex Beat · Color Comp · Knob FX · F43 rejected</span></div>
+      <div className="panel-head">
+        <h2>Pad FX</h2>
+        <span className="muted">stack up to 4 · latch · Fixed fader · Flex Beat · Color Comp · Knob FX · F43 rejected</span>
+      </div>
+      <div className="row wrap mixer-status-badges">
+        <span className="mixer-badge sidecar">Sidecar / model only — unit DSP hook unpinned</span>
+        <span className="mixer-badge muted-badge">Real surface triggers: Unit PAD FX / Unit KNOB FX</span>
+      </div>
       <div className="row wrap">
         <button type="button" className="src-both" onClick={() => { logControlClick('padfx-btn', 'both'); remoteTap('pad_fx'); }}>Unit PAD FX</button>
         <button type="button" className="src-both" onClick={() => { logControlClick('knobfx-btn', 'both'); remoteTap('knob_fx'); }}>Unit KNOB FX</button>
@@ -1011,33 +1037,58 @@ export function PadFxPanel() {
             ))}
           </select></label>
         <button type="button" className="src-sampqol" disabled={stack.length >= 4}
-          onClick={() => sendPf('padfx-stack-add', 'sampqol', { stack: [...stack, newSlotFx] })}>Stack +</button>
+          onClick={() => sendPf('padfx-stack-add', 'sampqol', { stack: [...stack, newSlotFx], bypass: [...stack.map((_, idx) => Boolean(bypass[idx])), false] })}>Stack +</button>
         <button type="button" className={`src-sampqol toggle${pf.latch ? ' on' : ''}`} aria-pressed={Boolean(pf.latch)}
           onClick={() => sendPf('padfx-latch', 'sampqol', { latch: !pf.latch })}>Latch {pf.latch ? 'on' : 'off'}</button>
         <button type="button" className={`src-sampqol toggle${pf.fixedFader ? ' on' : ''}`} aria-pressed={Boolean(pf.fixedFader)}
           onClick={() => sendPf('padfx-fixed-fader', 'sampqol', { fixedFader: !pf.fixedFader })}>Fixed fader {pf.fixedFader ? 'on' : 'off'}</button>
+        <label className="inline">Fixed %
+          <input type="range" min={0} max={100} step={1} value={fixedValue}
+            disabled={!pf.fixedFader}
+            aria-label="Pad FX Fixed value percent"
+            onChange={(e) => sendPf('padfx-fixed-val', 'sampqol', { fixedValue: Number(e.target.value) })} />
+          <span>{Math.round(fixedValue)}%</span>
+        </label>
         <button type="button" className={`src-dfos toggle${pf.flexBeat ? ' on' : ''}`} aria-pressed={Boolean(pf.flexBeat)}
           onClick={() => sendPf('padfx-flex-beat', 'dfos', { flexBeat: !pf.flexBeat })}>Flex Beat {pf.flexBeat ? 'on' : 'off'}</button>
       </div>
       {stack.length > 0 && (
         <ul className="file-list">
-          {stack.map((fx, i) => (
-            <li key={`${fx}-${i}`} className="row wrap">
-              <span>Slot {i + 1}: <strong>{fx}</strong></span>
-              <button type="button" className="src-sampqol" onClick={() => {
-                const next = stack.filter((_, j) => j !== i);
-                sendPf(`padfx-slot-rm-${i}`, 'sampqol', { stack: next });
-              }}>Remove slot</button>
-            </li>
-          ))}
+          {stack.map((fx, i) => {
+            const isBypassed = Boolean(bypass[i]);
+            return (
+              <li key={`${fx}-${i}`} className="row wrap">
+                <span style={{ opacity: isBypassed ? 0.5 : 1 }}>Slot {i + 1}: <strong>{fx}</strong>{isBypassed ? ' (bypassed)' : ''}</span>
+                <button type="button" className={`src-sampqol toggle${isBypassed ? ' on' : ''}`}
+                  onClick={() => {
+                    const nextB = stack.map((_, idx) => idx === i ? !isBypassed : Boolean(bypass[idx]));
+                    sendPf(`padfx-slot-bypass-${i}`, 'sampqol', { bypass: nextB });
+                  }}>{isBypassed ? 'Bypassed' : 'Active'}</button>
+                <button type="button" className="src-dfos" disabled={i === 0} onClick={() => moveSlot(i, -1)}>↑</button>
+                <button type="button" className="src-dfos" disabled={i === stack.length - 1} onClick={() => moveSlot(i, 1)}>↓</button>
+                <button type="button" className="src-sampqol" onClick={() => {
+                  const next = stack.filter((_, j) => j !== i);
+                  const nextB = stack.map((_, idx) => Boolean(bypass[idx])).filter((_, j) => j !== i);
+                  sendPf(`padfx-slot-rm-${i}`, 'sampqol', { stack: next, bypass: nextB });
+                }}>Remove slot</button>
+              </li>
+            );
+          })}
         </ul>
       )}
       <div className="row wrap">
-        <label className="inline">Knob FX
-          <input value={fxType} onChange={(e) => setFxType(e.target.value)} placeholder="fx name" /></label>
+        <label className="inline">Knob FX Preset
+          <select aria-label="Knob FX Preset"
+            value={KNOB_FX_PRESETS.includes(fxType) ? fxType : ''}
+            onChange={(e) => { if (e.target.value) setFxType(e.target.value); }}>
+            <option value="">(custom)</option>
+            {KNOB_FX_PRESETS.map((p) => <option key={p} value={p}>{p}</option>)}
+          </select></label>
+        <input aria-label="Knob FX custom name" value={fxType}
+          onChange={(e) => setFxType(e.target.value)} placeholder="Custom FX name" style={{ width: '9rem' }} />
         <label className="inline">Amount
           <input type="number" min={0} max={1} step={0.01} value={amount}
-            onChange={(e) => setAmount(Math.max(0, Math.min(1, Number(e.target.value) || 0)))} /></label>
+            onChange={(e) => setAmount(Math.max(0, Math.min(1, Number(e.target.value) || 0)))} style={{ width: '4.5rem' }} /></label>
         <button type="button" className="src-sampqol" disabled={!fxType.trim()}
           onClick={() => {
             logControlClick('padfx-set-knob', 'sampqol');
@@ -1072,7 +1123,7 @@ export function PadFxPanel() {
           void command({ type: 'remove_pad_fx', confirm: true }, (s) => s);
         }}>Remove Pad FX</button>
       </div>
-      <p className="muted">Status: PAD FX / KNOB FX panel buttons use real surface triggers; stack, latch, Fixed, Flex Beat, Color Comp, hide states, and print requests save in shared model & <code>.wmqol</code> sidecar (unit engine hook <code>padfx.engine-control</code> unpinned). F43 macros/XY/snapshots/mastering rejected.</p>
+      <p className="muted">Status: PAD FX / KNOB FX panel buttons use real surface triggers; stack, bypass, reorder, latch, Fixed fader + %, Flex Beat, Color Comp, hide states, Knob FX, and print requests save in shared model &amp; <code>.wmqol</code> sidecar (unit engine hook <code>padfx.engine-control</code> unpinned). F43 macros/XY/snapshots/mastering rejected.</p>
     </section>
   );
 }

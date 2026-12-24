@@ -355,6 +355,11 @@ export function MixerPanel() {
   const [padBank, setPadBank] = useState<string>(
     state.padBank.letter && /^[A-H]$/.test(state.padBank.letter) ? state.padBank.letter : 'A'
   );
+  const [eqPadNum, setEqPadNum] = useState<number>(1);
+  const [eqPresetName, setEqPresetName] = useState<string>('');
+  const [eqEnvPos, setEqEnvPos] = useState<number>(0);
+  const [eqEnvBand, setEqEnvBand] = useState<'low' | 'mid' | 'high'>('low');
+  const [eqEnvDb, setEqEnvDb] = useState<number>(0);
   const mx = (state.wingman0336.mixer as Record<string, unknown> | undefined) ?? {};
   const multiSelect = Array.isArray(mx.multiSelect) ? (mx.multiSelect as number[]) : [];
   const insertsMap = (mx.inserts && typeof mx.inserts === 'object' && !Array.isArray(mx.inserts))
@@ -369,6 +374,32 @@ export function MixerPanel() {
     ? mx.killEq as Record<string, boolean> : {};
   const activeGroupsMap = (mx.activeMuteGroups && typeof mx.activeMuteGroups === 'object' && !Array.isArray(mx.activeMuteGroups))
     ? mx.activeMuteGroups as Record<string, boolean> : {};
+  const padEqMap = (mx.padEq && typeof mx.padEq === 'object' && !Array.isArray(mx.padEq))
+    ? mx.padEq as Record<string, Record<string, unknown>> : {};
+  const eqPresetsMap = (mx.eqPresets && typeof mx.eqPresets === 'object' && !Array.isArray(mx.eqPresets))
+    ? mx.eqPresets as Record<string, Record<string, unknown>> : {};
+  const sendPadEq = (pk: string, patch: Record<string, unknown>) => {
+    void command({ type: 'set_pad_eq', partKey: pk, ...patch }, (s) => {
+      const curMx = (s.wingman0336.mixer && typeof s.wingman0336.mixer === 'object')
+        ? s.wingman0336.mixer as Record<string, unknown> : {};
+      const curMap = (curMx.padEq && typeof curMx.padEq === 'object')
+        ? curMx.padEq as Record<string, Record<string, unknown>> : {};
+      const nextEq = { ...(curMap[pk] ?? {}), ...patch };
+      delete nextEq.savePresetAs;
+      const nextPresets = (curMx.eqPresets && typeof curMx.eqPresets === 'object')
+        ? { ...(curMx.eqPresets as Record<string, unknown>) } : {};
+      if (typeof patch.savePresetAs === 'string' && patch.savePresetAs.trim()) {
+        nextPresets[patch.savePresetAs.trim()] = nextEq;
+      }
+      return {
+        ...s,
+        wingman0336: {
+          ...s.wingman0336,
+          mixer: { ...curMx, padEq: { ...curMap, [pk]: nextEq }, eqPresets: nextPresets },
+        },
+      };
+    });
+  };
 
   const track = state.tracks.find((t) => t.id === selectedTrack) ?? state.tracks[0];
   const [renameDraft, setRenameDraft] = useState(track?.name ?? '');
@@ -534,6 +565,17 @@ export function MixerPanel() {
             aria-pressed={curKillEq}
             onClick={() => sendMixer('mixer-kill-eq', { killEq: { [trKey]: !curKillEq } })}>
             Kill EQ {curKillEq ? 'on' : 'off'}</button>
+          {(['killLow', 'killMid', 'killHigh'] as const).map((kb) => {
+            const pk = partKeyOf(track.id);
+            const teq = padEqMap[pk] ?? {};
+            const on = Boolean(teq[kb]);
+            const lbl = kb === 'killLow' ? 'Kill Low' : kb === 'killMid' ? 'Kill Mid' : 'Kill High';
+            return (
+              <button key={kb} type="button" className={`src-dfos toggle${on ? ' on' : ''}`}
+                aria-pressed={on}
+                onClick={() => sendPadEq(pk, { [kb]: !on })}>{lbl}</button>
+            );
+          })}
         </div>
       )}
 
@@ -609,11 +651,97 @@ export function MixerPanel() {
                   onClick={() => togglePartMute(pk, !isMuted)}>M</button>
                 <button className={`src-both ${isSolo ? 'toggle on solo' : 'toggle'}`} aria-pressed={isSolo}
                   onClick={() => togglePartSolo(pk, !isSolo)}>S</button>
+                <button className={`src-dfos ${eqPadNum === padNum ? 'toggle on' : 'toggle'}`}
+                  aria-pressed={eqPadNum === padNum}
+                  onClick={() => setEqPadNum(padNum)}>EQ</button>
               </div>
             </div>
           );
         })}
       </div>
+      {(() => {
+        const eqPk = partKeyOf(eqPadNum);
+        const eq = padEqMap[eqPk] ?? {};
+        const low = typeof eq.low === 'number' ? eq.low : 0;
+        const mid = typeof eq.mid === 'number' ? eq.mid : 0;
+        const high = typeof eq.high === 'number' ? eq.high : 0;
+        const enabled = eq.enabled !== false;
+        const killLow = Boolean(eq.killLow);
+        const killMid = Boolean(eq.killMid);
+        const killHigh = Boolean(eq.killHigh);
+        const env = Array.isArray(eq.envelope) ? eq.envelope as { pos: number; band: string; db: number }[] : [];
+        const presetNames = Object.keys(eqPresetsMap);
+        return (
+          <div className="callout pad-eq-card" role="region" aria-label="Pad EQ and Kill EQ">
+            <div className="row wrap" style={{ justifyContent: 'space-between' }}>
+              <strong>Pad EQ / Kill EQ — {padBank}{String(eqPadNum).padStart(2, '0')}</strong>
+              <span className="mixer-badge sidecar">Sidecar / model only — unit DSP hook unpinned</span>
+            </div>
+            <div className="row wrap">
+              <button type="button" className={`toggle${enabled ? ' on' : ''}`}
+                aria-pressed={enabled} onClick={() => sendPadEq(eqPk, { enabled: !enabled })}>
+                EQ {enabled ? 'on' : 'off'}
+              </button>
+              <Knob label="Low" size="small" bipolar value={low} min={-12} max={12} step={0.5}
+                defaultValue={0} format={(v) => `${v > 0 ? '+' : ''}${v.toFixed(1)}dB`}
+                onChange={(v) => sendPadEq(eqPk, { low: v })} />
+              <Knob label="Mid" size="small" bipolar value={mid} min={-12} max={12} step={0.5}
+                defaultValue={0} format={(v) => `${v > 0 ? '+' : ''}${v.toFixed(1)}dB`}
+                onChange={(v) => sendPadEq(eqPk, { mid: v })} />
+              <Knob label="High" size="small" bipolar value={high} min={-12} max={12} step={0.5}
+                defaultValue={0} format={(v) => `${v > 0 ? '+' : ''}${v.toFixed(1)}dB`}
+                onChange={(v) => sendPadEq(eqPk, { high: v })} />
+              <button type="button" className={`src-dfos toggle${killLow ? ' on' : ''}`}
+                onClick={() => sendPadEq(eqPk, { killLow: !killLow })}>Kill Low</button>
+              <button type="button" className={`src-dfos toggle${killMid ? ' on' : ''}`}
+                onClick={() => sendPadEq(eqPk, { killMid: !killMid })}>Kill Mid</button>
+              <button type="button" className={`src-dfos toggle${killHigh ? ' on' : ''}`}
+                onClick={() => sendPadEq(eqPk, { killHigh: !killHigh })}>Kill High</button>
+            </div>
+            <div className="row wrap">
+              <label className="inline">Preset
+                <select value={typeof eq.presetName === 'string' ? eq.presetName : ''}
+                  onChange={(e) => {
+                    const pn = e.target.value;
+                    const p = eqPresetsMap[pn];
+                    if (p) sendPadEq(eqPk, { ...p, presetName: pn });
+                  }}>
+                  <option value="">(custom)</option>
+                  {presetNames.map((pn) => <option key={pn} value={pn}>{pn}</option>)}
+                </select></label>
+              <input value={eqPresetName} onChange={(e) => setEqPresetName(e.target.value)}
+                placeholder="New preset name" style={{ width: '9rem' }} />
+              <button type="button" className="src-sampqol" disabled={!eqPresetName.trim()}
+                onClick={() => {
+                  const nm = eqPresetName.trim();
+                  sendPadEq(eqPk, { low, mid, high, killLow, killMid, killHigh, enabled, presetName: nm, savePresetAs: nm });
+                  setEqPresetName('');
+                }}>Save Preset</button>
+            </div>
+            <div className="row wrap">
+              <span className="muted">Envelope ({env.length} pts):</span>
+              <input type="number" min={0} max={100} step={5} value={eqEnvPos}
+                onChange={(e) => setEqEnvPos(Math.max(0, Math.min(100, Number(e.target.value) || 0)))}
+                style={{ width: '3.5rem' }} aria-label="Envelope position %" />
+              <select value={eqEnvBand} onChange={(e) => setEqEnvBand(e.target.value as 'low' | 'mid' | 'high')}>
+                <option value="low">low</option>
+                <option value="mid">mid</option>
+                <option value="high">high</option>
+              </select>
+              <input type="number" min={-12} max={12} step={1} value={eqEnvDb}
+                onChange={(e) => setEqEnvDb(Math.max(-12, Math.min(12, Number(e.target.value) || 0)))}
+                style={{ width: '3.5rem' }} aria-label="Envelope dB" />
+              <button type="button" className="src-sampqol"
+                onClick={() => sendPadEq(eqPk, { envelope: [...env, { pos: eqEnvPos, band: eqEnvBand, db: eqEnvDb }] })}>
+                + Point</button>
+              {env.length > 0 && (
+                <button type="button" className="src-dfos"
+                  onClick={() => sendPadEq(eqPk, { envelope: [] })}>Clear Env</button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
     </>}
 
     {tab === 'buses' && (

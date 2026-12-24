@@ -117,6 +117,8 @@ void StateModel::initWingman0336Unlocked() {
   mixer.set("returns", Json::makeObject());
   mixer.set("outputs", Json::makeObject());
   mixer.set("killEq", Json::makeObject());
+  mixer.set("padEq", Json::makeObject());
+  mixer.set("eqPresets", Json::makeObject());
   mixer.set("autoMode", Json::makeString("read"));
   mixer.set("autoShape", Json::makeString("linear"));
   mixer.set("silentTrackWrite", Json::makeBool(false));
@@ -130,6 +132,8 @@ void StateModel::initWingman0336Unlocked() {
   padFx.set("amount", Json::makeNumber(0.5));
   padFx.set("latch", Json::makeBool(false));
   padFx.set("fixedFader", Json::makeBool(false));
+  padFx.set("fixedValue", Json::makeNumber(100));
+  padFx.set("bypass", Json::makeArray());
   padFx.set("hidePadFx", Json::makeBool(false));
   padFx.set("hideFlexBeat", Json::makeBool(false));
   padFx.set("hideColorComp", Json::makeBool(false));
@@ -697,6 +701,7 @@ bool StateModel::applyWingman0336Command(const Json& cmd, const std::string& nam
 
   // ---- Mixer & Pad FX (no F43) ----
   if (name == "set_mixer_extra" || name == "set_mute_group_active" ||
+      name == "set_pad_eq" ||
       name == "set_pad_fx" || name == "print_pad_fx" ||
       name == "print_knob_fx" || name == "remove_pad_fx") {
     if ((name == "print_pad_fx" || name == "print_knob_fx" || name == "remove_pad_fx") &&
@@ -747,9 +752,52 @@ bool StateModel::applyWingman0336Command(const Json& cmd, const std::string& nam
       reason = "Mute group updated in Song-playback-only partMutes_";
       return true;
     }
+    if (name == "set_pad_eq") {
+      // 0.3.67 (F08): per-part 3-band EQ (±12 dB), Kill Low/Mid/High, presets, envelope.
+      std::string pk = cmd.getString("partKey", "");
+      if (pk.empty()) { ok = false; error = "partKey required"; return true; }
+      Json mx = wingman0336_.has("mixer") ? *wingman0336_.find("mixer") : Json::makeObject();
+      Json padEq = (mx.has("padEq") && mx.find("padEq")->isObject())
+                       ? *mx.find("padEq") : Json::makeObject();
+      Json cur = (padEq.has(pk) && padEq.find(pk)->isObject())
+                     ? *padEq.find(pk) : Json::makeObject();
+      auto clamp12 = [](double v) { return std::max(-12.0, std::min(12.0, v)); };
+      if (cmd.has("low")) cur.set("low", Json::makeNumber(clamp12(cmd.getNumber("low", 0))));
+      if (cmd.has("mid")) cur.set("mid", Json::makeNumber(clamp12(cmd.getNumber("mid", 0))));
+      if (cmd.has("high")) cur.set("high", Json::makeNumber(clamp12(cmd.getNumber("high", 0))));
+      if (cmd.has("killLow")) cur.set("killLow", Json::makeBool(cmd.getBool("killLow", false)));
+      if (cmd.has("killMid")) cur.set("killMid", Json::makeBool(cmd.getBool("killMid", false)));
+      if (cmd.has("killHigh")) cur.set("killHigh", Json::makeBool(cmd.getBool("killHigh", false)));
+      if (cmd.has("enabled")) cur.set("enabled", Json::makeBool(cmd.getBool("enabled", true)));
+      if (cmd.has("presetName")) cur.set("presetName", Json::makeString(cmd.getString("presetName", "")));
+      if (cmd.has("envelope") && cmd.find("envelope")->isArray()) {
+        cur.set("envelope", *cmd.find("envelope"));
+      }
+      padEq.set(pk, cur);
+      mx.set("padEq", padEq);
+      if (cmd.has("savePresetAs")) {
+        std::string pn = cmd.getString("savePresetAs", "");
+        if (!pn.empty()) {
+          Json presets = (mx.has("eqPresets") && mx.find("eqPresets")->isObject())
+                             ? *mx.find("eqPresets") : Json::makeObject();
+          presets.set(pn, cur);
+          mx.set("eqPresets", presets);
+        }
+      }
+      wingman0336_.set("mixer", mx);
+      modelUpdated = true;
+      result = Json::makeObject();
+      result.set("partKey", Json::makeString(pk));
+      result.set("padEq", cur);
+      result.set("status", Json::makeString("sidecar-only"));
+      result.set("routeStatus", Json::makeString("unit-hook-unpinned"));
+      hasResult = true;
+      reason = "Pad EQ / Kill EQ saved in sidecar/model (unit DSP hook unpinned)";
+      return true;
+    }
     if (name == "set_mixer_extra") {
       Json mx = wingman0336_.has("mixer") ? *wingman0336_.find("mixer") : Json::makeObject();
-      static const char* kMapKeys[] = {"inserts", "sends", "returns", "outputs", "killEq", "muteGroups", "activeMuteGroups"};
+      static const char* kMapKeys[] = {"inserts", "sends", "returns", "outputs", "killEq", "padEq", "eqPresets", "muteGroups", "activeMuteGroups"};
       for (const auto& kv : cmd.obj) {
         if (kv.first == "command" || kv.first == "type" ||
             kv.first == "_sourceId" || kv.first == "_sourceColor") continue;
@@ -783,10 +831,24 @@ bool StateModel::applyWingman0336Command(const Json& cmd, const std::string& nam
       if (cmd.has("stack") && cmd.find("stack")->isArray() && cmd.find("stack")->arr.size() > 4) {
         ok = false; error = "Pad FX stack limit is 4 slots"; return true;
       }
-      mergeObject(pf, cmd);
-      reason = "Pad FX/Knob FX/Flex Beat state updated in sidecar (unit engine hook unpinned)";
+      for (const auto& kv : cmd.obj) {
+        if (kv.first == "command" || kv.first == "type" ||
+            kv.first == "_sourceId" || kv.first == "_sourceColor") continue;
+        if (kv.first == "fixedValue") {
+          double fv = std::max(0.0, std::min(100.0, cmd.getNumber("fixedValue", 100.0)));
+          pf.set("fixedValue", Json::makeNumber(fv));
+        } else {
+          pf.set(kv.first, kv.second);
+        }
+      }
+      result = Json::makeObject();
+      result.set("status", Json::makeString("sidecar-only"));
+      result.set("routeStatus", Json::makeString("unit-hook-unpinned"));
+      hasResult = true;
+      reason = "Pad FX/Knob FX/Fixed fader/Flex Beat updated in sidecar (unit engine hook unpinned)";
     } else if (name == "remove_pad_fx") {
       pf.set("stack", Json::makeArray());
+      pf.set("bypass", Json::makeArray());
       pf.set("amount", Json::makeNumber(0));
       reason = "Pad FX stack removed in model & sidecar";
     } else {

@@ -1069,3 +1069,4 @@ footer { font-size:.8rem; padding:0 .3rem .2rem; }
   line-height:1.4; background:#14171d; color:#d8e4f5;
   border:1px solid var(--line); border-radius:6px; padding:6px 8px;
 }
+.pad-eq-card { display:grid; gap:8px; margin-top:8px; }

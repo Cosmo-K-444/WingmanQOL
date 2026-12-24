@@ -4140,11 +4140,31 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
         ok = false; error = "pad 1-16 and volume required";
       } else { pads_[static_cast<size_t>(num) - 1].volume = clamp01(vol); modelUpdated = true; }
     } else if (name == "set_knob_fx") {
+      // 0.3.67 (F20): accept { fx: string|object, amount?: 0-1, name?, value? }.
       const Json* fx = cmd.find("fx");
-      if (fx && fx->isObject()) knobFx_ = *fx;
-      else if (cmd.has("name") && cmd.has("value")) knobFx_.set(cmd.getString("name"), *cmd.find("value"));
-      else { ok = false; error = "set_knob_fx needs fx object or name/value"; }
-      if (ok) modelUpdated = true;
+      if (fx && fx->isObject()) {
+        for (const auto& kv : fx->obj) knobFx_.set(kv.first, kv.second);
+      } else if (fx && fx->isString()) {
+        knobFx_.set("type", *fx);
+      } else if (cmd.has("name") && cmd.has("value")) {
+        knobFx_.set(cmd.getString("name"), *cmd.find("value"));
+      } else if (!cmd.has("amount")) {
+        ok = false;
+        error = "set_knob_fx needs fx (string or object), amount, or name/value";
+      }
+      if (ok && cmd.has("amount")) {
+        double amt = std::max(0.0, std::min(1.0, cmd.getNumber("amount", 0.5)));
+        knobFx_.set("amount", Json::makeNumber(amt));
+      }
+      if (ok) {
+        modelUpdated = true;
+        result = Json::makeObject();
+        result.set("status", Json::makeString("sidecar-only"));
+        result.set("routeStatus", Json::makeString("unit-hook-unpinned"));
+        result.set("knobFx", knobFx_);
+        hasResult = true;
+        reason = "Knob FX state updated in sidecar/model (unit DSP hook unpinned)";
+      }
     } else if (name == "set_metronome") {
       reason = "F19 model only: stock metronome/click dispatch hook "
                "unpinned, no hardware evidence yet; click is "
