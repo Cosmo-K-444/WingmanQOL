@@ -17,7 +17,7 @@
 
 namespace wingman {
 
-inline const char* kModVersion = "0.3.65";
+inline const char* kModVersion = "0.3.66";
 inline const char* kTargetFirmware = "1.4.0.8";
 inline const char* kModFolderName = "WingmanQOL";
 inline const char* kSidecarExtension = ".wmqol";
@@ -799,6 +799,8 @@ class StateModel {
   uint64_t songSavedGeneration_ = 0;
   uint64_t songFailedGeneration_ = 0;
   int64_t songLastEditMs_ = 0;
+  int64_t lastRecoveryCopyMs_ = 0;
+  std::vector<std::string> dismissedRecoveryFiles_;
   std::string loadFingerprint_;
   Json currentSidecarDoc_ = Json::makeObject();
   mutable std::mutex songFlushMutex_;
@@ -946,6 +948,7 @@ class StateModel {
   bool restoreSongSnapshotJsonUnlocked(const std::string& jsonStr);
   bool undoSongUnlocked();
   bool redoSongUnlocked();
+  Json listRecoveryFilesUnlocked() const;
   std::vector<int> desiredStockMutesUnlocked() const;
   void applyDesiredStockMutesUnlocked();
   void enterSongOverlayUnlocked();

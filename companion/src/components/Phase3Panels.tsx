@@ -5,6 +5,7 @@ import { previewMetronomeSchedule } from '../audio';
 import Knob from './Knob';
 import { TunerPanel } from './Phase2Panels';
 import { DebugBlackBoxPanel } from './Pages';
+import { KitButton, KitDialog } from './kit';
 
 /* Phase 3 panels: F04 Track View selection/loop/fades, F05 rec
  * quantize/humanize/spread, F17 sequences/song, F18 mutes, F19
@@ -612,6 +613,9 @@ export function SettingsPanel() {
     }
     setMcpStatus(parts.join(' '));
   };
+  const log = useStore((s) => s.log);
+  const clearLog = useStore((s) => s.clearLog);
+  const [resetOpen, setResetOpen] = useState(false);
   return (
     <section className="panel" aria-label="Settings">
       <div className="panel-head"><h2>Settings</h2></div>
@@ -622,18 +626,26 @@ export function SettingsPanel() {
           <input value={unitUrl} onChange={(e) => setUnitUrl(e.target.value)}
             placeholder="https://192.168.155.1:7443" /></label>
         <button type="submit">Connect</button>
-        <span className={mode === 'connected' ? 'badge ok' : 'badge warn-badge'}>
-          {mode === 'connected' ? 'Unit connected' : 'Disconnected'}</span>
       </form>
-      <div className="row wrap">
-        <span className="badge">Firmware {state.unit.firmware}</span>
-        <span className="badge">Mod {state.unit.modVersion}</span>
-        <span className={state.midi.backendAvailable ? 'badge ok' : 'badge'}>
-          {state.midi.backendAvailable
-            ? `MIDI${state.midi.stockClientName ? `: ${state.midi.stockClientName}` : ''}`
-            : 'MIDI unavailable'}</span>
-        <span className={state.midi.ready ? 'badge ok' : 'badge'}>
-          {state.midi.ready ? 'MIDI ready' : 'MIDI not ready'}</span>
+      <p className="muted" style={{ margin: '4px 0' }}>
+        Status: {mode === 'connected' ? 'Connected' : 'Disconnected'} · Firmware {state.unit.firmware} · Mod {state.unit.modVersion} · HTTPS :7443 · MIDI {state.midi.backendAvailable ? (state.midi.stockClientName || 'available') : 'unavailable'} ({state.midi.ready ? 'ready' : 'not ready'})
+      </p>
+
+      <h3>Log</h3>
+      <div className="settings-log-wrap">
+        <textarea
+          readOnly
+          aria-label="Settings Log"
+          className="settings-log-area"
+          value={log.length > 0 ? log.join('\n') : '(no log entries yet)'}
+        />
+        <div className="row small">
+          <button type="button" onClick={() => {
+            void navigator.clipboard?.writeText(log.join('\n'));
+            note('Log copied.');
+          }}>Copy Log</button>
+          <button type="button" onClick={() => clearLog()}>Clear Log</button>
+        </div>
       </div>
 
       <h3>Row label</h3>
@@ -644,7 +656,7 @@ export function SettingsPanel() {
           aria-pressed={(state.rowLabelMode ?? 'B') === 'B'}
           onClick={() => useStore.getState().setRowLabelMode('B')}
         >
-          B
+          B — Sample name first
         </button>
         <button
           type="button"
@@ -652,16 +664,16 @@ export function SettingsPanel() {
           aria-pressed={state.rowLabelMode === 'A'}
           onClick={() => useStore.getState().setRowLabelMode('A')}
         >
-          A
+          A — Bank+Pad first
         </button>
       </div>
 
       <h3>Warp engine</h3>
       <div className="row wrap">
         {([
-          ['rubberband-r3', 'Rubber Band R3'],
+          ['rubberband-r3', 'Rubber Band R3 (default)'],
           ['signalsmith', 'Signalsmith Stretch'],
-          ['wingman-dsp', 'Wingman DSP'],
+          ['wingman-dsp', 'Wingman DSP (basic)'],
         ] as const).map(([id, lbl]) => {
           const sx = (state.wingman0336.sampleExtra && typeof state.wingman0336.sampleExtra === 'object')
             ? state.wingman0336.sampleExtra as Record<string, unknown>
@@ -708,13 +720,28 @@ export function SettingsPanel() {
       </details>
 
       <div className="row wrap">
-        <span className="badge ok">HTTPS :7443</span>
-        <button type="button" className="danger" onClick={() => {
-          if (!window.confirm('Erase All Wingman model edits and restore default settings?')) return;
-          note('Restoring default model/settings.');
-          window.location.reload();
-        }}>Erase All / Restore Defaults</button>
+        <button type="button" className="danger" onClick={() => setResetOpen(true)}>
+          Erase All / Restore Defaults
+        </button>
       </div>
+
+      <KitDialog open={resetOpen} title="Erase Wingman edits and restore defaults?" onClose={() => setResetOpen(false)}>
+        <p className="muted">
+          Calls <code>reset_wingman_defaults</code> with <code>confirm:true</code>. Creates a safety snapshot in
+          <code> WingmanQOL/snapshots/</code> first and leaves stock <code>.xpj</code> files untouched.
+        </p>
+        <div className="row" style={{ justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
+          <KitButton variant="normal" onClick={() => setResetOpen(false)}>Cancel</KitButton>
+          <KitButton variant="danger" onClick={() => {
+            setResetOpen(false);
+            void useStore.getState().command({ type: 'reset_wingman_defaults', confirm: true }, (s) => s).then((res) => {
+              const r = (res ?? {}) as Record<string, unknown>;
+              if (r.ok === false) note(`Reset failed: ${String(r.error ?? 'refused')}`);
+              else note('Wingman sidecar/model reset to defaults (safety snapshot saved).');
+            });
+          }}>Reset Defaults</KitButton>
+        </div>
+      </KitDialog>
 
       <TunerPanel />
       <MetronomePanel />

@@ -345,6 +345,8 @@ export interface UnitState {
   sidecarSyncStatus: 'ok' | 'mismatch' | 'missing_fingerprint' | 'damaged' | 'none';
   sidecarSyncWarning: string;
   songSaveFailed: boolean;
+  songAutosaveDirty?: boolean;
+  recoveryFiles?: { name: string; path: string; size: number; modified: number }[];
   readOnlyDemoProject?: boolean;
   musicalTracks?: MusicalTrackInfo[];
   mixerBuses?: {
@@ -943,6 +945,20 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
     songSaveFailed: typeof s.songSaveFailed === 'boolean'
       ? s.songSaveFailed
       : bool(rec(s.song).songSaveFailed, false),
+    songAutosaveDirty: typeof s.songAutosaveDirty === 'boolean'
+      ? s.songAutosaveDirty
+      : bool(rec(s.song).songAutosaveDirty, fallback?.songAutosaveDirty ?? false),
+    recoveryFiles: Array.isArray(s.recoveryFiles)
+      ? arr(s.recoveryFiles).map((v) => {
+          const r = rec(v);
+          return {
+            name: str(r.name, ''),
+            path: str(r.path, ''),
+            size: Math.round(num(r.size, 0)),
+            modified: Math.round(num(r.modified, 0)),
+          };
+        }).filter((r) => r.name !== '')
+      : (fallback?.recoveryFiles ?? []),
     readOnlyDemoProject: typeof s.readOnlyDemoProject === 'boolean'
       ? s.readOnlyDemoProject
       : bool(rec(s.song).readOnlyDemoProject, fallback?.readOnlyDemoProject ?? false),

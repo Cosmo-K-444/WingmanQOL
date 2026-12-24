@@ -17,6 +17,7 @@ import {
 } from './components/Pages';
 import { MirrorPanel, RoutingPanel } from './components/RoutingMirror';
 import { useDoubleTap } from './components/doubleTap';
+import { KitButton, KitDialog } from './components/kit';
 import logoMark from './assets/wingmanqol-logo-mark.png';
 
 /** Slim transport bar: play/stop, BPM knob, sequence, metronome
@@ -29,12 +30,34 @@ function Transport() {
   const unitVersion = s.state.unit.modVersion;
   const staleCompanion = s.mode === 'connected' && unitVersion !== 'unknown'
     && unitVersion !== COMPANION_VERSION;
+  const dotState = s.mode !== 'connected'
+    ? 'disconnected'
+    : s.state.songSaveFailed
+      ? 'failed'
+      : s.state.songAutosaveDirty
+        ? 'dirty'
+        : 'saved';
+  const dotTitle = dotState === 'disconnected'
+    ? 'Autosave: disconnected'
+    : dotState === 'failed'
+      ? 'Autosave: failed (check Settings Log)'
+      : dotState === 'dirty'
+        ? 'Autosave: pending/unsaved edits'
+        : 'Autosave: sidecar saved';
   return <header className="transport">
     <div className="brand">
       <img src={logoMark} alt="" className="brand-logo-sm" />
       <div>
         <strong>Wingman<span className="brand-qol">QOL</span></strong>
-        <span className="companion-line">Companion <span className="companion-version">{COMPANION_VERSION}</span></span>
+        <span className="companion-line">
+          Companion <span className="companion-version">{COMPANION_VERSION}</span>
+          <span
+            className={`autosave-dot ${dotState}`}
+            role="img"
+            aria-label={dotTitle}
+            title={dotTitle}
+          />
+        </span>
       </div>
     </div>
     {staleCompanion && (
@@ -264,8 +287,38 @@ function AppInner() {
       </div>
     </div>;
   }
+  const [recoveryDismissedSession, setRecoveryDismissedSession] = useState(false);
+  const recoveryFiles = useStore((s) => s.state.recoveryFiles ?? []);
+  const latestRecovery = !recoveryDismissedSession && recoveryFiles.length > 0 ? recoveryFiles[0] : null;
   return <div className="app">
     <Transport />
+    <KitDialog
+      open={Boolean(latestRecovery)}
+      title="Recovery copy available"
+      onClose={() => setRecoveryDismissedSession(true)}
+    >
+      {latestRecovery && (
+        <p className="muted">
+          Found dated recovery copy <code>{latestRecovery.name}</code> ({latestRecovery.size} bytes).
+          Restore loads Wingman sidecar/model state only (stock <code>.xpj</code> is never overwritten).
+          Dismiss hides this prompt and leaves the file intact in <code>WingmanQOL/recovery/</code>.
+        </p>
+      )}
+      <div className="row" style={{ justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
+        <KitButton variant="normal" onClick={() => {
+          if (latestRecovery) {
+            void useStore.getState().command({ type: 'dismiss_recovery', name: latestRecovery.name }, (s) => s);
+          }
+          setRecoveryDismissedSession(true);
+        }}>Dismiss</KitButton>
+        <KitButton variant="primary" onClick={() => {
+          if (latestRecovery) {
+            void useStore.getState().command({ type: 'restore_recovery', name: latestRecovery.name, confirm: true }, (s) => s);
+          }
+          setRecoveryDismissedSession(true);
+        }}>Restore</KitButton>
+      </div>
+    </KitDialog>
     {sequenceFlash && <div className="sequence-flash" role="status">{sequenceFlash}</div>}
     <div className={inspectorVisible ? 'shell' : 'shell inspector-hidden'}>
       <Sidebar />

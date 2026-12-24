@@ -529,6 +529,7 @@ Json StateModel::toJson() const {
   state.set("readOnlyDemoProject", Json::makeBool(
       isReadOnlyDemoProjectUnlocked(loadedProjectPath_)));
   state.set("songAutosaveDirty", Json::makeBool(songDirty_));
+  state.set("recoveryFiles", listRecoveryFilesUnlocked());
   state.set("projectFingerprint", Json::makeString(
       loadFingerprint_.empty() ? computeProjectFingerprintUnlocked()
                                : loadFingerprint_));
@@ -1214,6 +1215,53 @@ bool StateModel::flushSongAutosave(const std::string& reason, bool force,
       marker = persistenceDir_ + "/unsaved-current.txt";
     }
     ok = writeFileAtomic(marker, "unsaved\n");
+  }
+  // 0.3.66: Dated recovery copy (max 1 per 60 s, keep last 10) under WingmanQOL/recovery/.
+  if (ok && !persistenceDir.empty()) {
+    bool makeCopy = false;
+    bool isDamaged = false;
+    int64_t nowWallMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      isDamaged = damagedSidecar_;
+      if (!isDamaged && (lastRecoveryCopyMs_ == 0 || (nowWallMs - lastRecoveryCopyMs_) >= 60000)) {
+        lastRecoveryCopyMs_ = nowWallMs;
+        makeCopy = true;
+      }
+    }
+    if (makeCopy) {
+      std::error_code recEc;
+      std::filesystem::path recDir = std::filesystem::path(persistenceDir) / "recovery";
+      std::filesystem::create_directories(recDir, recEc);
+      if (!recEc) {
+        std::time_t nowT = std::time(nullptr);
+        struct tm tmBuf {};
+        localtime_r(&nowT, &tmBuf);
+        char nameBuf[64];
+        std::snprintf(nameBuf, sizeof(nameBuf), "song-%04d%02d%02d-%02d%02d%02d.wmqol",
+                      tmBuf.tm_year + 1900, tmBuf.tm_mon + 1, tmBuf.tm_mday,
+                      tmBuf.tm_hour, tmBuf.tm_min, tmBuf.tm_sec);
+        std::filesystem::path recFile = recDir / nameBuf;
+        writeFileAtomic(recFile.string(), data);
+        // Retain only the 10 newest recovery files.
+        std::vector<std::filesystem::directory_entry> files;
+        for (const auto& e : std::filesystem::directory_iterator(recDir, recEc)) {
+          if (e.is_regular_file(recEc) && endsWith(e.path().filename().string(), ".wmqol")) {
+            files.push_back(e);
+          }
+        }
+        if (files.size() > 10) {
+          std::sort(files.begin(), files.end(),
+                    [](const std::filesystem::directory_entry& a, const std::filesystem::directory_entry& b) {
+                      return a.path().filename().string() < b.path().filename().string();
+                    });
+          for (size_t i = 0; i + 10 < files.size(); ++i) {
+            std::filesystem::remove(files[i].path(), recEc);
+          }
+        }
+      }
+    }
   }
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -2502,6 +2550,37 @@ bool StateModel::redoSongUnlocked() {
   songSelectedStepId_ = next.selectedStepId;
   markSongDirtyUnlocked("song-redo");
   return true;
+}
+
+Json StateModel::listRecoveryFilesUnlocked() const {
+  Json arr = Json::makeArray();
+  if (persistenceDir_.empty()) return arr;
+  std::error_code ec;
+  std::filesystem::path recDir = std::filesystem::path(persistenceDir_) / "recovery";
+  if (!std::filesystem::is_directory(recDir, ec) || ec) return arr;
+  std::vector<std::filesystem::directory_entry> files;
+  for (const auto& e : std::filesystem::directory_iterator(recDir, ec)) {
+    if (!e.is_regular_file(ec)) continue;
+    std::string nm = e.path().filename().string();
+    if (!endsWith(nm, ".wmqol")) continue;
+    if (std::find(dismissedRecoveryFiles_.begin(), dismissedRecoveryFiles_.end(), nm) !=
+        dismissedRecoveryFiles_.end()) continue;
+    files.push_back(e);
+  }
+  std::sort(files.begin(), files.end(),
+            [](const std::filesystem::directory_entry& a, const std::filesystem::directory_entry& b) {
+              return a.path().filename().string() > b.path().filename().string();
+            });
+  for (const auto& e : files) {
+    Json item = Json::makeObject();
+    std::string nm = e.path().filename().string();
+    item.set("name", Json::makeString(nm));
+    item.set("path", Json::makeString(e.path().generic_string()));
+    item.set("size", Json::makeNumber(static_cast<double>(e.file_size(ec))));
+    item.set("modified", Json::makeNumber(static_cast<double>(fileops::fileModifiedEpoch(e.path().string()))));
+    arr.arr.push_back(std::move(item));
+  }
+  return arr;
 }
 
 std::vector<int> StateModel::desiredStockMutesUnlocked() const {

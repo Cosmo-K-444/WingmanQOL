@@ -1052,3 +1052,20 @@ footer { font-size:.8rem; padding:0 .3rem .2rem; }
 .mixer-badge.sidecar { border-color:#3b78b8; color:#8fb6e2; }
 .mixer-badge.muted-badge { color:var(--muted); }
 .mixer-tabs { display:flex; gap:4px; flex-wrap:wrap; }
+
+/* 0.3.66 Companion-only 8px autosave dot & scrollable Settings Log */
+.autosave-dot {
+  display:inline-block; width:8px; height:8px; border-radius:50%;
+  margin-left:6px; vertical-align:middle; background:#6b7280;
+}
+.autosave-dot.saved { background:#3cd070; }
+.autosave-dot.dirty { background:#f59f3d; }
+.autosave-dot.failed { background:#e04343; }
+.autosave-dot.disconnected { background:#6b7280; }
+.settings-log-wrap { display:grid; gap:6px; }
+.settings-log-area {
+  width:100%; height:140px; resize:vertical; overflow:auto;
+  font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:11px;
+  line-height:1.4; background:#14171d; color:#d8e4f5;
+  border:1px solid var(--line); border-radius:6px; padding:6px 8px;
+}

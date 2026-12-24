@@ -14,7 +14,7 @@ export type Mode = 'disconnected' | 'connected';
 /** This companion build. Shown right of "Companion" in the
  * header and compared with the unit mod version: a mismatch
  * means this tab is stale and must be hard-reloaded. */
-export const COMPANION_VERSION = '0.3.65';
+export const COMPANION_VERSION = '0.3.66';
 
 /** Last command verdict, shown in the result banner. */
 export interface LastResult extends CommandResult { at: number; }
@@ -135,7 +135,7 @@ interface Store {
   remoteControl: (key: string, value: number) => void;
   remoteEncoder: (steps: number) => void;
   setUnitUrl: (v: string) => void;
-  applyState: (raw: unknown) => void; note: (m: string) => void;
+  applyState: (raw: unknown) => void; note: (m: string) => void; clearLog: () => void;
   dismissResult: () => void;
   command: (cmd: Record<string, unknown>, apply: (s: UnitState) => UnitState,
     onResult?: (result: CommandResult, s: UnitState) => UnitState) => Promise<CommandResult | null>;
@@ -534,7 +534,11 @@ export const useStore = create<Store>((set, get) => ({
         : {}),
     };
   }),
-  note: (m) => set((s) => ({ log: [m, ...s.log].slice(0, 8) })),
+  note: (m) => {
+    const ts = new Date().toLocaleTimeString([], { hour12: false });
+    set((s) => ({ log: [`[${ts}] ${m}`, ...s.log].slice(0, 200) }));
+  },
+  clearLog: () => set({ log: [] }),
   dismissResult: () => set({ lastResult: null }),
 
   command: (cmd, apply, onResult) => {

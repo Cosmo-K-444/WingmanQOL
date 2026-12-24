@@ -936,6 +936,121 @@ bool StateModel::applyWingman0336Command(const Json& cmd, const std::string& nam
     return true;
   }
 
+  // ---- 0.3.66 Recovery & Reset Defaults ----
+  if (name == "dismiss_recovery") {
+    std::string file = cmd.getString("name", "");
+    if (file.empty() || file.find('/') != std::string::npos || file.find("..") != std::string::npos) {
+      ok = false; error = "invalid recovery filename"; return true;
+    }
+    if (std::find(dismissedRecoveryFiles_.begin(), dismissedRecoveryFiles_.end(), file) ==
+        dismissedRecoveryFiles_.end()) {
+      dismissedRecoveryFiles_.push_back(file);
+    }
+    modelUpdated = true;
+    result = Json::makeObject();
+    result.set("dismissed", Json::makeString(file));
+    result.set("fileKeptInRecovery", Json::makeBool(true));
+    hasResult = true;
+    reason = "Recovery prompt dismissed; dated file left intact in WingmanQOL/recovery/";
+    return true;
+  }
+  if (name == "restore_recovery") {
+    if (!cmd.getBool("confirm", false)) {
+      ok = false; error = "restore_recovery requires confirm:true"; return true;
+    }
+    std::string file = cmd.getString("name", "");
+    if (file.empty() || file.find('/') != std::string::npos || file.find("..") != std::string::npos) {
+      ok = false; error = "invalid recovery filename"; return true;
+    }
+    if (persistenceDir_.empty()) {
+      ok = false; error = "persistence directory unavailable"; return true;
+    }
+    std::filesystem::path recPath = std::filesystem::path(persistenceDir_) / "recovery" / file;
+    std::string raw;
+    if (!readFile(recPath.string(), raw)) {
+      ok = false; error = "recovery file unreadable: " + file; return true;
+    }
+    Json doc;
+    std::string perr;
+    if (!jsonParse(raw, doc, &perr) || !doc.isObject()) {
+      ok = false; error = "recovery file corrupted: " + perr; return true;
+    }
+    // Snapshot current active sidecar before restoring.
+    std::string activePath = loadedProjectPath_.empty()
+                                 ? unsavedSongFileUnlocked()
+                                 : (loadedProjectPath_ + kSidecarExtension);
+    if (!persistenceCardRoot_.empty() && std::filesystem::exists(activePath)) {
+      PathGuard g(persistenceCardRoot_, persistenceDir_);
+      SafetyNet safety(g, nullptr);
+      safety.snapshotBeforeRiskyWrite(activePath, "before-restore-recovery");
+    }
+    if (const Json* w36 = doc.find("wingman0336"); w36 && w36->isObject()) wingman0336_ = *w36;
+    if (const Json* p3 = doc.find("phase3"); p3 && p3->isObject()) {
+      if (const Json* sg = p3->find("song"); sg && sg->isObject()) {
+        if (const Json* pm = sg->find("partMutes"); pm && pm->isArray()) {
+          partMutes_.clear();
+          for (const auto& v : pm->arr) if (v.isString()) partMutes_.push_back(v.str);
+        }
+        if (const Json* ps = sg->find("partSolos"); ps && ps->isArray()) {
+          partSolos_.clear();
+          for (const auto& v : ps->arr) if (v.isString()) partSolos_.push_back(v.str);
+        }
+        if (const Json* pc = sg->find("partColors"); pc && pc->isObject()) {
+          partColors_.clear();
+          for (const auto& kv : pc->obj) if (kv.second.isString()) partColors_[kv.first] = kv.second.str;
+        }
+      }
+    }
+    if (const Json* uh = doc.find("companionUndoHistory"); uh && uh->isObject()) companionUndoHistory_ = *uh;
+    if (!activePath.empty()) writeFileAtomic(activePath, raw);
+    currentSidecarDoc_ = doc;
+    damagedSidecar_ = false;
+    markSongDirtyUnlocked("restore-recovery");
+    applyDesiredStockMutesUnlocked();
+    applied = true;
+    modelUpdated = true;
+    result = Json::makeObject();
+    result.set("restored", Json::makeString(file));
+    result.set("stockProjectOverwritten", Json::makeBool(false));
+    hasResult = true;
+    reason = "Recovery sidecar restored into Wingman model (stock .xpj untouched)";
+    return true;
+  }
+  if (name == "reset_wingman_defaults") {
+    if (!cmd.getBool("confirm", false)) {
+      ok = false; error = "reset_wingman_defaults requires confirm:true"; return true;
+    }
+    std::string snapPath;
+    if (!persistenceCardRoot_.empty() && !persistenceDir_.empty()) {
+      std::string activePath = loadedProjectPath_.empty()
+                                   ? unsavedSongFileUnlocked()
+                                   : (loadedProjectPath_ + kSidecarExtension);
+      if (std::filesystem::exists(activePath)) {
+        PathGuard g(persistenceCardRoot_, persistenceDir_);
+        SafetyNet safety(g, nullptr);
+        auto sn = safety.snapshotBeforeRiskyWrite(activePath, "before-reset-defaults");
+        if (sn) snapPath = *sn;
+      }
+    }
+    initWingman0336Unlocked();
+    partMutes_.clear();
+    partSolos_.clear();
+    partColors_.clear();
+    wholeTrackMutes_.clear();
+    companionUndoHistory_ = Json::makeObject();
+    markSongDirtyUnlocked("reset-wingman-defaults");
+    applyDesiredStockMutesUnlocked();
+    applied = true;
+    modelUpdated = true;
+    result = Json::makeObject();
+    result.set("reset", Json::makeBool(true));
+    result.set("snapshotPath", Json::makeString(snapPath));
+    result.set("stockProjectOverwritten", Json::makeBool(false));
+    hasResult = true;
+    reason = "Wingman sidecar/model reset to defaults after safety snapshot (stock .xpj untouched)";
+    return true;
+  }
+
   return false;
 }
 
