@@ -987,7 +987,7 @@ class Helper {
   // synthetic MUTE into stock UNMUTE ALL. Steps 160 ms apart,
   // driven by tick().
   Result queueMuteTracks(const std::vector<int>& pads, int64_t nowMs,
-                         int64_t nowNs = 0) {
+                         int64_t nowNs = 0, char bankLetter = 0) {
     (void)nowNs;
     Result gate = gateCheck(nowMs);
     if (!gate.applied) return gate;
@@ -1000,6 +1000,16 @@ class Helper {
       pendingMuteSteps_.push_back({at, status, note, vel}); at += 160;
     };
     if (surface_.shiftHeldSurface || shiftHeld_) step(0x80, kShiftNote, 0);
+    if (bankLetter >= 'A' && bankLetter <= 'H') {
+      int bankNote = measuredButtonNote("pad_bank");
+      int bankPad = measuredPadNote((bankLetter - 'A') + 1);
+      if (bankNote >= 0 && bankPad >= 0) {
+        step(0x90, bankNote, 127);
+        step(0x99, bankPad, 100);
+        step(0x89, bankPad, 0);
+        step(0x80, bankNote, 0);
+      }
+    }
     int mute = measuredButtonNote("mute");
     step(0x90, mute, 127); step(0x80, mute, 0);
     for (int pad : pads) {
@@ -1183,7 +1193,8 @@ class Helper {
   // (either SHIFT+PAD 12 opening the overlay, or any control while open).
   bool feedOverlayControl(const uint8_t* data, size_t len,
                           std::vector<std::string>& outCmds,
-                          std::vector<uint8_t>* filteredOut = nullptr) {
+                          std::vector<uint8_t>* filteredOut = nullptr,
+                          int64_t nowMsArg = 0) {
     outCmds.clear();
     auto events = parseSurfaceEvents(data, len);
     bool wasOpen = songOverlayOpen_;
@@ -1290,17 +1301,25 @@ class Helper {
               outCmds.push_back("overlay_exit b3");
             }
           } else if (note == measuredButtonNote("minus"))
-            outCmds.push_back("track_nav -1");
+            outCmds.push_back(shift ? "song_undo" : "move_selected_step -1");
           else if (note == measuredButtonNote("plus"))
-            outCmds.push_back("track_nav 1");
+            outCmds.push_back(shift ? "song_redo" : "move_selected_step 1");
           else if (note == measuredButtonNote("encoder_push"))
             outCmds.push_back("encoder_push");
           else if (note == measuredButtonNote("mute"))
             outCmds.push_back(shift ? "mute_track" : "mute_cell");
           else if (note == measuredButtonNote("play"))
             outCmds.push_back("transport_play");
-          else if (note == measuredButtonNote("stop"))
-            outCmds.push_back("transport_stop");
+          else if (note == measuredButtonNote("stop")) {
+            if (nowMsArg > 0 && lastOverlayStopMs_ > 0 &&
+                (nowMsArg - lastOverlayStopMs_) <= 600) {
+              lastOverlayStopMs_ = 0;
+              outCmds.push_back("double_stop");
+            } else {
+              lastOverlayStopMs_ = nowMsArg;
+              outCmds.push_back("transport_stop");
+            }
+          }
           else if (note == measuredButtonNote("sample")) {
             songOverlayOpen_ = false;
             outCmds.push_back("overlay_exit sample");
@@ -1355,7 +1374,7 @@ class Helper {
         else if (cc == kEncoderControl) {
           int delta = (val >= 64) ? -1 : 1;
           outCmds.push_back(
-              std::string(shift ? "shift_encoder_zoom " : "encoder_step ") +
+              std::string(shift ? "track_nav " : "encoder_step ") +
               std::to_string(delta));
         }
       }
@@ -1419,6 +1438,7 @@ class Helper {
   std::vector<Held> held_;
   int64_t lastHeartbeatMs_ = -1;
   int64_t pendingDoubleStopMs_ = -1;
+  int64_t lastOverlayStopMs_ = 0;
   struct MuteStep { int64_t dueMs; uint8_t status; int note; int vel; };
   std::vector<MuteStep> pendingMuteSteps_;
   bool shiftHeld_ = false;

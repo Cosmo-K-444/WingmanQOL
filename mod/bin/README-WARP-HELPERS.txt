@@ -4,14 +4,14 @@ Place: PC local repo E:\Antigravity\WingmanQOL\mod\bin
 No commit, push, package, install, or merge done by Muse.
 
 Helpers:
-- warp-rubberband input.wav output.wav timeFactor semitones
-  Rubber Band R3 engine, OptionEngineFiner, offline process.
+- warp-rubberband input.wav output.wav timeFactor semitones [--timemap file.txt]
+  Rubber Band R3 engine, OptionEngineFiner, offline process, setKeyFrameMap().
   Upstream https://github.com/breakfastquay/rubberband
-  Commit da48b9ac0961c3ce31b85ee3f51473e1300a86fa
+  Commit 4b373f4502b64ce33aaceb7a6b1fe6283e070715 (rebuilt 25 Dec 2026 for --timemap)
   Licence GPL version 2 or later, compatible with GPL-3.0.
   Licence file licences/RUBBERBAND-COPYING.txt
-- warp-signalsmith input.wav output.wav timeFactor semitones
-  Signalsmith Stretch, presetDefault, transpose semitones.
+- warp-signalsmith input.wav output.wav timeFactor semitones [--timemap file.txt]
+  Signalsmith Stretch, presetDefault, transpose semitones, piecewise crossfade for --timemap.
   Upstream https://github.com/Signalsmith-Audio/signalsmith-stretch
   Commit 88061fd4eda56a2353c5d65c74aa3f4ccf76f9da
   Licence MIT.

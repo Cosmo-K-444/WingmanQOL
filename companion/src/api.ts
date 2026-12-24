@@ -225,7 +225,7 @@ export const fetchDebugBlackBox = (base: string) => getJson(base, '/api/debug/bl
 export const requestSafeServiceRestart = (base: string) =>
   postJson(base, '/api/debug/restart', { confirm: true });
 
-// ---- 0.3.59 upload with progress + SMB/AFP network browsing ----
+// ---- 0.3.59 upload with progress (SMB/AFP removed in 0.3.63) ----
 
 /** Upload one file's raw bytes with progress + cancel (XMLHttpRequest,
  * since fetch cannot report upload progress). Same endpoint as
@@ -251,65 +251,3 @@ export function uploadFileWithProgress(
   });
   return { promise, abort: () => xhr.abort() };
 }
-
-export type NetworkProtocol = 'smb' | 'afp';
-
-export interface DiscoveredServer { name: string; host: string; protocol: NetworkProtocol; }
-export interface SavedNetworkServer {
-  id: string; protocol: NetworkProtocol; name: string; host: string;
-  share: string; username: string; hasPassword: boolean;
-}
-
-/** Discover SMB/AFP servers on the local network (service-side scan). */
-export async function discoverNetworkServers(base: string, protocol: NetworkProtocol): Promise<DiscoveredServer[]> {
-  const data = await getJson(base, `/api/network/discover?protocol=${encodeURIComponent(protocol)}`);
-  const servers = Array.isArray(data.servers) ? data.servers : [];
-  return servers.map((v) => {
-    const r = (v ?? {}) as Record<string, unknown>;
-    return {
-      name: typeof r.name === 'string' ? r.name : '',
-      host: typeof r.host === 'string' ? r.host : '',
-      protocol: r.protocol === 'afp' ? 'afp' as const : 'smb' as const,
-    };
-  }).filter((v) => v.host !== '');
-}
-
-export async function listNetworkServers(base: string): Promise<SavedNetworkServer[]> {
-  const data = await getJson(base, '/api/network/servers');
-  const servers = Array.isArray(data.servers) ? data.servers : [];
-  return servers.map((v) => {
-    const r = (v ?? {}) as Record<string, unknown>;
-    return {
-      id: typeof r.id === 'string' ? r.id : String(r.id ?? ''),
-      protocol: r.protocol === 'afp' ? 'afp' as const : 'smb' as const,
-      name: typeof r.name === 'string' ? r.name : '',
-      host: typeof r.host === 'string' ? r.host : '',
-      share: typeof r.share === 'string' ? r.share : '',
-      username: typeof r.username === 'string' ? r.username : '',
-      hasPassword: r.hasPassword === true,
-    };
-  }).filter((v) => v.id !== '');
-}
-
-/** Save a server on the unit. The password goes only to this endpoint;
- * it is never logged or kept in browser storage by the companion. */
-export const saveNetworkServer = (
-  base: string,
-  server: { protocol: NetworkProtocol; name: string; host: string; share: string; username: string; password: string },
-) => postJson(base, '/api/network/servers', { ...server });
-
-export const deleteNetworkServer = (base: string, id: string) =>
-  postJson(base, '/api/network/servers/delete', { id });
-
-export async function listNetworkFiles(base: string, serverId: string, path: string): Promise<UnitFileEntry[]> {
-  const data = await getJson(base,
-    `/api/network/list?serverId=${encodeURIComponent(serverId)}&path=${encodeURIComponent(path)}`);
-  return mapUnitEntries(data.entries);
-}
-
-export const networkDownloadUrl = (base: string, serverId: string, path: string): string =>
-  `${trim(base)}/api/network/download?serverId=${encodeURIComponent(serverId)}&path=${encodeURIComponent(path)}`;
-
-export const copyNetworkFileToCard = (
-  base: string, serverId: string, path: string, destPath: string, overwrite = false,
-) => postJson(base, '/api/network/copy-to-card', { serverId, path, destPath, overwrite });

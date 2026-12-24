@@ -1,4 +1,4 @@
-# WingmanQOL settings (0.3.62). Copy to WingmanQOL/settings.conf on the card.
+# WingmanQOL settings (0.3.64). Copy to WingmanQOL/settings.conf on the card.
 # Unknown keys are preserved. Bad lines are ignored, not fatal.
 
 # The one harmless Phase 0 toggle: overlay badge on/off.
@@ -82,13 +82,3 @@ helper.popup_read=false
 # Off switch: usb.fixed_mac=false, then reboot.
 usb.fixed_mac=true
 usb.dev_addr=02:57:51:4d:50:43
-
-# Saved network servers (0.3.59, Companion File page SMB/AFP
-# browsing, read-only). Written by the service when a server is
-# saved in the Companion; keys look like
-# network.server.<id>.protocol/name/host/share/username/password.
-# The password lives only in this file on the card: the service
-# never returns it through the API and never logs it. Browsing
-# needs helper binaries packaged under WingmanQOL/bin/
-# (smbclient for SMB, afpcmd for AFP); without them the File page
-# shows "binary not packaged" and manual entry still saves.

@@ -14,7 +14,6 @@
 #include "wingman/peak_cache.hpp"
 #include "wingman/remote_screen.hpp"
 #include "wingman/feedback.hpp"
-#include "wingman/network.hpp"
 #include <cstdlib>
 #include <cstring>
 #include <cmath>
@@ -3719,11 +3718,11 @@ int main() {
               "scope-c: encoder CCW turn emits encoder_step -1");
         oh.feedOverlayControl(sDown, 3, cmds);
         CHECK(oh.feedOverlayControl(encCw, 3, cmds) &&
-                  cmds.size() == 1 && cmds[0] == "shift_encoder_zoom 1",
-              "scope-c: SHIFT+encoder CW emits shift_encoder_zoom 1");
+                  cmds.size() == 1 && cmds[0] == "track_nav 1",
+              "0363: SHIFT+encoder CW emits track_nav 1");
         CHECK(oh.feedOverlayControl(encCcw, 3, cmds) &&
-                  cmds.size() == 1 && cmds[0] == "shift_encoder_zoom -1",
-              "scope-c: SHIFT+encoder CCW emits shift_encoder_zoom -1");
+                  cmds.size() == 1 && cmds[0] == "track_nav -1",
+              "0363: SHIFT+encoder CCW emits track_nav -1");
         oh.feedOverlayControl(sUp, 3, cmds);
 
         // Watcher redraw rules: new service state triggers redraw without second input,
@@ -4797,14 +4796,12 @@ int main() {
   }
 
 
-  // ---- 0.3.59 network browsing: saved servers, parsers, mDNS,
-  // copy-to-card overwrite refusal, modified field.
+  // ---- 0.3.63: file listing modified epoch (SMB/AFP removed per Item 23).
   {
-    std::string netRoot = (fs::temp_directory_path() / "wingman-test-network").string();
+    std::string netRoot = (fs::temp_directory_path() / "wingman-test-files-mod").string();
     fs::remove_all(netRoot);
     fs::create_directories(netRoot + "/WingmanQOL");
     fs::create_directories(netRoot + "/Samples");
-    writeFileAtomic(netRoot + "/Samples/existing.wav", "old-bytes");
     writeFileAtomic(netRoot + "/Samples/beat.wav", "beat");
     ServiceConfig config;
     config.cardRoot = netRoot;
@@ -4813,47 +4810,6 @@ int main() {
       size_t pos = resp.find("\r\n\r\n");
       return pos == std::string::npos ? std::string() : resp.substr(pos + 4);
     };
-    // Saved server roundtrip: password in settings.conf only.
-    std::string save = service.handleRequest(
-        "POST /api/network/servers HTTP/1.1\r\n\r\n"
-        "{\"protocol\":\"smb\",\"name\":\"NAS\",\"host\":\"192.168.1.50\","
-        "\"share\":\"Samples\",\"username\":\"kramer\","
-        "\"password\":\"s3cret-pw\"}");
-    CHECK(save.find("200") != std::string::npos &&
-              save.find("s3cret-pw") == std::string::npos &&
-              save.find("\"hasPassword\":true") != std::string::npos,
-          "0359 save server returns public shape, no password");
-    Json savedJson;
-    jsonParse(bodyOf(save), savedJson);
-    std::string serverId = savedJson.getString("id");
-    CHECK(!serverId.empty(), "0359 save server assigns id");
-    std::string list = service.handleRequest(
-        "GET /api/network/servers HTTP/1.1\r\n\r\n");
-    CHECK(list.find("s3cret-pw") == std::string::npos &&
-              list.find("\"password\"") == std::string::npos &&
-              list.find(serverId) != std::string::npos,
-          "0359 server list JSON never contains password");
-    std::string settingsText;
-    CHECK(readFile(netRoot + "/WingmanQOL/settings.conf", settingsText) &&
-              settingsText.find("network.server." + serverId +
-                                ".password=s3cret-pw") != std::string::npos,
-          "0359 password stored only in settings.conf");
-    // Re-save without password keeps the stored one, same id.
-    std::string resave = service.handleRequest(
-        "POST /api/network/servers HTTP/1.1\r\n\r\n"
-        "{\"protocol\":\"smb\",\"name\":\"NAS renamed\","
-        "\"host\":\"192.168.1.50\",\"share\":\"Samples\","
-        "\"username\":\"kramer\"}");
-    Json resaveJson;
-    jsonParse(bodyOf(resave), resaveJson);
-    network::Server stored;
-    CHECK(resaveJson.getString("id") == serverId &&
-              network::findServer(netRoot + "/WingmanQOL/settings.conf",
-                                  serverId, stored) &&
-              stored.password == "s3cret-pw" &&
-              stored.name == "NAS renamed",
-          "0359 re-save updates in place and keeps password");
-    // Modified field on card listing entries.
     std::string files = service.handleRequest(
         "GET /api/files?path=Samples HTTP/1.1\r\n\r\n");
     Json filesJson;
@@ -4865,186 +4821,11 @@ int main() {
         if (!e.has("modified") || e.getNumber("modified") <= 0)
           modifiedOk = false;
     }
-    CHECK(modifiedOk, "0359 card listing entries carry modified epoch");
-    // Copy-to-card overwrite refusal happens before server contact
-    // (no smbclient packaged here, refusal must still win).
-    ::setenv("WINGMAN_SMBCLIENT", "/nonexistent/smbclient", 1);
-    std::string copyRefused = service.handleRequest(
-        "POST /api/network/copy-to-card HTTP/1.1\r\n\r\n"
-        "{\"serverId\":\"" + serverId +
-        "\",\"path\":\"beat.wav\",\"destPath\":\"Samples/existing.wav\","
-        "\"overwrite\":false}");
-    std::string existingText;
-    readFile(netRoot + "/Samples/existing.wav", existingText);
-    CHECK(copyRefused.find("409") != std::string::npos &&
-              copyRefused.find("\"code\":\"exists\"") != std::string::npos &&
-              existingText == "old-bytes",
-          "0359 copy-to-card refuses overwrite without confirm");
-    std::string copyAutorun = service.handleRequest(
-        "POST /api/network/copy-to-card HTTP/1.1\r\n\r\n"
-        "{\"serverId\":\"" + serverId +
-        "\",\"path\":\"beat.wav\",\"destPath\":\"autorun.sh\","
-        "\"overwrite\":true}");
-    CHECK(copyAutorun.find("refused") != std::string::npos,
-          "0359 copy-to-card refuses autorun destination");
-    std::string listNoBinary = service.handleRequest(
-        "GET /api/network/list?serverId=" + serverId +
-        " HTTP/1.1\r\n\r\n");
-    CHECK(listNoBinary.find("smbclient binary not packaged") !=
-              std::string::npos,
-          "0359 missing smbclient is a plain error, not fake data");
-    ::unsetenv("WINGMAN_SMBCLIENT");
-    // Parsers.
-    auto shares = network::parseSmbShareList(
-        "Disk|Samples|Sample library\nIPC|IPC$|IPC Service\n"
-        "Disk|My Music|\n");
-    CHECK(shares.size() == 2 && shares[0].name == "Samples" &&
-              shares[1].name == "My Music" && shares[0].directory,
-          "0359 smbclient share list parses Disk shares only");
-    auto smbEntries = network::parseSmbLs(
-        "  .                                   D        0  Tue Dec 22 10:00:00 2026\n"
-        "  Kits                                D        0  Tue Dec 22 10:00:00 2026\n"
-        "  my beat.wav                         A    12345  Tue Dec 22 11:30:00 2026\n"
-        "\n\t\t1000 blocks of size 1024. 500 blocks available\n");
-    CHECK(smbEntries.size() == 2 && smbEntries[0].directory &&
-              smbEntries[1].name == "my beat.wav" &&
-              smbEntries[1].size == 12345 &&
-              smbEntries[1].modified > 0,
-          "0359 smbclient ls parses name/attrs/size/modified");
-    auto afpEntries = network::parseAfpLs(
-        "Connected to server nas\n"
-        "drwxrwxrwx      0 2026-12-22 10:00 Scanned Documents\n"
-        "-rw-r--r--  12345 2026-12-22 11:30 my beat.wav\n");
-    CHECK(afpEntries.size() == 2 && afpEntries[0].directory &&
-              afpEntries[0].name == "Scanned Documents" &&
-              afpEntries[1].size == 12345 &&
-              afpEntries[1].modified > 0,
-          "0359 afpcmd ls parses perms/size/date/name");
-    // mDNS packet: PTR + SRV + A for _smb._tcp.
-    {
-      auto dnsName = [](const std::string& dotted) {
-        std::string out;
-        size_t i = 0;
-        while (i < dotted.size()) {
-          size_t dot = dotted.find('.', i);
-          std::string label = dotted.substr(
-              i, dot == std::string::npos ? std::string::npos : dot - i);
-          out += static_cast<char>(label.size());
-          out += label;
-          if (dot == std::string::npos) break;
-          i = dot + 1;
-        }
-        out += '\0';
-        return out;
-      };
-      auto u16 = [](std::string& s, int v) {
-        s += static_cast<char>(v >> 8);
-        s += static_cast<char>(v & 0xff);
-      };
-      std::string pkt;
-      u16(pkt, 0); u16(pkt, 0x8400); u16(pkt, 0); u16(pkt, 3);
-      u16(pkt, 0); u16(pkt, 0);
-      std::string instance = dnsName("My NAS._smb._tcp.local");
-      std::string target = dnsName("nas.local");
-      pkt += dnsName("_smb._tcp.local");
-      u16(pkt, 12); u16(pkt, 1); u16(pkt, 0); u16(pkt, 120);
-      u16(pkt, static_cast<int>(instance.size()));
-      pkt += instance;
-      pkt += instance;
-      u16(pkt, 33); u16(pkt, 1); u16(pkt, 0); u16(pkt, 120);
-      u16(pkt, static_cast<int>(6 + target.size()));
-      u16(pkt, 0); u16(pkt, 0); u16(pkt, 445);
-      pkt += target;
-      pkt += target;
-      u16(pkt, 1); u16(pkt, 1); u16(pkt, 0); u16(pkt, 120);
-      u16(pkt, 4);
-      pkt += static_cast<char>(192); pkt += static_cast<char>(168);
-      pkt += static_cast<char>(1); pkt += static_cast<char>(50);
-      std::vector<network::Discovered> found;
-      network::parseMdnsPacket(pkt, "smb", found);
-      CHECK(found.size() == 1 && found[0].name == "My NAS" &&
-                found[0].host == "192.168.1.50" && found[0].port == 445,
-            "0359 mDNS PTR/SRV/A packet parses to name/host/port");
-      std::string query = network::buildMdnsQuery("_afpovertcp._tcp.local", 12);
-      CHECK(query.size() > 12 &&
-                query.find("_afpovertcp") != std::string::npos,
-            "0359 mDNS query builds for AFP service");
-    }
-    // Fake smbclient: list + copy-to-card success, auth file used,
-    // password never in argv.
-    {
-      std::string fake = netRoot + "/fake-smbclient.py";
-      writeFileAtomic(fake,
-          "#!/usr/bin/env python3\n"
-          "import re, sys\n"
-          "args = sys.argv[1:]\n"
-          "open(r'" + netRoot + "/smb-argv.txt', 'w').write(' '.join(args))\n"
-          "cmd = args[args.index('-c') + 1] if '-c' in args else ''\n"
-          "if cmd.startswith('get'):\n"
-          "    local = re.findall(r'\"([^\"]+)\"', cmd)[1]\n"
-          "    open(local, 'wb').write(b'network-bytes')\n"
-          "    print('getting file')\n"
-          "else:\n"
-          "    print('  remote beat.wav                     A       13  Tue Dec 22 11:30:00 2026')\n");
-      fs::permissions(fake, fs::perms::owner_all);
-      ::setenv("WINGMAN_SMBCLIENT", fake.c_str(), 1);
-      std::string remoteList = service.handleRequest(
-          "GET /api/network/list?serverId=" + serverId +
-          " HTTP/1.1\r\n\r\n");
-      CHECK(remoteList.find("remote beat.wav") != std::string::npos &&
-                remoteList.find("\"modified\":") != std::string::npos,
-          "0359 network list via smbclient subprocess");
-      std::string copied = service.handleRequest(
-          "POST /api/network/copy-to-card HTTP/1.1\r\n\r\n"
-          "{\"serverId\":\"" + serverId +
-          "\",\"path\":\"remote beat.wav\","
-          "\"destPath\":\"Samples/from-nas.wav\",\"overwrite\":false}");
-      std::string copiedText, argvText;
-      readFile(netRoot + "/Samples/from-nas.wav", copiedText);
-      readFile(netRoot + "/smb-argv.txt", argvText);
-      CHECK(copied.find("\"ok\":true") != std::string::npos &&
-                copiedText == "network-bytes" &&
-                argvText.find("s3cret-pw") == std::string::npos &&
-                argvText.find("-A") != std::string::npos,
-          "0359 copy-to-card via smbclient, password in auth file not argv");
-      ::unsetenv("WINGMAN_SMBCLIENT");
-    }
-    // Fake afpcmd: password on stdin, never in argv/URL.
-    {
-      std::string saveAfp = service.handleRequest(
-          "POST /api/network/servers HTTP/1.1\r\n\r\n"
-          "{\"protocol\":\"afp\",\"name\":\"Mac\",\"host\":\"mac.local\","
-          "\"share\":\"Music\",\"username\":\"kramer\","
-          "\"password\":\"afp-pw\"}");
-      Json afpJson;
-      jsonParse(bodyOf(saveAfp), afpJson);
-      std::string afpId = afpJson.getString("id");
-      std::string fake = netRoot + "/fake-afpcmd.py";
-      writeFileAtomic(fake,
-          "#!/usr/bin/env python3\n"
-          "import sys\n"
-          "open(r'" + netRoot + "/afp-argv.txt', 'w').write(' '.join(sys.argv[1:]))\n"
-          "data = sys.stdin.read()\n"
-          "open(r'" + netRoot + "/afp-stdin.txt', 'w').write(data)\n"
-          "print('-rw-r--r--     13 2026-12-22 11:30 remote beat.wav')\n");
-      fs::permissions(fake, fs::perms::owner_all);
-      ::setenv("WINGMAN_AFPCMD", fake.c_str(), 1);
-      std::string afpList = service.handleRequest(
-          "GET /api/network/list?serverId=" + afpId + " HTTP/1.1\r\n\r\n");
-      std::string afpArgv, afpStdin;
-      readFile(netRoot + "/afp-argv.txt", afpArgv);
-      readFile(netRoot + "/afp-stdin.txt", afpStdin);
-      CHECK(afpList.find("remote beat.wav") != std::string::npos &&
-                afpArgv.find("afp-pw") == std::string::npos &&
-                afpStdin.find("afp-pw") != std::string::npos,
-          "0359 AFP list via afpcmd, password on stdin not argv");
-      ::unsetenv("WINGMAN_AFPCMD");
-      std::string deleted = service.handleRequest(
-          "POST /api/network/servers/delete HTTP/1.1\r\n\r\n"
-          "{\"id\":\"" + afpId + "\"}");
-      CHECK(deleted.find(afpId) == std::string::npos,
-          "0359 delete saved server removes it");
-    }
+    CHECK(modifiedOk, "0363 card listing entries carry modified epoch");
+    std::string netGone = service.handleRequest(
+        "GET /api/network/servers HTTP/1.1\r\n\r\n");
+    CHECK(netGone.find("404") != std::string::npos,
+          "0363 SMB/AFP /api/network routes removed");
     fs::remove_all(netRoot);
   }
 
@@ -5240,18 +5021,95 @@ int main() {
           "0362 initial stock Song step gets first 70-colour palette swatch");
     Json volRes = svc62.state().applyCommand(pj62(
         "{\"type\":\"set_part_volume\",\"trackIndex\":0,\"padIdx\":0,\"partKey\":\"0:A:1\",\"volume\":0.75}"));
-    CHECK(volRes.getBool("ok", false) && fs::exists(xpjPath + ".wmqol-bak"),
-          "0362 set_part_volume patches mixable.volume and creates .wmqol-bak backup");
+    const Json* vr = volRes.find("result");
+    CHECK(volRes.getBool("ok", false) && fs::exists(xpjPath + ".wmqol-bak") &&
+              vr && vr->getBool("filePatched", false) && !vr->getBool("unitReloaded", true),
+          "0363 set_part_volume patches, verifies, backs up, and reports filePatched vs unitReloaded");
     std::string patchedXpj;
     readFile(xpjPath, patchedXpj);
     CHECK(patchedXpj.find("\"volume\":0.75") != std::string::npos &&
               patchedXpj.find("\"name\":\"SeqA\"") != std::string::npos,
           "0362 set_part_volume changes only mixable.volume span and preserves rest of .xpj");
-    Json trigRes = svc62.state().applyCommand(pj62("{\"type\":\"save_project\",\"triggerStockSave\":true}"));
+    Json trigRes = svc62.state().applyCommand(pj62("{\"type\":\"save_project\"}"));
     const Json* tr = trigRes.find("result");
     CHECK(tr && !tr->getBool("stockSaveTriggered", true) &&
-              tr->getString("stockSaveCompletionSignal") == "highlight-unverified",
-          "0362 save_project triggerStockSave stops honestly without blind encoder clicks");
+              tr->getString("stockSaveCompletionSignal") == "sidecar-only",
+          "0363 save_project is sidecar-only without dead triggerStockSave");
+    // 0.3.63: Device double Stop (Option A), PLUS/MINUS move_selected_step, SHIFT+MINUS/PLUS undo/redo.
+    {
+      wingman::helper::Config hc;
+      hc.enabled = true;
+      hc.syntheticSurface = true;
+      wingman::helper::Helper dh(hc);
+      std::vector<std::string> cmds;
+      uint8_t sDown[3] = {0x90, 49, 127}, sUp[3] = {0x80, 49, 0};
+      uint8_t open12[3] = {0x99, 48, 100};
+      uint8_t stopBtn[3] = {0x90, 81, 127};
+      uint8_t minusBtn[3] = {0x90, 55, 127}, plusBtn[3] = {0x90, 54, 127};
+      dh.feedOverlayControl(sDown, 3, cmds, nullptr, 100);
+      dh.feedOverlayControl(open12, 3, cmds, nullptr, 110);
+      dh.feedOverlayControl(sUp, 3, cmds, nullptr, 120);
+      dh.feedOverlayControl(stopBtn, 3, cmds, nullptr, 200);
+      CHECK(cmds.size() == 1 && cmds[0] == "transport_stop",
+            "0363 first STOP in Arrange emits transport_stop");
+      dh.feedOverlayControl(stopBtn, 3, cmds, nullptr, 400);
+      CHECK(cmds.size() == 1 && cmds[0] == "double_stop" && dh.songOverlayOpen(),
+            "0363 second STOP in Arrange emits double_stop and keeps Arrange open");
+      dh.feedOverlayControl(minusBtn, 3, cmds, nullptr, 500);
+      CHECK(cmds.size() == 1 && cmds[0] == "move_selected_step -1",
+            "0363 plain MINUS emits move_selected_step -1");
+      dh.feedOverlayControl(plusBtn, 3, cmds, nullptr, 600);
+      CHECK(cmds.size() == 1 && cmds[0] == "move_selected_step 1",
+            "0363 plain PLUS emits move_selected_step 1");
+      dh.feedOverlayControl(sDown, 3, cmds, nullptr, 700);
+      dh.feedOverlayControl(minusBtn, 3, cmds, nullptr, 710);
+      CHECK(cmds.size() == 1 && cmds[0] == "song_undo",
+            "0363 SHIFT+MINUS emits song_undo");
+      dh.feedOverlayControl(plusBtn, 3, cmds, nullptr, 720);
+      CHECK(cmds.size() == 1 && cmds[0] == "song_redo",
+            "0363 SHIFT+PLUS emits song_redo");
+      dh.feedOverlayControl(sUp, 3, cmds, nullptr, 730);
+    }
+    // 0.3.63: move_selected_step keeps playhead & brace on bars, song_undo/redo works.
+    {
+      svc62.state().applyCommand(pj62("{\"type\":\"add_song_step\",\"sequence\":1,\"repeats\":1}"));
+      svc62.state().applyCommand(pj62("{\"type\":\"set_song_loop\",\"braceStartBar\":0,\"braceLengthBars\":4}"));
+      Json before = svc62.state().toJson();
+      double playheadBefore = before.find("song") ? before.find("song")->getNumber("playheadBar", 0) : 0;
+      const Json* stepsB = before.find("song") ? before.find("song")->find("steps") : nullptr;
+      CHECK(stepsB && stepsB->arr.size() >= 2, "0363 song has >=2 steps for move_selected_step test");
+      Json mv = svc62.state().applyCommand(pj62("{\"type\":\"move_selected_step\",\"delta\":-1}"));
+      Json after = svc62.state().toJson();
+      double playheadAfter = after.find("song") ? after.find("song")->getNumber("playheadBar", 0) : 0;
+      double braceStart = after.find("song") ? after.find("song")->getNumber("braceStartBar", -1) : -1;
+      CHECK(mv.getBool("ok", false) && playheadAfter == playheadBefore && braceStart == 0,
+            "0363 move_selected_step leaves playhead and loop brace untouched");
+      Json ud = svc62.state().applyCommand(pj62("{\"type\":\"song_undo\"}"));
+      Json rd = svc62.state().applyCommand(pj62("{\"type\":\"song_redo\"}"));
+      CHECK(ud.getBool("ok", false) && rd.getBool("ok", false),
+            "0363 song_undo and song_redo succeed");
+    }
+    // 0.3.63: Solo clears row Mute and bpm serializes in overlay state.
+    {
+      svc62.state().applyCommand(pj62("{\"type\":\"set_part_mute\",\"partKey\":\"0:A:1\",\"muted\":true}"));
+      svc62.state().applyCommand(pj62("{\"type\":\"set_part_solo\",\"partKey\":\"0:A:1\",\"soloed\":true}"));
+      Json sj = svc62.state().toJson();
+      const Json* pm = sj.find("song") ? sj.find("song")->find("partMutes") : nullptr;
+      const Json* ps = sj.find("song") ? sj.find("song")->find("partSolos") : nullptr;
+      bool muteCleared = pm && std::find_if(pm->arr.begin(), pm->arr.end(),
+          [](const Json& j){ return j.str == "0:A:1"; }) == pm->arr.end();
+      bool soloSet = ps && std::find_if(ps->arr.begin(), ps->arr.end(),
+          [](const Json& j){ return j.str == "0:A:1"; }) != ps->arr.end();
+      CHECK(muteCleared && soloSet, "0363 Solo on clears that row Mute");
+
+      wingman::overlay::SongOverlayState ost;
+      ost.bpm = 132.5;
+      std::string ser = wingman::overlay::serializeOverlayState(ost);
+      wingman::overlay::SongOverlayState parsed;
+      CHECK(wingman::overlay::parseOverlayState(ser, parsed) &&
+                std::fabs(parsed.bpm - 132.5) < 0.01,
+            "0363 overlay state serializes and parses bpm");
+    }
     fs::remove_all(tmp62);
   }
 

@@ -1294,6 +1294,60 @@ bool patchXpjMixableVolume(const std::string& path, int trackIndex, int padIdx,
       return false;
     }
   }
+  // Item 18: re-read and verify patched mixable.volume actually persisted.
+  std::string verifyRaw;
+  if (!readFile(path, verifyRaw) || verifyRaw.empty()) {
+    err = "verification read failed after write";
+    return false;
+  }
+  std::string verifyText;
+  if (isGzip) {
+    void* zlibV = ::dlopen("libz.so.1", RTLD_LAZY);
+    if (!zlibV) zlibV = ::dlopen("libz.so", RTLD_LAZY);
+    if (!zlibV) { err = "libz.so.1 missing during verify"; return false; }
+    auto gzOpenV = reinterpret_cast<GzOpenFn>(::dlsym(zlibV, "gzopen"));
+    auto gzReadV = reinterpret_cast<GzReadFn>(::dlsym(zlibV, "gzread"));
+    auto gzCloseV = reinterpret_cast<GzCloseFn>(::dlsym(zlibV, "gzclose"));
+    if (!gzOpenV || !gzReadV || !gzCloseV) {
+      ::dlclose(zlibV); err = "libz gz symbols missing during verify"; return false;
+    }
+    void* gz = gzOpenV(path.c_str(), "rb");
+    if (!gz) { ::dlclose(zlibV); err = "gzopen verify failed"; return false; }
+    char buf[8192];
+    int n = 0;
+    while ((n = gzReadV(gz, buf, sizeof(buf))) > 0 && verifyText.size() < 32u * 1024u * 1024u) {
+      verifyText.append(buf, static_cast<size_t>(n));
+    }
+    gzCloseV(gz);
+    ::dlclose(zlibV);
+  } else {
+    verifyText = std::move(verifyRaw);
+  }
+  {
+    size_t js = verifyText.find('{');
+    if (js == std::string::npos) { err = "verify JSON missing"; return false; }
+    size_t curStart = js, ds = 0, de = 0;
+    if (findObjectMemberSpan(verifyText, curStart, "data", ds, de) && ds < verifyText.size() && verifyText[ds] == '{')
+      curStart = ds;
+    size_t ts = 0, te = 0, trs = 0, tre = 0, ps = 0, pe = 0, drs = 0, dre = 0;
+    size_t is = 0, ie = 0, ins = 0, ine = 0, ms = 0, me = 0, vs = 0, ve = 0;
+    if (!findObjectMemberSpan(verifyText, curStart, "tracks", ts, te) ||
+        !findArrayElementSpan(verifyText, ts, static_cast<size_t>(trackIndex), trs, tre) ||
+        !findObjectMemberSpan(verifyText, trs, "program", ps, pe) ||
+        !findObjectMemberSpan(verifyText, ps, "drum", drs, dre) ||
+        !findObjectMemberSpan(verifyText, drs, "instruments", is, ie) ||
+        !findArrayElementSpan(verifyText, is, static_cast<size_t>(padIdx), ins, ine) ||
+        !findObjectMemberSpan(verifyText, ins, "mixable", ms, me) ||
+        !findObjectMemberSpan(verifyText, ms, "volume", vs, ve)) {
+      err = "verify path mixable.volume missing after write";
+      return false;
+    }
+    double readBack = std::atof(verifyText.substr(vs, ve - vs).c_str());
+    if (std::fabs(readBack - volume) > 1e-4) {
+      err = "verify mismatch after write";
+      return false;
+    }
+  }
   return true;
 }
 
@@ -1499,11 +1553,13 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
         if (page == "song") {
           songOverlayView_ = "arrange";
           enterSongOverlayUnlocked();
+          // Item 14: keep Mirror on real stock framebuffer until helper acks overlay_open.
+          songOverlayConfirmed_ = false;
           writeSongOverlayStateUnlocked();
           bool sent = writeHelperTriggerForPhase3("overlay_open follow");
-          applied = true;
-          reason = sent ? "song overlay opened in Arrange view for Follow unit"
-                        : "song overlay opened in model; helper trigger write failed";
+          applied = sent;
+          reason = sent ? "overlay_open trigger sent to helper; awaiting ack before Mirror switches"
+                        : "song overlay pending in model; helper trigger write failed";
         } else if (songOverlayOpen_) {
           exitSongOverlayUnlocked();
           companionPage_ = page;
@@ -2132,11 +2188,54 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
   }
   if (name == "set_song_chain" || name == "add_song_step" ||
       name == "remove_song_step" || name == "move_song_step" ||
+      name == "move_selected_step" || name == "song_undo" || name == "song_redo" ||
       name == "update_song_step" || name == "duplicate_song_step" ||
       name == "clear_song" || name == "play_song" ||
       name == "set_song_loop" || name == "seek_song_playhead" ||
       name == "set_song_selected" || name == "set_companion_undo_history") {
     reason = kF17Reason;
+    if (name == "song_undo" || name == "song_redo") {
+      bool did = (name == "song_undo") ? undoSongUnlocked() : redoSongUnlocked();
+      modelUpdated = did;
+      result = Json::makeObject();
+      result.set("undoneOrRedone", Json::makeBool(did));
+      result.set("song", songToJsonUnlocked());
+      result.set("selectedStepId", Json::makeNumber(songSelectedStepId_));
+      hasResult = true;
+      return true;
+    }
+    if (name == "move_selected_step") {
+      int64_t delta = 0;
+      if (!intField(cmd, "delta", delta) || delta == 0) {
+        ok = false; error = "non-zero delta required"; return true;
+      }
+      auto it = std::find_if(song_.begin(), song_.end(),
+                             [&](const SongStep& s) { return s.id == songSelectedStepId_; });
+      if (it == song_.end() || song_.size() < 2) {
+        result = Json::makeObject();
+        result.set("moved", Json::makeBool(false));
+        result.set("song", songToJsonUnlocked());
+        hasResult = true;
+        return true;
+      }
+      int idx = static_cast<int>(it - song_.begin());
+      int targetIdx = idx + (delta > 0 ? 1 : -1);
+      bool moved = false;
+      if (targetIdx >= 0 && targetIdx < static_cast<int>(song_.size())) {
+        pushSongUndoSnapshotUnlocked();
+        std::swap(song_[idx], song_[targetIdx]);
+        songSelectedStepId_ = song_[targetIdx].id;
+        moved = true;
+        modelUpdated = true;
+        markSongDirtyUnlocked("move_selected_step");
+      }
+      result = Json::makeObject();
+      result.set("moved", Json::makeBool(moved));
+      result.set("selectedStepId", Json::makeNumber(songSelectedStepId_));
+      result.set("song", songToJsonUnlocked());
+      hasResult = true;
+      return true;
+    }
     if (name == "set_companion_undo_history") {
       const Json* hist = cmd.find("history");
       if (!hist || !hist->isObject()) {
@@ -2243,10 +2342,24 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
                          ? std::max(0, std::min(static_cast<int>(startBarArg), totalBars - 1))
                          : 0;
       songPlayheadBar_ = startBar;
-      songPlayheadPos_ = static_cast<double>(startBar);
+      double startFrac = 0.0;
+      if (cmd.has("startPos")) {
+        double sp = cmd.getNumber("startPos", static_cast<double>(startBar));
+        if (sp >= static_cast<double>(startBar) && sp < static_cast<double>(startBar + 1)) {
+          startFrac = sp - static_cast<double>(startBar);
+        }
+      }
+      songPlayheadPos_ = static_cast<double>(startBar) + startFrac;
       int idx = 0, stepId = song_.front().id, seqId = song_.front().sequence;
       double stepBpm = bpm_;
       resolveSongBarUnlocked(startBar, idx, stepId, seqId, stepBpm);
+      int stepStartBarVal = 0;
+      for (int i = 0; i < idx && i < static_cast<int>(song_.size()); ++i) {
+        const SequenceState* q = findSequence(song_[i].sequence);
+        stepStartBarVal += (q ? q->bars : 4) * std::max(1, song_[i].repeats);
+      }
+      int intraSixteenths = std::max(0, (startBar - stepStartBarVal) * 16 +
+                                            static_cast<int>(std::llround(startFrac * 16.0)));
       playing_ = true;
       songPlaying_ = true;
       songCurrentStepId_ = stepId;
@@ -2258,13 +2371,27 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
         MidiEvent pc; pc.kind = MidiEvent::Kind::ProgramChange;
         pc.channel = 0; pc.data1 = seqId - 1;
         bool pcSent = sendMidiUnlocked(pc, merr);
-        MidiEvent start; start.kind = MidiEvent::Kind::Start;
-        bool startSent = pcSent && sendMidiUnlocked(start, merr);
+        bool sppSent = false;
+        bool contSent = false;
+        bool startSent = false;
+        if (intraSixteenths > 0) {
+          MidiEvent spp; spp.kind = MidiEvent::Kind::SongPosition;
+          spp.data1 = intraSixteenths;
+          sppSent = pcSent && sendMidiUnlocked(spp, merr);
+          MidiEvent cont; cont.kind = MidiEvent::Kind::Continue;
+          contSent = sppSent && sendMidiUnlocked(cont, merr);
+          startSent = contSent;
+        } else {
+          MidiEvent start; start.kind = MidiEvent::Kind::Start;
+          startSent = pcSent && sendMidiUnlocked(start, merr);
+        }
         if (startSent) {
           applied = true;
           clockBpm_ = stepBpm > 0 ? stepBpm : bpm_;
           startClockUnlocked(true);
-          reason = "song playback started via ALSA MIDI Program Change + Start/24 PPQN clock sequencer";
+          reason = intraSixteenths > 0
+              ? "song playback started via ALSA MIDI Program Change + SPP + Continue (stock SPP honouring hardware-unverified)"
+              : "song playback started via ALSA MIDI Program Change + Start/24 PPQN clock sequencer";
         } else {
           songClockActive_ = false;
           reason = std::string(kF17Reason) + " (MIDI song start not sent: " +
@@ -2273,7 +2400,10 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
         result = Json::makeObject();
         result.set("firstSequence", Json::makeNumber(seqId));
         result.set("startBar", Json::makeNumber(startBar));
+        result.set("intraSeqSixteenths", Json::makeNumber(intraSixteenths));
         result.set("midiProgramChangeSent", Json::makeBool(pcSent));
+        result.set("midiSongPosSent", Json::makeBool(sppSent));
+        result.set("midiContinueSent", Json::makeBool(contSent));
         result.set("midiStartSent", Json::makeBool(startSent));
         result.set("chainSwitching",
                    Json::makeString(startSent ? "alsa-midi-clock" : "model"));
@@ -2429,6 +2559,7 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
           return true;
         }
       }
+      pushSongUndoSnapshotUnlocked();
       song_.insert(song_.begin() + static_cast<long>(at), step);
       songSelectedStepId_ = step.id;
       result = Json::makeObject();
@@ -2453,6 +2584,7 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
         error = "unknown song step";
         return true;
       }
+      pushSongUndoSnapshotUnlocked();
       size_t erasedIdx = static_cast<size_t>(it - song_.begin());
       int erasedId = it->id;
       song_.erase(it);
@@ -2481,6 +2613,7 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
         error = "unknown song step";
         return true;
       }
+      pushSongUndoSnapshotUnlocked();
       SongStep moved = *it;
       song_.erase(it);
       song_.insert(song_.begin() + static_cast<long>(toIndex), moved);
@@ -2882,6 +3015,8 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
       result.set("padIdx", Json::makeNumber(static_cast<double>(padIdx)));
       result.set("volume", Json::makeNumber(vol));
       result.set("backupPath", Json::makeString(backupPath));
+      result.set("filePatched", Json::makeBool(true));
+      result.set("unitReloaded", Json::makeBool(false));
       result.set("reloaded", Json::makeBool(false));
       result.set("warning", Json::makeString("Project file updated; reload interrupts playback and discards unsaved stock edits"));
       hasResult = true;
@@ -2914,15 +3049,23 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
       if (muted && it == partMutes_.end()) { partMutes_.push_back(pk); std::sort(partMutes_.begin(), partMutes_.end()); }
       else if (!muted && it != partMutes_.end()) partMutes_.erase(it);
       markSongDirtyUnlocked("set_part_mute");
+      applyDesiredStockMutesUnlocked();
       modelUpdated = true;
     } else if (name == "set_part_solo") {
       std::string pk = cmd.getString("partKey", "");
       if (pk.empty()) { ok = false; error = "partKey required"; return true; }
       bool soloed = cmd.getBool("soloed", true);
       auto it = std::find(partSolos_.begin(), partSolos_.end(), pk);
-      if (soloed && it == partSolos_.end()) { partSolos_.push_back(pk); std::sort(partSolos_.begin(), partSolos_.end()); }
-      else if (!soloed && it != partSolos_.end()) partSolos_.erase(it);
+      if (soloed) {
+        if (it == partSolos_.end()) { partSolos_.push_back(pk); std::sort(partSolos_.begin(), partSolos_.end()); }
+        // Locked owner decision (Items 1-4): turning Solo on clears that row's Mute.
+        auto mit = std::find(partMutes_.begin(), partMutes_.end(), pk);
+        if (mit != partMutes_.end()) partMutes_.erase(mit);
+      } else if (it != partSolos_.end()) {
+        partSolos_.erase(it);
+      }
       markSongDirtyUnlocked("set_part_solo");
+      applyDesiredStockMutesUnlocked();
       modelUpdated = true;
     } else if (name == "set_part_color") {
       std::string pk = cmd.getString("partKey", "");
@@ -2951,6 +3094,7 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
         } else if (!muted && mit != it->cellPartMutes.end()) {
           it->cellPartMutes.erase(mit);
         }
+        applyDesiredStockMutesUnlocked();
       } else {
         std::string col = cmd.getString("color", "");
         if (col.empty()) it->cellPartColors.erase(pk);

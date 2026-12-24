@@ -14,7 +14,7 @@ export type Mode = 'disconnected' | 'connected';
 /** This companion build. Shown right of "Companion" in the
  * header and compared with the unit mod version: a mismatch
  * means this tab is stale and must be hard-reloaded. */
-export const COMPANION_VERSION = '0.3.62';
+export const COMPANION_VERSION = '0.3.64';
 
 /** Last command verdict, shown in the result banner. */
 export interface LastResult extends CommandResult { at: number; }
@@ -1516,12 +1516,49 @@ export const useStore = create<Store>((set, get) => ({
   },
   setPartVolume: (trackIndex, padIdx, partKey, volume) => {
     const clamped = Math.max(0, Math.min(1, volume));
+    const prevMt = get().state.musicalTracks?.find((m) => m.trackIndex === trackIndex);
+    const prevVol = prevMt?.volumeForPad?.[padIdx];
     void get().command({ type: 'set_part_volume', trackIndex, padIdx, partKey, volume: clamped }, (s) => {
       const mt = s.musicalTracks?.find((m) => m.trackIndex === trackIndex);
       if (mt) {
         mt.volumeForPad = { ...(mt.volumeForPad ?? {}), [padIdx]: clamped };
       }
       return s;
+    }).then((res) => {
+      const r = (res ?? {}) as Record<string, unknown>;
+      const ok = r.ok === true;
+      if (!ok) {
+        // Item 18: roll back Companion knob on failure.
+        set((st) => {
+          const mts = st.state.musicalTracks?.map((m) => {
+            if (m.trackIndex !== trackIndex) return m;
+            const nextV = { ...(m.volumeForPad ?? {}) };
+            if (prevVol === undefined) delete nextV[padIdx];
+            else nextV[padIdx] = prevVol;
+            return { ...m, volumeForPad: nextV };
+          });
+          return { state: { ...st.state, musicalTracks: mts } };
+        });
+        get().note(`Volume patch failed: ${typeof r.error === 'string' ? r.error : 'write rejected'}`);
+      } else {
+        const patched = r.filePatched !== false;
+        const reloaded = r.unitReloaded === true;
+        get().note(
+          `Volume filePatched=${patched} unitReloaded=${reloaded}. Reload interrupts playback and discards unsaved stock edits.`
+        );
+      }
+    }).catch((err) => {
+      set((st) => {
+        const mts = st.state.musicalTracks?.map((m) => {
+          if (m.trackIndex !== trackIndex) return m;
+          const nextV = { ...(m.volumeForPad ?? {}) };
+          if (prevVol === undefined) delete nextV[padIdx];
+          else nextV[padIdx] = prevVol;
+          return { ...m, volumeForPad: nextV };
+        });
+        return { state: { ...st.state, musicalTracks: mts } };
+      });
+      get().note(`Volume patch failed: ${err instanceof Error ? err.message : String(err)}`);
     });
   },
   setRowLabelMode: (mode) => {

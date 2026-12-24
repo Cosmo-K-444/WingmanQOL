@@ -7,25 +7,19 @@ import {
 } from 'chonky2';
 import { logControlClick, useStore } from '../store';
 import {
-  copyNetworkFileToCard, copyUnitFile, deleteNetworkServer, deleteToTrash,
-  discoverNetworkServers, inspectKitOrSxq, listFiles, listInternalFiles,
-  listNetworkFiles, listNetworkServers, listSnapshots, listTrash, mkdirUnit,
-  moveUnitFile, networkDownloadUrl, renameUnitFile, restoreFromTrash,
-  restoreSnapshot, saveNetworkServer, uploadFileWithProgress,
-  type DiscoveredServer, type NetworkProtocol, type SavedNetworkServer,
+  copyUnitFile, deleteToTrash, inspectKitOrSxq, listFiles, listInternalFiles,
+  listSnapshots, listTrash, mkdirUnit, moveUnitFile, renameUnitFile,
+  restoreFromTrash, restoreSnapshot, uploadFileWithProgress,
   type UnitFileEntry,
 } from '../api';
 import { KitButton, KitDialog } from './kit';
 
-/** 0.3.59 File page: Chonky2 (MIT) dark explorer over the unit service.
- * Chonky2 is controlled: it draws breadcrumbs/Back/Forward/Up, search,
- * sort (name/size/Modified), list/grid, multi-select, context menu,
- * keyboard and drag-and-drop; every data change arrives here as a file
- * action and goes to the existing service APIs. SMB/AFP tabs are
- * read-only (browse, download, copy to card). */
+/** 0.3.63 File page: Chonky2 (MIT) explorer restyled to the approved mockup.
+ * Card (SD) and Internal tabs only — SMB/AFP removed completely (Item 23).
+ * Save writes WingmanQOL sidecar only (Item 17). Double-click .xpj shows
+ * an honest Load Project warning dialog (Item 16). */
 
-type Tab = 'card' | 'internal' | 'smb' | 'afp';
-type LocalRoot = 'card' | 'internal';
+type Tab = 'card' | 'internal';
 
 const KIT_EXTS = ['.xpm', '.xpj', '.xpn'];
 const AUDIO_EXTS = ['.wav', '.mp3', '.ogg', '.flac', '.m4a', '.aif', '.aiff'];
@@ -61,8 +55,6 @@ const fmtSize = (n?: number) => {
 const fmtModified = (epochSec?: number) =>
   epochSec ? new Date(epochSec * 1000).toLocaleString() : '—';
 
-// Custom actions (real defineFileAction API). Rename opens the Wingman
-// confirm dialog instead of Chonky inline rename, keeping F2.
 const InspectKitAction = defineFileAction({
   id: 'wingman_inspect_kit',
   requiresSelection: true,
@@ -88,11 +80,6 @@ const MoveDialogAction = defineFileAction({
   fileFilter: (f) => Boolean(f && !f.wingmanProtected),
   button: { name: 'Move to…', toolbar: true, contextMenu: true, group: 'Actions', icon: ChonkyIconName.cut },
 });
-const CopyToCardAction = defineFileAction({
-  id: 'wingman_copy_to_card',
-  requiresSelection: true,
-  button: { name: 'Copy to card…', toolbar: true, contextMenu: true, group: 'Actions', icon: ChonkyIconName.download },
-});
 
 interface UploadItem {
   id: number; name: string; size: number; sent: number;
@@ -109,8 +96,7 @@ type FileDialog =
   | { kind: 'restore'; id: string; originalPath: string }
   | { kind: 'restoreSnapshot'; name: string }
   | { kind: 'uploadOverwrite'; files: File[]; destDir: string; conflicts: string[] }
-  | { kind: 'copyToCard'; full: string; name: string; isDir: boolean }
-  | { kind: 'deleteServer'; server: SavedNetworkServer }
+  | { kind: 'loadProject'; full: string; name: string }
   | { kind: 'autorunWarn'; next: () => void }
   | null;
 
@@ -134,16 +120,8 @@ export function FileExplorerPanel() {
   const [inspectResult, setInspectResult] = useState<Record<string, unknown> | null>(null);
   const [dropActive, setDropActive] = useState(false);
 
-  // Network (SMB/AFP, read-only)
-  const [servers, setServers] = useState<SavedNetworkServer[]>([]);
-  const [discovered, setDiscovered] = useState<DiscoveredServer[]>([]);
-  const [discovering, setDiscovering] = useState(false);
-  const [activeServer, setActiveServer] = useState<SavedNetworkServer | null>(null);
-  const [serverForm, setServerForm] = useState({ name: '', host: '', share: '', username: '', password: '' });
-
-  // Upload queue (card/internal)
   const [uploads, setUploads] = useState<UploadItem[]>([]);
-  const uploadPending = useRef<{ id: number; file: File; destDir: string; root: LocalRoot }[]>([]);
+  const uploadPending = useRef<{ id: number; file: File; destDir: string; root: Tab }[]>([]);
   const uploadAbort = useRef(new Map<number, () => void>());
   const pathRef = useRef('');
   const uploadSeq = useRef(0);
@@ -151,27 +129,18 @@ export function FileExplorerPanel() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const refreshSeq = useRef(0);
 
-  const isNetwork = tab === 'smb' || tab === 'afp';
-  const protocol: NetworkProtocol = tab === 'afp' ? 'afp' : 'smb';
-  const localRoot: LocalRoot = tab === 'internal' ? 'internal' : 'card';
-  const browsing = !isNetwork || activeServer !== null;
-
   const openDialog = (d: FileDialog, input = '') => {
     setDialogInput(input); setDialogOverwrite(false); setDialog(d);
   };
 
-  const refresh = async (p: string, opts?: { tab?: Tab; server?: SavedNetworkServer | null }) => {
+  const refresh = async (p: string, opts?: { tab?: Tab }) => {
     const which = opts?.tab ?? tab;
-    const server = opts && 'server' in opts ? opts.server : activeServer;
     const seq = ++refreshSeq.current;
     pathRef.current = p;
     setPath(p); setError(''); setSelectedIds([]);
-    if ((which === 'smb' || which === 'afp') && !server) { setEntries([]); return; }
     setLoading(true);
     try {
-      const list = which === 'card' ? await listFiles(unitUrl, p)
-        : which === 'internal' ? await listInternalFiles(unitUrl, p)
-          : await listNetworkFiles(unitUrl, (server as SavedNetworkServer).id, p);
+      const list = which === 'card' ? await listFiles(unitUrl, p) : await listInternalFiles(unitUrl, p);
       if (seq !== refreshSeq.current) return;
       setEntries(list);
       const tr = await listTrash(unitUrl).catch(() => ({ items: [] }));
@@ -185,62 +154,51 @@ export function FileExplorerPanel() {
     }
   };
 
-  const loadServers = async () => {
-    try { setServers(await listNetworkServers(unitUrl)); }
-    catch (e) { setError(e instanceof Error ? e.message : 'server list failed'); }
-  };
-
   useEffect(() => {
-    setActiveServer(null); setDiscovered([]); setInspectResult(null);
-    setServerForm((f) => ({ ...f, password: '' }));
-    void refresh('', { tab, server: null });
-    if (tab === 'smb' || tab === 'afp') void loadServers();
+    setInspectResult(null);
+    void refresh('', { tab });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [unitUrl, tab]);
 
   const shown = useMemo(() => entries.filter((e) =>
-    isNetwork || (!e.name.startsWith('.') && e.name !== 'System' && e.name !== 'System Volume Information')),
-  [entries, isNetwork]);
+    !e.name.startsWith('.') && e.name !== 'System' && e.name !== 'System Volume Information'),
+  [entries]);
 
   const files: FileData[] = useMemo(() => shown.map((e) => {
-    const protectedDir = !isNetwork && e.directory && isProtectedSystemFolder(e.name, path);
+    const protectedDir = e.directory && isProtectedSystemFolder(e.name, path);
     return {
       id: joinPath(path, e.name),
       name: e.name,
       isDir: e.directory,
       size: e.directory ? undefined : e.size,
       modDate: e.modified ? new Date(e.modified * 1000) : undefined,
-      renamable: !isNetwork && !protectedDir,
-      draggable: !isNetwork && !protectedDir,
-      droppable: e.directory && !isNetwork && !protectedDir,
+      renamable: !protectedDir,
+      draggable: !protectedDir,
+      droppable: e.directory && !protectedDir,
       wingmanProtected: protectedDir,
     };
-  }), [shown, path, isNetwork]);
+  }), [shown, path]);
 
-  const rootLabel = tab === 'card' ? 'Card' : tab === 'internal' ? 'Internal'
-    : activeServer ? `${activeServer.name || activeServer.host}${activeServer.share ? `/${activeServer.share}` : ''}`
-      : tab.toUpperCase();
+  const rootLabel = tab === 'card' ? 'SD Card' : 'Internal';
   const folderChain: FileData[] = useMemo(() => {
-    const chain: FileData[] = [{ id: ROOT_ID, name: rootLabel, isDir: true, droppable: !isNetwork }];
+    const chain: FileData[] = [{ id: ROOT_ID, name: rootLabel, isDir: true, droppable: true }];
     let acc = '';
     for (const part of path.split('/').filter(Boolean)) {
       acc = joinPath(acc, part);
-      chain.push({ id: acc, name: part, isDir: true, droppable: !isNetwork });
+      chain.push({ id: acc, name: part, isDir: true, droppable: true });
     }
     return chain;
-  }, [path, rootLabel, isNetwork]);
+  }, [path, rootLabel]);
 
   const selectedEntries = selectedIds
     .map((id) => entries.find((e) => joinPath(path, e.name) === id))
     .filter((e): e is UnitFileEntry => Boolean(e));
   const preview = selectedEntries[0];
   const previewFull = preview ? joinPath(path, preview.name) : '';
-  const previewProtected = Boolean(preview && !isNetwork && preview.directory
-    && isProtectedSystemFolder(preview.name, path));
+  const previewProtected = Boolean(preview && preview.directory && isProtectedSystemFolder(preview.name, path));
 
   const downloadUrlFor = (full: string) => {
     const base = unitUrl.replace(/\/+$/, '');
-    if (isNetwork && activeServer) return networkDownloadUrl(unitUrl, activeServer.id, full);
     return tab === 'internal'
       ? `${base}/api/files/internal/download?path=${encodeURIComponent(full)}`
       : `${base}/api/files/download?path=${encodeURIComponent(full)}`;
@@ -251,7 +209,6 @@ export function FileExplorerPanel() {
     document.body.appendChild(a); a.click(); a.remove();
   };
 
-  // ---- upload queue ----
   const runUploadQueue = async () => {
     if (uploadRunning.current) return;
     uploadRunning.current = true;
@@ -286,7 +243,7 @@ export function FileExplorerPanel() {
   const queueUploads = (list: File[], destDir: string) => {
     const items: UploadItem[] = list.map((file) => {
       const id = ++uploadSeq.current;
-      uploadPending.current.push({ id, file, destDir, root: localRoot });
+      uploadPending.current.push({ id, file, destDir, root: tab });
       return { id, name: file.name, size: file.size, sent: 0, status: 'queued' as const };
     });
     setUploads((prev) => [...prev.filter((i) => i.status === 'queued' || i.status === 'uploading'), ...items]);
@@ -294,11 +251,20 @@ export function FileExplorerPanel() {
   };
 
   const guardAutorun = (paths: string[], next: () => void) => {
-    if (!isNetwork && paths.some((p) => touchesAutorun(p))) {
+    if (paths.some((p) => touchesAutorun(p))) {
       openDialog({ kind: 'autorunWarn', next });
       return;
     }
     next();
+  };
+
+  const cancelUpload = (id: number) => {
+    const abort = uploadAbort.current.get(id);
+    if (abort) abort();
+    else {
+      uploadPending.current = uploadPending.current.filter((j) => j.id !== id);
+      setUploads((items) => items.map((i) => i.id === id ? { ...i, status: 'cancelled' } : i));
+    }
   };
 
   useEffect(() => {
@@ -315,12 +281,12 @@ export function FileExplorerPanel() {
   }, [uploads, trash, snapshots]);
 
   const startUpload = async (list: File[], destDir: string) => {
-    if (list.length === 0 || isNetwork) return;
+    if (list.length === 0) return;
     const cleanDest = fromChonkyId(destDir);
     let existing: string[] = [];
     try {
       const listing = cleanDest === path ? entries
-        : localRoot === 'card' ? await listFiles(unitUrl, cleanDest) : await listInternalFiles(unitUrl, cleanDest);
+        : tab === 'card' ? await listFiles(unitUrl, cleanDest) : await listInternalFiles(unitUrl, cleanDest);
       existing = listing.map((e) => e.name);
     } catch { existing = []; }
     const conflicts = list.map((f) => f.name).filter((n) => existing.includes(n));
@@ -331,16 +297,6 @@ export function FileExplorerPanel() {
     guardAutorun([cleanDest, ...list.map((f) => joinPath(cleanDest, f.name))], proceed);
   };
 
-  const cancelUpload = (id: number) => {
-    const abort = uploadAbort.current.get(id);
-    if (abort) abort();
-    else {
-      uploadPending.current = uploadPending.current.filter((j) => j.id !== id);
-      setUploads((items) => items.map((i) => i.id === id ? { ...i, status: 'cancelled' } : i));
-    }
-  };
-
-  // ---- batch helpers ----
   const runBatch = async (label: string, ops: (() => Promise<unknown>)[]) => {
     const failures: string[] = [];
     for (const op of ops) {
@@ -362,11 +318,10 @@ export function FileExplorerPanel() {
 
   const inspectKit = (full: string) => {
     logControlClick('file-inspect-kit', 'dfos');
-    void inspectKitOrSxq(unitUrl, localRoot, full).then(setInspectResult)
+    void inspectKitOrSxq(unitUrl, tab, full).then(setInspectResult)
       .catch((e) => setError(e instanceof Error ? e.message : 'inspect failed'));
   };
 
-  // ---- Chonky action handler (real ids/payloads per chonky2 types) ----
   const handleFileAction = ((data: {
     id: string;
     payload?: Record<string, unknown>;
@@ -380,15 +335,21 @@ export function FileExplorerPanel() {
           ?? (payload.files as FileData[] | undefined)?.[0];
         if (!target) return;
         const tid = fromChonkyId(target.id);
-        if (target.isDir) void refresh(tid);
-        else setSelectedIds([tid]);
+        if (target.isDir) {
+          void refresh(tid);
+        } else {
+          setSelectedIds([tid]);
+          // Item 16: double-click .xpj shows warning dialog (Load Project / Cancel).
+          if (extOf(target.name) === '.xpj') {
+            openDialog({ kind: 'loadProject', full: tid, name: target.name });
+          }
+        }
         return;
       }
       case ChonkyActions.ChangeSelection.id:
         setSelectedIds([...(payload.selection as Set<string>)].map(fromChonkyId).filter(Boolean));
         return;
       case ChonkyActions.MoveFiles.id: {
-        if (isNetwork) return;
         const destDir = fromChonkyId((payload.destination as FileData).id);
         const items = (payload.files as FileData[]).map((f) => ({ full: fromChonkyId(f.id), name: f.name }));
         if (items.some((i) => joinPath(destDir, i.name) === i.full)) return;
@@ -396,14 +357,13 @@ export function FileExplorerPanel() {
         return;
       }
       case ChonkyActions.CopyFilesTo.id: {
-        if (isNetwork) return;
         const destDir = fromChonkyId((payload.destination as FileData).id);
         const items = (payload.files as FileData[]).map((f) => ({ full: fromChonkyId(f.id), name: f.name }));
         openDialog({ kind: 'batchCopy', items, destDir });
         return;
       }
       case ChonkyActions.DropFiles.id:
-        if (!isNetwork) void startUpload(payload.files as File[], fromChonkyId((payload.destination as FileData).id));
+        void startUpload(payload.files as File[], fromChonkyId((payload.destination as FileData).id));
         return;
       case ChonkyActions.UploadFiles.id:
         fileInputRef.current?.click();
@@ -413,10 +373,10 @@ export function FileExplorerPanel() {
         return;
       case ChonkyActions.DownloadFiles.id:
         selected.filter((f) => !f.isDir).forEach((f) => triggerDownload(f.id));
-        if (selected.some((f) => f.isDir)) setError('Folders cannot be downloaded; select files, or copy the folder to card first.');
+        if (selected.some((f) => f.isDir)) setError('Folders cannot be downloaded; select individual files.');
         return;
       case ChonkyActions.DeleteFiles.id:
-        if (!isNetwork) trashItems(selected.map((f) => ({ full: f.id, name: f.name, isDir: Boolean(f.isDir) })));
+        trashItems(selected.map((f) => ({ full: f.id, name: f.name, isDir: Boolean(f.isDir) })));
         return;
       case InspectKitAction.id:
         if (selected[0]) inspectKit(selected[0].id);
@@ -432,24 +392,17 @@ export function FileExplorerPanel() {
       case MoveDialogAction.id:
         if (selected[0]) openDialog({ kind: 'move', full: selected[0].id, name: selected[0].name }, selected[0].id);
         return;
-      case CopyToCardAction.id:
-        if (selected[0]) openDialog(
-          { kind: 'copyToCard', full: selected[0].id, name: selected[0].name, isDir: Boolean(selected[0].isDir) },
-          selected[0].name);
-        return;
       default:
-        return; // selection/sort/view/search/history handled by Chonky itself
+        return;
     }
   }) as FileActionHandler;
 
-  const fileActions = isNetwork
-    ? [ChonkyActions.DownloadFiles, CopyToCardAction]
-    : [
-      ChonkyActions.CreateFolder, ChonkyActions.UploadFiles, ChonkyActions.DownloadFiles,
-      ChonkyActions.CopyFiles, ChonkyActions.CutFiles, ChonkyActions.PasteFiles,
-      ChonkyActions.DeleteFiles, RenameDialogAction, CopyDialogAction, MoveDialogAction,
-      InspectKitAction,
-    ];
+  const fileActions = [
+    ChonkyActions.CreateFolder, ChonkyActions.UploadFiles, ChonkyActions.DownloadFiles,
+    ChonkyActions.CopyFiles, ChonkyActions.CutFiles, ChonkyActions.PasteFiles,
+    ChonkyActions.DeleteFiles, RenameDialogAction, CopyDialogAction, MoveDialogAction,
+    InspectKitAction,
+  ];
 
   const confirmDialog = () => {
     const d = dialog;
@@ -459,10 +412,21 @@ export function FileExplorerPanel() {
       case 'autorunWarn':
         d.next();
         return;
+      case 'loadProject':
+        logControlClick('file-load-project', 'sampqol');
+        void command({ type: 'load_project', path: d.full }, (s) => s).then((res) => {
+          const r = (res ?? {}) as Record<string, unknown>;
+          if (r.ok === false) {
+            setError(typeof r.error === 'string' ? r.error : 'Load Project failed.');
+          } else {
+            note(`Bound Companion & sidecar to "${d.name}". Stock MPC Sample must still open the project directly (no internal stock load call proven).`);
+          }
+        });
+        return;
       case 'trash':
         logControlClick('file-trash', 'dfos');
         guardAutorun(d.items.map((i) => i.full), () => {
-          void runBatch('Move to Trash', d.items.map((i) => () => deleteToTrash(unitUrl, localRoot, i.full)));
+          void runBatch('Move to Trash', d.items.map((i) => () => deleteToTrash(unitUrl, tab, i.full)));
         });
         return;
       case 'rename': {
@@ -471,7 +435,7 @@ export function FileExplorerPanel() {
         const parent = d.full.includes('/') ? d.full.slice(0, d.full.lastIndexOf('/')) : '';
         logControlClick('file-rename', 'dfos');
         guardAutorun([d.full, joinPath(parent, next)], () => {
-          void renameUnitFile(unitUrl, localRoot, d.full, next).then(() => void refresh(path))
+          void renameUnitFile(unitUrl, tab, d.full, next).then(() => void refresh(path))
             .catch((e) => setError(e instanceof Error ? e.message : 'rename failed'));
         });
         return;
@@ -483,8 +447,8 @@ export function FileExplorerPanel() {
         logControlClick(d.kind === 'copy' ? 'file-copy' : 'file-move', 'dfos');
         guardAutorun([d.full, dst], () => {
           const op = d.kind === 'copy'
-            ? copyUnitFile(unitUrl, localRoot, d.full, dst, dialogOverwrite)
-            : moveUnitFile(unitUrl, localRoot, d.full, dst, dialogOverwrite);
+            ? copyUnitFile(unitUrl, tab, d.full, dst, dialogOverwrite)
+            : moveUnitFile(unitUrl, tab, d.full, dst, dialogOverwrite);
           void op.then(() => void refresh(path))
             .catch((e) => setError(e instanceof Error ? e.message : `${d.kind} failed`));
         });
@@ -496,8 +460,8 @@ export function FileExplorerPanel() {
         logControlClick(move ? 'file-drag-move' : 'file-paste-copy', 'dfos');
         guardAutorun([...d.items.map((i) => i.full), ...d.items.map((i) => joinPath(d.destDir, i.name))], () => {
           void runBatch(move ? 'Move' : 'Copy', d.items.map((i) => () => move
-            ? moveUnitFile(unitUrl, localRoot, i.full, joinPath(d.destDir, i.name), dialogOverwrite)
-            : copyUnitFile(unitUrl, localRoot, i.full, joinPath(d.destDir, i.name), dialogOverwrite)));
+            ? moveUnitFile(unitUrl, tab, i.full, joinPath(d.destDir, i.name), dialogOverwrite)
+            : copyUnitFile(unitUrl, tab, i.full, joinPath(d.destDir, i.name), dialogOverwrite)));
         });
         return;
       }
@@ -505,7 +469,7 @@ export function FileExplorerPanel() {
         const name = dialogInput.trim();
         if (!name) return;
         logControlClick('file-mkdir', 'dfos');
-        void mkdirUnit(unitUrl, localRoot, joinPath(path, name)).then(() => void refresh(path))
+        void mkdirUnit(unitUrl, tab, joinPath(path, name)).then(() => void refresh(path))
           .catch((e) => setError(e instanceof Error ? e.message : 'mkdir failed'));
         return;
       }
@@ -523,22 +487,6 @@ export function FileExplorerPanel() {
       case 'uploadOverwrite':
         queueUploads(d.files, d.destDir);
         return;
-      case 'copyToCard': {
-        if (!activeServer) return;
-        const destPath = dialogInput.trim();
-        if (!destPath) return;
-        logControlClick('file-network-copy-to-card', 'dfos');
-        void copyNetworkFileToCard(unitUrl, activeServer.id, d.full, destPath, dialogOverwrite)
-          .then(() => note(`Copied ${d.name} to card: ${destPath}`))
-          .catch((e) => setError(e instanceof Error ? e.message : 'copy to card failed'));
-        return;
-      }
-      case 'deleteServer':
-        void deleteNetworkServer(unitUrl, d.server.id).then(() => {
-          if (activeServer?.id === d.server.id) { setActiveServer(null); void refresh('', { server: null }); }
-          void loadServers();
-        }).catch((e) => setError(e instanceof Error ? e.message : 'delete server failed'));
-        return;
       default:
         return;
     }
@@ -555,53 +503,47 @@ export function FileExplorerPanel() {
                   : dialog.kind === 'restore' ? `Restore "${dialog.originalPath}" from Trash?`
                     : dialog.kind === 'restoreSnapshot' ? `Restore snapshot "${dialog.name}"?`
                       : dialog.kind === 'uploadOverwrite' ? 'Overwrite existing file(s)?'
-                        : dialog.kind === 'copyToCard' ? `Copy "${dialog.name}" to card path`
-                          : dialog.kind === 'deleteServer' ? `Delete saved server "${dialog.server.name || dialog.server.host}"?`
-                            : dialog.kind === 'autorunWarn' ? 'Modifying autorun can break WingmanQOL boot. Continue?'
-                              : '';
-
-  const discover = async () => {
-    setDiscovering(true); setError('');
-    try { setDiscovered(await discoverNetworkServers(unitUrl, protocol)); }
-    catch (e) { setError(e instanceof Error ? e.message : 'discover failed'); }
-    finally { setDiscovering(false); }
-  };
-
-  const saveServer = async () => {
-    const form = serverForm;
-    setServerForm((f) => ({ ...f, password: '' })); // password leaves the form at once
-    try {
-      await saveNetworkServer(unitUrl, { protocol, ...form });
-      note(`Saved ${protocol.toUpperCase()} server ${form.name || form.host}.`);
-      await loadServers();
-    } catch (e) { setError(e instanceof Error ? e.message : 'save server failed'); }
-  };
-
-  const connectServer = (server: SavedNetworkServer) => {
-    setActiveServer(server); setInspectResult(null);
-    void refresh('', { server });
-  };
-
-  const tabServers = servers.filter((s) => s.protocol === protocol);
+                        : dialog.kind === 'loadProject' ? `Load Project "${dialog.name}"?`
+                          : dialog.kind === 'autorunWarn' ? 'Modifying autorun can break WingmanQOL boot. Continue?'
+                            : '';
 
   return (
     <DndProvider backend={HTML5Backend}>
     <section className="panel file-explorer" aria-label="File">
       <div className="panel-head"><h2>File</h2></div>
 
-      <div className="row wrap">
-        {(['card', 'internal', 'smb', 'afp'] as Tab[]).map((t) => (
-          <button key={t} type="button" className={`src-sampqol toggle${tab === t ? ' on' : ''}`}
-            onClick={() => setTab(t)}>
-            {t === 'card' ? 'Card' : t === 'internal' ? 'Internal' : t.toUpperCase()}
+      <div className="file-explorer-tabs">
+        {(['card', 'internal'] as Tab[]).map((t) => (
+          <button
+            key={t}
+            type="button"
+            className={`file-tab-btn${tab === t ? ' active' : ''}`}
+            onClick={() => setTab(t)}
+          >
+            {t === 'card' ? 'SD Card' : 'Internal'}
           </button>
         ))}
-        {!isNetwork && (
-          <button type="button" className="src-dfos" onClick={() => fileInputRef.current?.click()}>Upload…</button>
-        )}
-        <button type="button" className="src-sampqol"
-          onClick={() => { logControlClick('file-save-project', 'sampqol'); void command({ type: 'save_project' }, (s) => s); }}>
-          Save Project (stock + sidecar)</button>
+        <button type="button" className="file-action-btn-blue" onClick={() => fileInputRef.current?.click()}>
+          Upload…
+        </button>
+        <button
+          type="button"
+          className="file-action-btn-orange"
+          title="Saves WingmanQOL sidecar data only. Save the stock project from the MPC Sample."
+          onClick={() => {
+            logControlClick('file-save-sidecar', 'sampqol');
+            void command({ type: 'save_project' }, (s) => s).then((res) => {
+              const r = (res ?? {}) as Record<string, unknown>;
+              if (r.ok === false) {
+                setError(typeof r.error === 'string' ? r.error : 'Sidecar save failed.');
+              } else {
+                note('Sidecar saved only — stock MPC Sample project was not saved.');
+              }
+            });
+          }}
+        >
+          Save Sidecar
+        </button>
         <input ref={fileInputRef} type="file" multiple hidden aria-label="Upload files"
           onChange={(e) => {
             const list = e.target.files ? [...e.target.files] : [];
@@ -610,161 +552,101 @@ export function FileExplorerPanel() {
           }} />
       </div>
 
-      {isNetwork && (
-        <div className="file-explorer-network">
-          <div className="row wrap">
-            <button type="button" className="src-dfos" disabled={discovering} onClick={() => void discover()}>
-              {discovering ? 'Discovering…' : `Discover ${tab.toUpperCase()} servers`}</button>
-            {activeServer && (
-              <>
-                <span className="muted">Connected (read-only): {activeServer.name || activeServer.host}
-                  {activeServer.share ? ` / ${activeServer.share}` : ''}</span>
-                <button type="button" className="src-dfos" onClick={() => {
-                  setActiveServer(null); void refresh('', { server: null });
-                }}>Disconnect</button>
-              </>
-            )}
-          </div>
-          {discovered.length > 0 && (
-            <ul className="file-list">
-              {discovered.map((s) => (
-                <li key={`${s.host}-${s.name}`} className="row wrap">
-                  <span>{s.name || s.host} <small className="muted">{s.host}</small></span>
-                  <button type="button" className="src-dfos" onClick={() =>
-                    setServerForm((f) => ({ ...f, name: s.name || f.name, host: s.host }))}>Use</button>
-                </li>
-              ))}
-            </ul>
-          )}
-          <form className="file-explorer-server-form" onSubmit={(e) => { e.preventDefault(); void saveServer(); }}>
-            <input value={serverForm.name} placeholder="Name" aria-label="Server name"
-              onChange={(e) => setServerForm({ ...serverForm, name: e.target.value })} />
-            <input value={serverForm.host} placeholder="Host (name or IP)" aria-label="Server host" required
-              onChange={(e) => setServerForm({ ...serverForm, host: e.target.value })} />
-            <input value={serverForm.share} placeholder={tab === 'smb' ? 'Share' : 'Volume'} aria-label="Share or volume"
-              onChange={(e) => setServerForm({ ...serverForm, share: e.target.value })} />
-            <input value={serverForm.username} placeholder="Username" aria-label="Username" autoComplete="off"
-              onChange={(e) => setServerForm({ ...serverForm, username: e.target.value })} />
-            <input type="password" value={serverForm.password} placeholder="Password" aria-label="Password"
-              autoComplete="new-password"
-              onChange={(e) => setServerForm({ ...serverForm, password: e.target.value })} />
-            <button type="submit" className="src-dfos" disabled={!serverForm.host.trim()}>Save server</button>
-          </form>
-          {tabServers.length > 0 && (
-            <ul className="file-list">
-              {tabServers.map((s) => (
-                <li key={s.id} className="row wrap">
-                  <span>{s.name || s.host} <small className="muted">
-                    {s.host}{s.share ? `/${s.share}` : ''}{s.username ? ` · ${s.username}` : ''}
-                    {s.hasPassword ? ' · password saved' : ' · no password'}</small></span>
-                  <button type="button" className="src-sampqol" onClick={() => connectServer(s)}>Connect</button>
-                  <button type="button" className="src-dfos danger"
-                    onClick={() => openDialog({ kind: 'deleteServer', server: s })}>Delete saved server</button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
-
       {error && <p className="muted file-explorer-error" role="alert">{error}</p>}
 
-      {browsing && (
-        <>
-          {!isNetwork && (
-            <div className={`file-explorer-dropzone${dropActive ? ' active' : ''}`}
-              onDragOver={(e) => { e.preventDefault(); setDropActive(true); }}
-              onDragLeave={() => setDropActive(false)}
-              onDrop={(e) => {
-                e.preventDefault(); setDropActive(false);
-                void startUpload([...e.dataTransfer.files], path);
-              }}>
-              Drop files here
-            </div>
-          )}
-          <div className="file-explorer-main">
-            <div className="file-explorer-browser">
-              <FullFileBrowser
-                key={`${tab}-${activeServer?.id ?? ''}`}
-                files={files}
-                folderChain={folderChain}
-                fileActions={fileActions}
-                onFileAction={handleFileAction}
-                darkMode
-                loading={loading}
-                disableDragAndDrop={isNetwork}
-                disableDragAndDropProvider={true}
-                defaultFileViewActionId={ChonkyActions.EnableListView.id}
-                defaultSortActionId={ChonkyActions.SortFilesByName.id}
-                i18n={{
-                  messages: {
-                    'chonky.fileList.dateColumn': 'Modified',
-                    [`chonky.actions.${ChonkyActions.DeleteFiles.id}.button.name`]: 'Move to Trash',
-                  },
-                }}
-              />
-            </div>
-            <aside className="file-explorer-preview" aria-label="Selected file">
-              {preview ? (
-                <>
-                  <h3>{preview.name}</h3>
-                  <dl>
-                    <div><dt>Path</dt><dd><code>{previewFull}</code></dd></div>
-                    <div><dt>Type</dt><dd>{preview.directory ? 'Folder' : (extOf(preview.name) || 'File')}</dd></div>
-                    <div><dt>Size</dt><dd>{preview.directory ? '—' : fmtSize(preview.size)}</dd></div>
-                    <div><dt>Modified</dt><dd>{fmtModified(preview.modified)}</dd></div>
-                    {selectedEntries.length > 1 && (
-                      <div><dt>Selected</dt><dd>{selectedEntries.length} items</dd></div>
-                    )}
-                  </dl>
-                  {!preview.directory && AUDIO_EXTS.includes(extOf(preview.name)) && (
-                    <audio key={previewFull} controls preload="none" src={downloadUrlFor(previewFull)} />
-                  )}
-                  <div className="file-explorer-preview-actions">
-                    {!preview.directory && (
-                      <a href={downloadUrlFor(previewFull)} download>Download</a>
-                    )}
-                    {isNetwork ? (
-                      <button type="button" className="src-dfos" onClick={() =>
-                        openDialog({ kind: 'copyToCard', full: previewFull, name: preview.name, isDir: preview.directory },
-                          preview.name)}>Copy to card…</button>
-                    ) : (
-                      <>
-                        {!previewProtected && (
-                          <>
-                            <button type="button" className="src-dfos" onClick={() =>
-                              openDialog({ kind: 'rename', full: previewFull, name: preview.name, isDir: preview.directory },
-                                preview.name)}>Rename…</button>
-                            <button type="button" className="src-dfos" onClick={() =>
-                              openDialog({ kind: 'copy', full: previewFull, name: preview.name }, `${previewFull}.copy`)}>Copy…</button>
-                            <button type="button" className="src-dfos" onClick={() =>
-                              openDialog({ kind: 'move', full: previewFull, name: preview.name }, previewFull)}>Move…</button>
-                            <button type="button" className="src-dfos danger" onClick={() =>
-                              trashItems(selectedEntries.map((e) => ({
-                                full: joinPath(path, e.name), name: e.name, isDir: e.directory,
-                              })))}>Trash{selectedEntries.length > 1 ? ` (${selectedEntries.length})` : ''}</button>
-                          </>
-                        )}
-                        {previewProtected && <p className="muted">Protected system folder: cannot rename, move, copy or trash.</p>}
-                        {!preview.directory && KIT_EXTS.includes(extOf(preview.name)) && (
-                          <button type="button" className="src-dfos" onClick={() => inspectKit(previewFull)}>Inspect Kit</button>
-                        )}
-                      </>
-                    )}
-                  </div>
-                  {inspectResult && (
-                    <pre className="file-explorer-inspect">{JSON.stringify(inspectResult, null, 1).slice(0, 4000)}</pre>
-                  )}
-                </>
-              ) : (
-                null
+      <div
+        className={`file-explorer-dropzone${dropActive ? ' active' : ''}`}
+        onDragOver={(e) => { e.preventDefault(); setDropActive(true); }}
+        onDragLeave={() => setDropActive(false)}
+        onDrop={(e) => {
+          e.preventDefault(); setDropActive(false);
+          void startUpload([...e.dataTransfer.files], path);
+        }}
+      >
+        Drop files here to upload to {rootLabel}{path ? `/${path}` : ''}
+      </div>
+
+      <div className="file-explorer-main">
+        <div className="file-explorer-browser">
+          <FullFileBrowser
+            key={tab}
+            files={files}
+            folderChain={folderChain}
+            fileActions={fileActions}
+            onFileAction={handleFileAction}
+            darkMode
+            loading={loading}
+            disableDragAndDrop={false}
+            disableDragAndDropProvider={true}
+            defaultFileViewActionId={ChonkyActions.EnableListView.id}
+            defaultSortActionId={ChonkyActions.SortFilesByName.id}
+            i18n={{
+              messages: {
+                'chonky.fileList.dateColumn': 'Modified',
+                [`chonky.actions.${ChonkyActions.DeleteFiles.id}.button.name`]: 'Move to Trash',
+              },
+            }}
+          />
+        </div>
+        <aside className="file-explorer-preview" aria-label="Selected file">
+          {preview ? (
+            <>
+              <h3>{preview.name}</h3>
+              <dl>
+                <div><dt>Path</dt><dd><code>{previewFull}</code></dd></div>
+                <div><dt>Type</dt><dd>{preview.directory ? 'Folder' : (extOf(preview.name) || 'File')}</dd></div>
+                <div><dt>Size</dt><dd>{preview.directory ? '—' : fmtSize(preview.size)}</dd></div>
+                <div><dt>Modified</dt><dd>{fmtModified(preview.modified)}</dd></div>
+                {selectedEntries.length > 1 && (
+                  <div><dt>Selected</dt><dd>{selectedEntries.length} items</dd></div>
+                )}
+              </dl>
+              {!preview.directory && AUDIO_EXTS.includes(extOf(preview.name)) && (
+                <audio key={previewFull} controls preload="none" src={downloadUrlFor(previewFull)} />
               )}
-            </aside>
-          </div>
-        </>
-      )}
+              <div className="file-explorer-preview-actions">
+                {!preview.directory && (
+                  <a href={downloadUrlFor(previewFull)} download>Download</a>
+                )}
+                {!previewProtected && (
+                  <>
+                    <button type="button" className="file-action-btn-blue" onClick={() =>
+                      openDialog({ kind: 'rename', full: previewFull, name: preview.name, isDir: preview.directory },
+                        preview.name)}>Rename…</button>
+                    <button type="button" className="file-action-btn-blue" onClick={() =>
+                      openDialog({ kind: 'copy', full: previewFull, name: preview.name }, `${previewFull}.copy`)}>Copy…</button>
+                    <button type="button" className="file-action-btn-blue" onClick={() =>
+                      openDialog({ kind: 'move', full: previewFull, name: preview.name }, previewFull)}>Move…</button>
+                    <button type="button" className="file-tab-btn active" onClick={() =>
+                      trashItems(selectedEntries.map((e) => ({
+                        full: joinPath(path, e.name), name: e.name, isDir: e.directory,
+                      })))}>Trash{selectedEntries.length > 1 ? ` (${selectedEntries.length})` : ''}</button>
+                  </>
+                )}
+                {previewProtected && <p className="muted">Protected system folder: cannot rename, move, copy or trash.</p>}
+                {!preview.directory && KIT_EXTS.includes(extOf(preview.name)) && (
+                  <button type="button" className="file-action-btn-orange" onClick={() => inspectKit(previewFull)}>Inspect Kit</button>
+                )}
+              </div>
+              {inspectResult && (
+                <pre className="file-explorer-inspect">{JSON.stringify(inspectResult, null, 1).slice(0, 4000)}</pre>
+              )}
+            </>
+          ) : (
+            <p className="muted" style={{ color: '#4b473f', margin: 0 }}>
+              Select a file to inspect, download, rename, move, copy, or trash.
+            </p>
+          )}
+        </aside>
+      </div>
 
       <KitDialog open={Boolean(dialog)} title={dialogTitle} onClose={() => setDialog(null)}>
+        {dialog?.kind === 'loadProject' && (
+          <p className="muted">
+            Double-clicked <code>{dialog.full}</code>. This binds Companion and its sidecar to that project file.
+            No direct internal stock load call is proven on firmware 1.4.0.8, so open the project on the MPC Sample itself too.
+          </p>
+        )}
         {dialog?.kind === 'trash' && (
           <p className="muted">{dialog.items.map((i) => i.full).join(', ')} — moved to Trash, restore anytime.</p>
         )}
@@ -775,14 +657,13 @@ export function FileExplorerPanel() {
         {(dialog?.kind === 'batchMove' || dialog?.kind === 'batchCopy') && (
           <p className="muted">{dialog.items.map((i) => i.name).join(', ')} → {dialog.destDir || rootLabel}</p>
         )}
-        {(dialog?.kind === 'rename' || dialog?.kind === 'copy' || dialog?.kind === 'move'
-          || dialog?.kind === 'mkdir' || dialog?.kind === 'copyToCard') && (
+        {(dialog?.kind === 'rename' || dialog?.kind === 'copy' || dialog?.kind === 'move' || dialog?.kind === 'mkdir') && (
           <input type="text" autoFocus value={dialogInput}
             onChange={(e) => setDialogInput(e.target.value)}
             style={{ width: '100%', marginTop: 8 }} />
         )}
         {(dialog?.kind === 'copy' || dialog?.kind === 'move' || dialog?.kind === 'batchCopy'
-          || dialog?.kind === 'batchMove' || dialog?.kind === 'restore' || dialog?.kind === 'copyToCard') && (
+          || dialog?.kind === 'batchMove' || dialog?.kind === 'restore') && (
           <label className="inline" style={{ marginTop: 8 }}>
             <input type="checkbox" checked={dialogOverwrite}
               onChange={(e) => setDialogOverwrite(e.target.checked)} />
@@ -792,14 +673,14 @@ export function FileExplorerPanel() {
         <div className="row" style={{ justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
           <KitButton variant="normal" onClick={() => setDialog(null)}>Cancel</KitButton>
           <KitButton
-            variant={dialog?.kind === 'trash' || dialog?.kind === 'deleteServer' || dialog?.kind === 'autorunWarn' ? 'danger' : 'primary'}
+            variant={dialog?.kind === 'trash' || dialog?.kind === 'autorunWarn' ? 'danger' : 'primary'}
             disabled={(dialog?.kind === 'rename' && (!dialogInput.trim() || dialogInput.trim() === dialog.name))
               || ((dialog?.kind === 'copy' || dialog?.kind === 'move') && (!dialogInput.trim() || dialogInput.trim() === dialog.full))
-              || (dialog?.kind === 'mkdir' && !dialogInput.trim())
-              || (dialog?.kind === 'copyToCard' && !dialogInput.trim())}
+              || (dialog?.kind === 'mkdir' && !dialogInput.trim())}
             onClick={confirmDialog}
           >
             {dialog?.kind === 'autorunWarn' ? 'Continue'
+              : dialog?.kind === 'loadProject' ? 'Load Project'
               : dialog?.kind === 'trash' ? 'Move to Trash'
               : dialog?.kind === 'rename' ? 'Rename'
                 : dialog?.kind === 'copy' || dialog?.kind === 'batchCopy' ? 'Copy'
@@ -807,9 +688,7 @@ export function FileExplorerPanel() {
                     : dialog?.kind === 'mkdir' ? 'Create folder'
                       : dialog?.kind === 'restore' ? 'Restore'
                         : dialog?.kind === 'restoreSnapshot' ? 'Restore snapshot'
-                          : dialog?.kind === 'uploadOverwrite' ? 'Overwrite and upload'
-                            : dialog?.kind === 'copyToCard' ? 'Copy to card'
-                              : 'Delete saved server'}
+                          : 'Overwrite and upload'}
           </KitButton>
         </div>
       </KitDialog>

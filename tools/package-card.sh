@@ -39,7 +39,7 @@ cp "$ROOT/mod/assets/splash-frames/"frame-*.png "$OUT/WingmanQOL/splash-frames/"
 if [ -d "$ROOT/mod/bin" ]; then
   mkdir -p "$OUT/WingmanQOL/bin"
   cp -R "$ROOT/mod/bin/." "$OUT/WingmanQOL/bin/"
-  for _hb in smbclient afpcmd afpsld warp-rubberband warp-signalsmith; do
+  for _hb in warp-rubberband warp-signalsmith; do
     if [ -f "$OUT/WingmanQOL/bin/$_hb" ]; then chmod 0755 "$OUT/WingmanQOL/bin/$_hb"; fi
   done
 fi
@@ -49,7 +49,16 @@ fi
 chmod 0755 "$OUT/autorun.sh" "$OUT/WingmanQOL/wingman-service" \
   "$OUT/WingmanQOL/scripts/supervisor.sh" "$OUT/WingmanQOL/scripts/supervisor-lib.sh" \
   "$OUT/WingmanQOL/scripts/usb-gadget.sh"
-# Item 52: ensure LF line endings on card text files
+# Temp decoy asset ships only when an independently created valid
+# empty stock project exists; never package a third-party decoy.
+if [ -f "$ROOT/mod/assets/wingman-decoy.xpj" ]; then cp "$ROOT/mod/assets/wingman-decoy.xpj" "$OUT/WingmanQOL/wingman-decoy.xpj"; fi
+if [ -d "$ROOT/companion/dist" ]; then cp -R "$ROOT/companion/dist/." "$OUT/WingmanQOL/companion/"; fi
+cp "$ROOT/mod/config/settings.conf.example" "$OUT/WingmanQOL/settings.conf"
+cp "$ROOT/mod/config/supervisor.conf.example" "$OUT/WingmanQOL/supervisor.conf"
+cp "$ROOT/mod/config/firmware-pins.conf.example" "$OUT/WingmanQOL/firmware-pins.conf"
+cp "$ROOT/mod/config/hook-points.conf.example" "$OUT/WingmanQOL/hook-points.conf"
+
+# Ensure LF line endings on all staged card text files before hashing mod-pins.conf.
 python3 - "$OUT" <<'LFEOF'
 import pathlib, sys
 out = pathlib.Path(sys.argv[1])
@@ -60,14 +69,6 @@ for p in out.rglob("*"):
         if b"\r\n" in raw:
             p.write_bytes(raw.replace(b"\r\n", b"\n"))
 LFEOF
-# Temp decoy asset ships only when an independently created valid
-# empty stock project exists; never package a third-party decoy.
-if [ -f "$ROOT/mod/assets/wingman-decoy.xpj" ]; then cp "$ROOT/mod/assets/wingman-decoy.xpj" "$OUT/WingmanQOL/wingman-decoy.xpj"; fi
-if [ -d "$ROOT/companion/dist" ]; then cp -R "$ROOT/companion/dist/." "$OUT/WingmanQOL/companion/"; fi
-cp "$ROOT/mod/config/settings.conf.example" "$OUT/WingmanQOL/settings.conf"
-cp "$ROOT/mod/config/supervisor.conf.example" "$OUT/WingmanQOL/supervisor.conf"
-cp "$ROOT/mod/config/firmware-pins.conf.example" "$OUT/WingmanQOL/firmware-pins.conf"
-cp "$ROOT/mod/config/hook-points.conf.example" "$OUT/WingmanQOL/hook-points.conf"
 
 # MCP-on-PC installer package, served by the unit at
 # /api/mcp-pc/wingman-mcp-pc.zip (Settings page download). The zip
@@ -101,8 +102,6 @@ print(f"mcp-pc installer zip written to {out}")
 PYEOF
 
 # Hash pins for mod files, checked by the supervisor before launch.
-# Decision 9 / Item 52: pin core mod files, helpers, THIRD-PARTY-NOTICES.md,
-# bin/licences/*, and all .so libraries in bin/lib/.
 # Format: <sha256>  <plain-relative-path> (two spaces, no asterisk), LF endings.
 ( cd "$OUT/WingmanQOL" && python3 - <<'PINEOF' > mod-pins.conf
 import hashlib, pathlib
@@ -122,16 +121,13 @@ if (base / "wingman-decoy.xpj").is_file():
     rels.append("wingman-decoy.xpj")
 if (base / "THIRD-PARTY-NOTICES.md").is_file():
     rels.append("THIRD-PARTY-NOTICES.md")
-for hb in ("smbclient", "afpcmd", "afpsld", "warp-rubberband", "warp-signalsmith"):
+for hb in ("warp-rubberband", "warp-signalsmith"):
     hp = base / "bin" / hb
     if hp.is_file():
         rels.append(hp.as_posix())
 lic_dir = base / "bin" / "licences"
 if lic_dir.is_dir():
     rels.extend(sorted(p.as_posix() for p in lic_dir.rglob("*") if p.is_file()))
-lib_dir = base / "bin" / "lib"
-if lib_dir.is_dir():
-    rels.extend(sorted(p.as_posix() for p in lib_dir.rglob("*.so*") if p.is_file() and not p.is_symlink()))
 lines = []
 for rel in rels:
     h = hashlib.sha256((base / rel).read_bytes()).hexdigest()
@@ -139,6 +135,7 @@ for rel in rels:
 print("\n".join(lines))
 PINEOF
 )
+python3 -c 'import pathlib; p = pathlib.Path("'"$OUT"'/WingmanQOL/mod-pins.conf"); p.write_bytes(p.read_bytes().replace(b"\r\n", b"\n"))'
 sh "$ROOT/tools/check-version-labels.sh" "$OUT"
 echo "card layout written to $OUT"
 echo "next: copy to card, Yes boot: supervisor /run, direct stock launch with helper (docs/INSTALL.md)."

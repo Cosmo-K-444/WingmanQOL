@@ -1,7 +1,6 @@
 // WingmanQOL 0.3.36: Real audio probe/WAV DSP, Expansion/Kit/Keygroup/XPN/SXQ
 // inspection, and DFOS-style Trash / File / Snapshot / CrashDump operations.
 #include "wingman/wingman.hpp"
-#include "wingman/network.hpp"
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -539,16 +538,21 @@ Json processWavFile(const std::string& srcAbs, const std::string& dstAbs,
     }
     std::string tfStr = std::to_string(timeFactor);
     std::string stStr = std::to_string(semitones);
+    std::string timeMapPath = options.getString("timeMapPath", "");
     std::error_code ec;
     fs::create_directories(fs::path(dstAbs).parent_path(), ec);
-    char* argv[] = {
-      const_cast<char*>(helperPath.c_str()),
-      const_cast<char*>(srcAbs.c_str()),
-      const_cast<char*>(dstAbs.c_str()),
-      const_cast<char*>(tfStr.c_str()),
-      const_cast<char*>(stStr.c_str()),
-      nullptr
-    };
+    char* argv[8];
+    int argc = 0;
+    argv[argc++] = const_cast<char*>(helperPath.c_str());
+    argv[argc++] = const_cast<char*>(srcAbs.c_str());
+    argv[argc++] = const_cast<char*>(dstAbs.c_str());
+    argv[argc++] = const_cast<char*>(tfStr.c_str());
+    argv[argc++] = const_cast<char*>(stStr.c_str());
+    if (!timeMapPath.empty()) {
+      argv[argc++] = const_cast<char*>("--timemap");
+      argv[argc++] = const_cast<char*>(timeMapPath.c_str());
+    }
+    argv[argc] = nullptr;
     pid_t pid = -1;
     int spRc = ::posix_spawn(&pid, helperPath.c_str(), nullptr, nullptr, argv, environ);
     if (spRc != 0) {
@@ -1264,10 +1268,10 @@ Json listSnapshots(const PathGuard& card) {
   std::error_code ec;
   if (fs::is_directory(dir, ec)) {
     for (auto& e : fs::directory_iterator(dir, ec)) {
-      snaps.arr.push_back(network::entryJson(
+      snaps.arr.push_back(fileops::fileEntryJson(
           e.path().filename().string(), e.is_directory(ec),
           e.is_regular_file(ec) ? e.file_size(ec) : 0,
-          network::fileModifiedEpoch(e.path().string())));
+          fileops::fileModifiedEpoch(e.path().string())));
     }
   }
   out.set("ok", Json::makeBool(true));

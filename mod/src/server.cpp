@@ -12,7 +12,6 @@
 // the path guard: actual mod folder (explicit modDir, 0.3.16) and
 // .wmqol sidecars only.
 #include "wingman/wingman.hpp"
-#include "wingman/network.hpp"
 #include "wingman/peak_cache.hpp"
 #include <arpa/inet.h>
 #include <dlfcn.h>
@@ -458,6 +457,7 @@ std::string Service::route(const std::string& method, const std::string& path,
         if (rel.size() > 3 && rel.substr(rel.size()-3) == ".js") type = "text/javascript";
         else if (rel.size() > 4 && rel.substr(rel.size()-4) == ".css") type = "text/css";
         else if (rel.size() > 4 && rel.substr(rel.size()-4) == ".svg") type = "image/svg+xml";
+        else if (rel.size() > 5 && rel.substr(rel.size()-5) == ".wasm") type = "application/wasm";
         return httpResponse(200, type, method == "HEAD" ? "" : data);
       }
     }
@@ -660,10 +660,10 @@ std::string Service::route(const std::string& method, const std::string& path,
         // Root listing: allowed folders only (approved spec).
         if (rel.empty() && !internalGuard_.topLevelAllowedName(name))
           continue;
-        entries.arr.push_back(network::entryJson(
+        entries.arr.push_back(fileops::fileEntryJson(
             name, e.is_directory(ec),
             e.is_regular_file(ec) ? e.file_size(ec) : 0,
-            network::fileModifiedEpoch(e.path().string())));
+            fileops::fileModifiedEpoch(e.path().string())));
       }
       std::sort(entries.arr.begin(), entries.arr.end(),
                 [](const Json& a, const Json& b) {
@@ -717,10 +717,10 @@ std::string Service::route(const std::string& method, const std::string& path,
         if (!name.empty() && name[0] == '.') continue;
         if (name == "System" || name == "System Volume Information")
           continue;
-        entries.arr.push_back(network::entryJson(
+        entries.arr.push_back(fileops::fileEntryJson(
             name, e.is_directory(ec),
             e.is_regular_file(ec) ? e.file_size(ec) : 0,
-            network::fileModifiedEpoch(e.path().string())));
+            fileops::fileModifiedEpoch(e.path().string())));
       }
       std::sort(entries.arr.begin(), entries.arr.end(),
                 [](const Json& a, const Json& b) {
@@ -1064,123 +1064,6 @@ std::string Service::route(const std::string& method, const std::string& path,
     return "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
            "Connection: Upgrade\r\nSec-WebSocket-Accept: " +
            webSocketAcceptKey(keyIt->second) + "\r\n\r\n";
-  }
-  // 0.3.59 network browsing (SMB/AFP, read-only; see network.hpp).
-  // Saved servers in <mod-dir>/settings.conf; passwords never leave
-  // that file through this API and are never logged.
-  if (path.rfind("/api/network/", 0) == 0) {
-    std::string settingsPath = guard_.modDir() + "/settings.conf";
-    if (path == "/api/network/discover" && method == "GET") {
-      std::string protocol = query.count("protocol") ? query.at("protocol") : "";
-      if (protocol != "smb" && protocol != "afp")
-        return jsonResponse(400, errorJson("protocol must be smb or afp"));
-      Json servers = Json::makeArray();
-      for (const auto& d : network::discover(protocol)) {
-        Json item = Json::makeObject();
-        item.set("name", Json::makeString(d.name));
-        item.set("host", Json::makeString(d.host));
-        item.set("protocol", Json::makeString(d.protocol));
-        if (d.port) item.set("port", Json::makeNumber(d.port));
-        servers.arr.push_back(item);
-      }
-      Json out = Json::makeObject();
-      out.set("ok", Json::makeBool(true));
-      out.set("servers", servers);
-      return jsonResponse(200, out);
-    }
-    if (path == "/api/network/servers" && method == "GET") {
-      return jsonResponse(
-          200, network::serversJsonPublic(network::loadServers(settingsPath)));
-    }
-    if (path == "/api/network/servers" && method == "POST") {
-      Json req;
-      std::string err;
-      if (!jsonParse(body, req, &err) || !req.isObject())
-        return jsonResponse(400, errorJson("bad JSON: " + err));
-      network::Server server;
-      server.protocol = req.getString("protocol");
-      server.name = req.getString("name");
-      server.host = req.getString("host");
-      server.share = req.getString("share");
-      server.username = req.getString("username");
-      server.password = req.getString("password");
-      std::string error;
-      if (!network::saveServer(settingsPath, server, req.has("password"),
-                               error))
-        return jsonResponse(400, errorJson(error));
-      if (logger_)
-        logger_->info("network server saved id=" + server.id + " " +
-                      server.protocol + "://" + server.host + "/" +
-                      server.share);
-      Json out = network::serversJsonPublic({server});
-      out.set("id", Json::makeString(server.id));
-      out.set("server", out.find("servers")->arr[0]);
-      return jsonResponse(200, out);
-    }
-    if (path == "/api/network/servers/delete" && method == "POST") {
-      Json req;
-      std::string err;
-      if (!jsonParse(body, req, &err) || !req.isObject())
-        return jsonResponse(400, errorJson("bad JSON: " + err));
-      std::string error;
-      if (!network::deleteServer(settingsPath, req.getString("id"), error))
-        return jsonResponse(400, errorJson(error));
-      return jsonResponse(
-          200, network::serversJsonPublic(network::loadServers(settingsPath)));
-    }
-    if ((path == "/api/network/list" || path == "/api/network/download") &&
-        method == "GET") {
-      network::Server server;
-      std::string serverId = query.count("serverId") ? query.at("serverId") : "";
-      if (!network::findServer(settingsPath, serverId, server))
-        return jsonResponse(404, errorJson("saved server not found"));
-      std::string rel = query.count("path") ? query.at("path") : "";
-      std::string error;
-      if (path == "/api/network/list") {
-        std::vector<network::Entry> entries;
-        if (!network::listEntries(guard_.modDir(), server, rel, entries,
-                                  error))
-          return jsonResponse(502, errorJson(error));
-        Json out = Json::makeObject();
-        out.set("ok", Json::makeBool(true));
-        out.set("path", Json::makeString(rel));
-        out.set("entries", network::entriesJson(entries));
-        return jsonResponse(200, out);
-      }
-      std::string tempPath;
-      if (!network::downloadToTemp(guard_.modDir(), server, rel, tempPath,
-                                   error))
-        return jsonResponse(502, errorJson(error));
-      std::string data;
-      bool read = readFile(tempPath, data);
-      std::error_code ec;
-      fs::remove(tempPath, ec);
-      if (!read) return jsonResponse(500, errorJson("download read failed"));
-      std::string fileName = rel.substr(rel.find_last_of('/') + 1);
-      for (char& c : fileName)
-        if (c == '"' || c == '\r' || c == '\n') c = '_';
-      return httpResponse(200, "application/octet-stream", data,
-                          "Content-Disposition: attachment; filename=\"" +
-                              fileName + "\"\r\n",
-                          static_cast<long>(data.size()));
-    }
-    if (path == "/api/network/copy-to-card" && method == "POST") {
-      Json req;
-      std::string err;
-      if (!jsonParse(body, req, &err) || !req.isObject())
-        return jsonResponse(400, errorJson("bad JSON: " + err));
-      network::Server server;
-      if (!network::findServer(settingsPath, req.getString("serverId"),
-                               server))
-        return jsonResponse(404, errorJson("saved server not found"));
-      Json res = network::copyToCard(
-          guard_, logger_, server, req.getString("path"),
-          req.getString("destPath"), req.getBool("overwrite", false));
-      int status = res.getBool("ok", false) ? 200
-                   : res.getString("code") == "exists" ? 409 : 400;
-      return jsonResponse(status, res);
-    }
-    return jsonResponse(404, errorJson("unknown network route"));
   }
   if (path.rfind("/api/", 0) == 0) return jsonResponse(404, errorJson("unknown route"));
   return jsonResponse(404, errorJson("not found"));

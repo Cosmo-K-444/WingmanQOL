@@ -39,7 +39,7 @@ static_assert(sizeof(SeqEvent) == 28, "snd_seq_event_t ABI size");
 
 enum : uint8_t {
   kEvNoteOn = 6, kEvNoteOff = 7, kEvController = 10, kEvPgmChange = 11,
-  kEvStart = 30, kEvStop = 32, kEvClock = 36,
+  kEvStart = 30, kEvContinue = 31, kEvStop = 32, kEvSongPos = 35, kEvClock = 36,
 };
 constexpr uint8_t kQueueDirect = 253;  // SND_SEQ_QUEUE_DIRECT
 constexpr unsigned kPortCapWrite = 1 << 1;
@@ -237,6 +237,11 @@ class AlsaMidiBackend : public MidiBackend {
         e.data.control.value = ev.data2;
         break;
       case MidiEvent::Kind::Start: e.type = kEvStart; break;
+      case MidiEvent::Kind::Continue: e.type = kEvContinue; break;
+      case MidiEvent::Kind::SongPosition:
+        e.type = kEvSongPos;
+        e.data.control.value = ev.data1 & 0x3FFF;
+        break;
       case MidiEvent::Kind::Stop: e.type = kEvStop; break;
       case MidiEvent::Kind::Clock: e.type = kEvClock; break;
     }

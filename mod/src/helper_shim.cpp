@@ -192,6 +192,9 @@ std::string g_lastRenderedOverlayText;
 bool g_overlaySawOpenInSession = false;
 void appendOverlayCommands(const std::vector<std::string>& cmds);
 void restoreOverlayDisplayLocked(const char* reason);
+void ensureOverlayWatcherStarted();
+bool refreshOverlayDisplayLocked(uint64_t expectedGen, bool forceRedraw, std::string* errOut);
+void notifyOverlayWatcher();
 int64_t g_lastTriggerSeq = 0;
 off_t g_triggerOffset = 0;
 bool g_triggerOffsetKnown = false;
@@ -293,6 +296,46 @@ void checkTrigger() {
         plainLog("capture-marker " + words[3] +
                  " (press/release the physical control once now)");
       } else if (words[0] == "surface" && words.size() >= 3 &&
+                 words[2] == "overlay_open") {
+        // Item 14: allow Companion Song Arrange to open device Arrange overlay
+        // and send explicit ack (or overlay_error) back to service.
+        std::string reason = words.size() >= 4 ? words[3] : "companion";
+        uint64_t sessionGen = 0;
+        {
+          std::lock_guard<std::mutex> lock(g_powerMu);
+          h.setSongOverlayOpen(true);
+          h.setPowerShutdownPromptPending(false);
+          ++g_overlaySessionGen;
+          sessionGen = g_overlaySessionGen;
+        }
+        ensureOverlayWatcherStarted();
+        std::string dispErr;
+        bool blitOk = false;
+        {
+          std::lock_guard<std::mutex> ioLock(g_overlayIoMu);
+          g_lastRenderedOverlayText.clear();
+          g_overlaySawOpenInSession = false;
+          blitOk = refreshOverlayDisplayLocked(sessionGen, true, &dispErr);
+        }
+        if (blitOk) {
+          appendOverlayCommands({"overlay_open " + reason});
+          plainLog("overlay open reason=" + reason + " ack=ok");
+          notifyOverlayWatcher();
+        } else {
+          {
+            std::lock_guard<std::mutex> lock(g_powerMu);
+            h.setSongOverlayOpen(false);
+            ++g_overlaySessionGen;
+          }
+          {
+            std::lock_guard<std::mutex> ioLock(g_overlayIoMu);
+            restoreOverlayDisplayLocked("display-error");
+          }
+          appendOverlayCommands({"overlay_error " + dispErr});
+          plainLog("overlay open reason=" + reason + " failed: " + dispErr);
+          notifyOverlayWatcher();
+        }
+      } else if (words[0] == "surface" && words.size() >= 3 &&
                  words[2] == "overlay_exit") {
         std::string reason = words.size() >= 4 ? words[3] : "follow";
         {
@@ -308,13 +351,22 @@ void checkTrigger() {
         plainLog("overlay exit reason=" + reason + " suppression=off");
       } else if (words[0] == "surface" && words.size() >= 4 &&
                  words[2] == "mute_tracks") {
+        char bankLetter = 0;
+        std::string padsArg = words[3];
+        if (words.size() >= 5 && words[3].size() == 1 &&
+            words[3][0] >= 'A' && words[3][0] <= 'H') {
+          bankLetter = words[3][0];
+          padsArg = words[4];
+        }
         std::vector<int> pads; std::string cur;
-        for (char c : words[3] + ",") {
+        for (char c : padsArg + ",") {
           if (c == ',') { if (!cur.empty()) pads.push_back(atoi(cur.c_str())); cur.clear(); }
           else cur += c;
         }
-        auto r = h.queueMuteTracks(pads, now, nowNs());
-        plainLog(std::string("mute-tracks ") + words[3] + " " +
+        auto r = h.queueMuteTracks(pads, now, nowNs(), bankLetter);
+        plainLog(std::string("mute-tracks ") +
+                 (bankLetter ? (std::string(1, bankLetter) + " ") : "") +
+                 padsArg + " " +
                  (r.applied ? "queued" : "refused: " + r.reason));
       } else if (words[0] == "surface" && words.size() >= 5 &&
                  words[2] == "pad") {
@@ -1384,7 +1436,7 @@ bool handleOverlayRx(const uint8_t* data, size_t len,
       std::lock_guard<std::mutex> lock(g_powerMu);
       wasOpen = helper().songOverlayOpen();
       prevBankHeld = helper().overlayPadBankHeld();
-      swallow = helper().feedOverlayControl(data, len, cmds, filteredOut);
+      swallow = helper().feedOverlayControl(data, len, cmds, filteredOut, nowMs());
       overlayNowOpen = helper().songOverlayOpen();
       nowBankHeld = helper().overlayPadBankHeld();
       nowBankLetter = helper().overlayPadBankLetter();
@@ -2108,5 +2160,36 @@ int ioctl(int fd, unsigned long request, ...) {
     }
   }
   return real(fd, request, arg);
+}
+
+// Item 17: observe atomic rename() / renameat() saves of .xpj/.mpcsample files.
+int rename(const char* oldpath, const char* newpath) {
+  using RenameFn = int (*)(const char*, const char*);
+  auto real = realFn<RenameFn>("rename");
+  int rc = real(oldpath, newpath);
+  if (rc == 0 && !g_inHook && newpath) {
+    try {
+      g_inHook = true;
+      std::string p = resolveProjectPath(AT_FDCWD, newpath);
+      if (projectPathWanted(p)) appendProjectEvent("close-write", "rename", p);
+      g_inHook = false;
+    } catch (...) { g_inHook = false; }
+  }
+  return rc;
+}
+
+int renameat(int olddirfd, const char* oldpath, int newdirfd, const char* newpath) {
+  using RenameAtFn = int (*)(int, const char*, int, const char*);
+  auto real = realFn<RenameAtFn>("renameat");
+  int rc = real(olddirfd, oldpath, newdirfd, newpath);
+  if (rc == 0 && !g_inHook && newpath) {
+    try {
+      g_inHook = true;
+      std::string p = resolveProjectPath(newdirfd, newpath);
+      if (projectPathWanted(p)) appendProjectEvent("close-write", "renameat", p);
+      g_inHook = false;
+    } catch (...) { g_inHook = false; }
+  }
+  return rc;
 }
 }  // extern "C"

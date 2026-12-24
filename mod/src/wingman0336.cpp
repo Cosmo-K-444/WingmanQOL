@@ -3,8 +3,11 @@
 // Sample Record, Feedback thresholds, and Debug Black Box telemetry.
 #include "wingman/wingman.hpp"
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 
 namespace wingman {
 namespace {
@@ -69,9 +72,13 @@ void StateModel::initWingman0336Unlocked() {
 
   Json sampleExtra = Json::makeObject();
   sampleExtra.set("tailSamples", Json::makeNumber(0));
-  sampleExtra.set("warpEngine", Json::makeString("rubberband-r2"));
-  sampleExtra.set("warpQuality", Json::makeString("r2"));
+  sampleExtra.set("warpEngine", Json::makeString("rubberband-r3"));
+  sampleExtra.set("warpQuality", Json::makeString("r3"));
   sampleExtra.set("warpBpm", Json::makeNumber(120));
+  sampleExtra.set("warpTargetGrid", Json::makeString("1/16"));
+  sampleExtra.set("warpTransientThreshold", Json::makeNumber(0.35));
+  sampleExtra.set("warpMinSpacingMs", Json::makeNumber(60));
+  sampleExtra.set("warpMarkers", Json::makeArray());
   sampleExtra.set("stemEngineUnit", Json::makeString("ht-demucs"));
   sampleExtra.set("stemEngineCompanion", Json::makeString("ht-demucs"));
   sampleExtra.set("pluginInstrumentHandling", Json::makeString("model"));
@@ -491,7 +498,7 @@ bool StateModel::applyWingman0336Command(const Json& cmd, const std::string& nam
       reason = "Sample job cancelled";
       return true;
     }
-    std::string engine = cmd.getString("engine", name == "start_stem_job" ? "ht-demucs" : "wingman-dsp");
+    std::string engine = cmd.getString("engine", name == "start_stem_job" ? "ht-demucs" : "rubberband-r3");
     if (name == "start_sample_job" && cmd.getBool("destructive", false) && !cmd.getBool("confirm", false)) {
       ok = false; error = "destructive sample process requires confirm:true"; return true;
     }
@@ -499,12 +506,11 @@ bool StateModel::applyWingman0336Command(const Json& cmd, const std::string& nam
     job.set("id", Json::makeString("job-" + std::to_string(jobs.arr.size() + 1)));
     job.set("type", Json::makeString(name == "start_stem_job" ? "stems" : "warp-process"));
     job.set("engine", Json::makeString(engine));
-    if (name == "start_stem_job" || engine == "rubberband-r2" || engine == "rubberband-r3" ||
-        engine == "signalsmith") {
+    if (name == "start_stem_job" || engine == "rubberband-r2") {
       // Honest failure: no silent fallback when external model weights/libraries are not bundled.
       std::string why = name == "start_stem_job"
           ? ("stem separation unavailable: ONNX Runtime / " + engine + " weights not bundled in package (no silent fallback)")
-          : (engine + " library not bundled in package; select Wingman DSP instead (no silent fallback)");
+          : (engine + " is not bundled; select rubberband-r3, signalsmith, or wingman-dsp (no silent fallback)");
       job.set("status", Json::makeString("failed"));
       job.set("progress", Json::makeNumber(0));
       job.set("error", Json::makeString(why));
@@ -513,6 +519,109 @@ bool StateModel::applyWingman0336Command(const Json& cmd, const std::string& nam
       ok = false;
       error = why;
       modelUpdated = true;
+      return true;
+    }
+    if (engine == "rubberband-r3" || engine == "signalsmith") {
+      std::string srcAbs = cmd.getString("sourcePath", "");
+      if (srcAbs.empty() && cmd.has("path")) srcAbs = cmd.getString("path");
+      if (srcAbs.empty()) {
+        ok = false; error = "no sample loaded for warp (sourcePath empty)"; return true;
+      }
+      if (srcAbs[0] != '/' && !loadedProjectPath_.empty()) {
+        size_t sl = loadedProjectPath_.find_last_of('/');
+        if (sl != std::string::npos) srcAbs = loadedProjectPath_.substr(0, sl + 1) + srcAbs;
+      }
+      if (!std::filesystem::is_regular_file(srcAbs)) {
+        ok = false; error = "source sample file not found: " + srcAbs; return true;
+      }
+      std::string low = srcAbs;
+      for (char& ch : low) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+      if (low.size() < 4 || low.compare(low.size() - 4, 4, ".wav") != 0) {
+        ok = false; error = "warp currently supports WAV files only: " + srcAbs; return true;
+      }
+      bool replaceOrig = cmd.getBool("replaceOriginal", true);
+      if (replaceOrig && !cmd.getBool("confirm", false)) {
+        ok = false; error = "replacing original sample requires confirm:true"; return true;
+      }
+      std::string backupPath = srcAbs + ".wmqol-bak";
+      std::error_code ec;
+      if (replaceOrig && !std::filesystem::exists(backupPath, ec)) {
+        std::filesystem::copy_file(srcAbs, backupPath,
+                                   std::filesystem::copy_options::none, ec);
+        if (ec) {
+          ok = false; error = "warp backup snapshot failed: " + ec.message(); return true;
+        }
+      }
+      std::string dstAbs = replaceOrig ? (srcAbs + ".wmqol-warp-tmp.wav")
+                                       : cmd.getString("outputPath", srcAbs + ".warped.wav");
+      Json opts = Json::makeObject();
+      opts.set("engine", Json::makeString(engine));
+      double timeFactor = cmd.getNumber("timeFactor", 1.0);
+      double semitones = cmd.getNumber("semitones", 0.0);
+      if (timeFactor < 0.25 || timeFactor > 4.0) {
+        ok = false; error = "global warp ratio must be between 0.25 and 4.00"; return true;
+      }
+      opts.set("timeFactor", Json::makeNumber(timeFactor));
+      opts.set("semitones", Json::makeNumber(semitones));
+      std::string tmPath = cmd.getString("timeMapPath", "");
+      std::string tmpTm;
+      bool clampedWarn = false;
+      if (tmPath.empty() && cmd.has("timeMap") && cmd.find("timeMap")->isArray()) {
+        tmpTm = srcAbs + ".wmqol-timemap.txt";
+        std::ofstream tf(tmpTm);
+        if (tf) {
+          int64_t prevS = -1, prevD = -1;
+          for (const auto& pair : cmd.find("timeMap")->arr) {
+            int64_t s = static_cast<int64_t>(pair.getNumber("src", pair.getNumber("sourceFrame", -1)));
+            int64_t d = static_cast<int64_t>(pair.getNumber("dst", pair.getNumber("targetFrame", -1)));
+            if (s < 0 || d < 0) continue;
+            if (prevS >= 0 && (s <= prevS || d <= prevD)) continue;
+            if (prevS >= 0) {
+              double ds = static_cast<double>(s - prevS);
+              double dd = static_cast<double>(d - prevD);
+              double r = dd / std::max(1.0, ds);
+              if (r < 0.50) { d = prevD + static_cast<int64_t>(std::llround(ds * 0.50)); clampedWarn = true; }
+              else if (r > 2.00) { d = prevD + static_cast<int64_t>(std::llround(ds * 2.00)); clampedWarn = true; }
+            }
+            tf << s << " " << d << "\n";
+            prevS = s; prevD = d;
+          }
+          tf.close();
+          tmPath = tmpTm;
+        }
+      }
+      if (!tmPath.empty()) opts.set("timeMapPath", Json::makeString(tmPath));
+      Json res = media::processWavFile(srcAbs, dstAbs, opts);
+      if (!tmpTm.empty()) std::filesystem::remove(tmpTm, ec);
+      if (!res.getBool("ok", false)) {
+        std::filesystem::remove(dstAbs, ec);
+        std::string why = res.getString("error", engine + " warp failed");
+        job.set("status", Json::makeString("failed"));
+        job.set("progress", Json::makeNumber(0));
+        job.set("error", Json::makeString(why));
+        jobs.arr.push_back(job);
+        wingman0336_.set("jobs", jobs);
+        ok = false; error = why; modelUpdated = true; return true;
+      }
+      if (replaceOrig) {
+        if (::rename(dstAbs.c_str(), srcAbs.c_str()) != 0) {
+          std::filesystem::remove(dstAbs, ec);
+          ok = false; error = "atomic replace after warp failed"; return true;
+        }
+        ++peakProjectGen_;
+      }
+      job.set("status", Json::makeString("completed"));
+      job.set("progress", Json::makeNumber(1));
+      job.set("path", Json::makeString(replaceOrig ? srcAbs : dstAbs));
+      if (replaceOrig) job.set("backupPath", Json::makeString(backupPath));
+      if (clampedWarn) job.set("warning", Json::makeString("One or more warp segments clamped to [0.50, 2.00]"));
+      jobs.arr.push_back(job);
+      wingman0336_.set("jobs", jobs);
+      modelUpdated = true;
+      result = job;
+      hasResult = true;
+      applied = true;
+      reason = engine + " warp completed" + (replaceOrig ? " (original replaced atomically after backup)" : "");
       return true;
     }
     job.set("status", Json::makeString("completed"));

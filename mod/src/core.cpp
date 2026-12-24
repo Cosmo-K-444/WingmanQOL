@@ -83,6 +83,24 @@ bool writeFileAtomic(const std::string& path, const std::string& data) {
   return true;
 }
 
+namespace fileops {
+int64_t fileModifiedEpoch(const std::string& absPath) {
+  struct stat st {};
+  if (::stat(absPath.c_str(), &st) != 0) return 0;
+  return static_cast<int64_t>(st.st_mtime);
+}
+Json fileEntryJson(const std::string& name, bool isDir, uint64_t size,
+                   int64_t modifiedEpoch) {
+  Json item = Json::makeObject();
+  item.set("name", Json::makeString(name));
+  item.set("type", Json::makeString(isDir ? "dir" : "file"));
+  item.set("size", Json::makeNumber(static_cast<double>(size)));
+  if (modifiedEpoch > 0)
+    item.set("modified", Json::makeNumber(static_cast<double>(modifiedEpoch)));
+  return item;
+}
+}  // namespace fileops
+
 // ---------------------------------------------------------------- PathGuard
 PathGuard::PathGuard(std::string root, std::string modDir)
     : root_(std::move(root)) {

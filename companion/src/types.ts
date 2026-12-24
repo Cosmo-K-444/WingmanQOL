@@ -953,12 +953,17 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
         for (const [k, v] of Object.entries(rec(o.sampleFileForNote))) {
           if (typeof v === 'string') sampleFileForNote[Number(k)] = v;
         }
+        const volumeForPad: Record<number, number> = {};
+        for (const [k, v] of Object.entries(rec(o.volumeForPad))) {
+          if (typeof v === 'number') volumeForPad[Number(k)] = v;
+        }
         return {
           trackIndex: Math.round(num(o.trackIndex, 0)),
           name: str(o.name, ''),
           noteForPad,
           sampleNameForNote,
           sampleFileForNote,
+          volumeForPad,
         };
       });
     })(),

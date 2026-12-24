@@ -952,14 +952,26 @@ bool StateModel::syncFromHelperFiles() {
       bindLoadedProject(proj, "helper-read-open");
       changed = true;
     } else if (kind == "close-write") {
+      int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::system_clock::now().time_since_epoch()).count();
+      bool dupCoalesce = false;
       {
         std::lock_guard<std::mutex> lock(mutex_);
-        lastHelperProjectEventTime_ = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count();
+        lastHelperProjectEventTime_ = nowMs;
         helperProjectCloseWriteObserved_ = true;
+        if (lastCoalescedCloseWritePath_ == proj &&
+            (nowMs - lastCoalescedCloseWriteMs_) >= 0 &&
+            (nowMs - lastCoalescedCloseWriteMs_) < 250) {
+          dupCoalesce = true;
+        } else {
+          lastCoalescedCloseWritePath_ = proj;
+          lastCoalescedCloseWriteMs_ = nowMs;
+        }
       }
-      bindSavedProject(proj, "helper-close-write");
-      changed = true;
+      if (!dupCoalesce) {
+        bindSavedProject(proj, "helper-close-write");
+        changed = true;
+      }
     }
     // write-open and close-read are debug evidence only; binding a
     // save waits for close-write so stock has finished writing.
@@ -2106,6 +2118,7 @@ void StateModel::writeSongOverlayStateUnlocked() const {
   ost.playheadPos = songPlayheadPos_;
   ost.totalBars = computeSongTotalBarsUnlocked();
   ost.editField = songOverlayEditField_;
+  ost.bpm = bpm_;
   ost.shiftHeld = songOverlayShiftHeld_;
   ost.selectedStepIdx = 0;
 
@@ -2236,7 +2249,7 @@ void StateModel::writeSongOverlayStateUnlocked() const {
 
 bool StateModel::songOverlayOpen() const {
   std::lock_guard<std::mutex> lk(mutex_);
-  return songOverlayOpen_;
+  return songOverlayOpen_ && songOverlayConfirmed_;
 }
 
 std::string StateModel::buildSongOverlayMirrorBatch(uint64_t since,
@@ -2244,11 +2257,11 @@ std::string StateModel::buildSongOverlayMirrorBatch(uint64_t since,
   wingman::overlay::SongOverlayState ost;
   {
     std::lock_guard<std::mutex> lk(mutex_);
-    if (!songOverlayOpen_) {
+    if (!songOverlayOpen_ || !songOverlayConfirmed_) {
       if (generationOut) *generationOut = songOverlayMirrorGen_;
       return "";
     }
-    ost.open = songOverlayOpen_;
+    ost.open = songOverlayOpen_ && songOverlayConfirmed_;
     ost.viewMode = songOverlayView_;
     ost.selectedTrack = std::max(1, std::min(16, songOverlaySelectedTrack_));
     ost.scrollTrack = std::max(0, std::min(8, ost.selectedTrack - 1));
@@ -2259,6 +2272,7 @@ std::string StateModel::buildSongOverlayMirrorBatch(uint64_t since,
     ost.playheadPos = songPlayheadPos_;
     ost.totalBars = computeSongTotalBarsUnlocked();
     ost.editField = songOverlayEditField_;
+    ost.bpm = bpm_;
     ost.shiftHeld = songOverlayShiftHeld_;
     ost.selectedStepIdx = 0;
 
@@ -2434,6 +2448,7 @@ void StateModel::exitSongOverlayUnlocked(const std::string& exitArg) {
   // Mirror stock resume is implicit: server stops synthetic Song frame
   // and leases upstream Remote Screen again once overlayOpen is false.
   songOverlayOpen_ = false;
+  songOverlayConfirmed_ = false;
   songOverlayShiftHeld_ = false;
   std::string targetPage;
   if (exitArg == "shift-pad16") {
@@ -2443,36 +2458,139 @@ void StateModel::exitSongOverlayUnlocked(const std::string& exitArg) {
     targetPage = exitArg;
     stockPage_ = exitArg;
   } else {
-    targetPage = isCompanionPage(stockPage_) ? stockPage_ : "tracks";
+    targetPage = isCompanionPage(stockPage_) ? stockPage_ : "song";
   }
   mpcPage_ = targetPage;
   if (followUnit_) companionPage_ = targetPage;
 }
 
+void StateModel::pushSongUndoSnapshotUnlocked() {
+  SongUndoSnap snap;
+  snap.steps = song_;
+  snap.selectedStepId = songSelectedStepId_;
+  songUndoStack_.push_back(std::move(snap));
+  if (songUndoStack_.size() > 32) songUndoStack_.erase(songUndoStack_.begin());
+  songRedoStack_.clear();
+}
+
+bool StateModel::undoSongUnlocked() {
+  if (songUndoStack_.empty()) return false;
+  SongUndoSnap cur;
+  cur.steps = song_;
+  cur.selectedStepId = songSelectedStepId_;
+  songRedoStack_.push_back(std::move(cur));
+  if (songRedoStack_.size() > 32) songRedoStack_.erase(songRedoStack_.begin());
+  SongUndoSnap prev = std::move(songUndoStack_.back());
+  songUndoStack_.pop_back();
+  song_ = std::move(prev.steps);
+  songSelectedStepId_ = prev.selectedStepId;
+  markSongDirtyUnlocked("song-undo");
+  return true;
+}
+
+bool StateModel::redoSongUnlocked() {
+  if (songRedoStack_.empty()) return false;
+  SongUndoSnap cur;
+  cur.steps = song_;
+  cur.selectedStepId = songSelectedStepId_;
+  songUndoStack_.push_back(std::move(cur));
+  if (songUndoStack_.size() > 32) songUndoStack_.erase(songUndoStack_.begin());
+  SongUndoSnap next = std::move(songRedoStack_.back());
+  songRedoStack_.pop_back();
+  song_ = std::move(next.steps);
+  songSelectedStepId_ = next.selectedStepId;
+  markSongDirtyUnlocked("song-redo");
+  return true;
+}
 
 std::vector<int> StateModel::desiredStockMutesUnlocked() const {
-  std::vector<int> want = wholeTrackMutes_;
-  if (songPlaying_ && songCurrentStepId_ != 0) {
-    for (const SongStep& st : song_) if (st.id == songCurrentStepId_) {
-      for (int tid : st.cellMutes)
-        if (std::find(want.begin(), want.end(), tid) == want.end()) want.push_back(tid);
+  // 0.3.63 locked owner decisions (Items 1-4):
+  // - Part-mute scope is Song playback ONLY (live pads & standalone stock
+  //   playback stay audible; Song Stop restores stock mutes automatically).
+  // - Exact bank:pad engine driven by partMutes_, partSolos_, and current
+  //   step cellPartMutes. Legacy bank-ambiguous cellMutes are NO LONGER
+  //   applied to sound or dimming.
+  // - Solo wins over row/cell mute for soloed rows; when any Solo is on,
+  //   non-soloed rows are silent; multiple solos allowed.
+  std::vector<int> want;
+  if (!songPlaying_) return want;
+  char bankCh = (songOverlayPadBank_ >= 'A' && songOverlayPadBank_ <= 'H')
+                    ? songOverlayPadBank_ : 'A';
+  int ti = selectedProjectTrackIdx_;
+  if (musicalTracks_.empty()) {
+    // Fallback for projects without musicalTracks metadata (legacy tests).
+    std::string prefix = std::to_string(ti) + ":" + std::string(1, bankCh) + ":";
+    bool anySolo = !partSolos_.empty();
+    for (int pad = 1; pad <= 16; ++pad) {
+      std::string pk = prefix + std::to_string(pad);
+      bool isSolo = std::find(partSolos_.begin(), partSolos_.end(), pk) != partSolos_.end();
+      bool isMute = std::find(partMutes_.begin(), partMutes_.end(), pk) != partMutes_.end();
+      if (!isMute && songCurrentStepId_ != 0) {
+        for (const SongStep& st : song_) {
+          if (st.id == songCurrentStepId_ &&
+              std::find(st.cellPartMutes.begin(), st.cellPartMutes.end(), pk) != st.cellPartMutes.end()) {
+            isMute = true;
+            break;
+          }
+        }
+      }
+      bool silent = anySolo ? !isSolo : isMute;
+      if (silent) want.push_back(pad);
     }
+    std::sort(want.begin(), want.end());
+    return want;
+  }
+  const SongStep* curStep = nullptr;
+  if (songCurrentStepId_ != 0) {
+    for (const SongStep& st : song_) if (st.id == songCurrentStepId_) { curStep = &st; break; }
+  }
+  std::string prefix = std::to_string(ti) + ":" + std::string(1, bankCh) + ":";
+  bool anySolo = !partSolos_.empty();
+  for (int pad = 1; pad <= 16; ++pad) {
+    std::string pk = prefix + std::to_string(pad);
+    bool isSolo = std::find(partSolos_.begin(), partSolos_.end(), pk) != partSolos_.end();
+    bool isMute = std::find(partMutes_.begin(), partMutes_.end(), pk) != partMutes_.end();
+    bool isCellMute = curStep &&
+        std::find(curStep->cellPartMutes.begin(), curStep->cellPartMutes.end(), pk) !=
+            curStep->cellPartMutes.end();
+    bool silent = anySolo ? !isSolo : (isMute || isCellMute);
+    if (silent) want.push_back(pad);
   }
   std::sort(want.begin(), want.end());
   return want;
 }
 void StateModel::applyDesiredStockMutesUnlocked() {
+  char bankCh = (songOverlayPadBank_ >= 'A' && songOverlayPadBank_ <= 'H')
+                    ? songOverlayPadBank_ : 'A';
   std::vector<int> want = desiredStockMutesUnlocked();
+  if (bankCh == appliedStockMuteBank_ && want == appliedStockMutes_) return;
+  // If bank changed while playing, unmute previously muted pads on old bank first.
+  if (bankCh != appliedStockMuteBank_ && !appliedStockMutes_.empty()) {
+    std::string oldList;
+    for (size_t i = 0; i < appliedStockMutes_.size(); ++i) {
+      if (i) oldList += ",";
+      oldList += std::to_string(appliedStockMutes_[i]);
+    }
+    writeHelperTrigger(std::string("mute_tracks ") + appliedStockMuteBank_ + " " + oldList);
+    appliedStockMutes_.clear();
+  }
   std::vector<int> diff;
   for (int tid : want)
     if (std::find(appliedStockMutes_.begin(), appliedStockMutes_.end(), tid) == appliedStockMutes_.end()) diff.push_back(tid);
   for (int tid : appliedStockMutes_)
     if (std::find(want.begin(), want.end(), tid) == want.end()) diff.push_back(tid);
-  if (diff.empty()) return;
+  if (diff.empty()) {
+    appliedStockMuteBank_ = bankCh;
+    appliedStockMutes_ = want;
+    return;
+  }
   std::sort(diff.begin(), diff.end());
   std::string list;
   for (size_t i = 0; i < diff.size(); ++i) { if (i) list += ","; list += std::to_string(diff[i]); }
-  if (writeHelperTrigger("mute_tracks " + list)) appliedStockMutes_ = want;
+  if (writeHelperTrigger(std::string("mute_tracks ") + bankCh + " " + list)) {
+    appliedStockMutes_ = want;
+    appliedStockMuteBank_ = bankCh;
+  }
 }
 bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
   std::istringstream is(cmdLine);
@@ -2497,6 +2615,7 @@ bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
 
   if (cmd == "overlay_open") {
     enterSongOverlayUnlocked();
+    songOverlayConfirmed_ = true;
     return true;
   }
   if (cmd.rfind("overlay_error ", 0) == 0) {
@@ -2526,6 +2645,7 @@ bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
   }
   if (cmd == "shift_b1_add") {
     if (sequences_.empty()) return false;
+    pushSongUndoSnapshotUnlocked();
     int seqId = sequence_;
     if (!findSequence(seqId) && !sequences_.empty()) seqId = sequences_.front().id;
     SongStep st;
@@ -2541,6 +2661,7 @@ bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
   if (cmd == "shift_b2_dup") {
     int idx = findStepIdx(songSelectedStepId_);
     if (idx < 0) return false;
+    pushSongUndoSnapshotUnlocked();
     SongStep copy = song_[idx];
     copy.id = nextSongStepId_++;
     song_.insert(song_.begin() + idx + 1, copy);
@@ -2550,10 +2671,34 @@ bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
   if (cmd == "shift_b3_del") {
     int idx = findStepIdx(songSelectedStepId_);
     if (idx < 0) return false;
+    pushSongUndoSnapshotUnlocked();
     song_.erase(song_.begin() + idx);
     if (song_.empty()) songSelectedStepId_ = 0;
     else songSelectedStepId_ = song_[std::min(idx, static_cast<int>(song_.size()) - 1)].id;
     return true;
+  }
+  if (cmd == "move_selected_step") {
+    // Item 21 locked owner decision: plain PLUS/MINUS move selected step
+    // right/left by 1 (first/last do nothing, selection follows moved step,
+    // playhead stays put, allowed while playing, loop brace stays on its bars).
+    int delta = 0;
+    is >> delta;
+    if (song_.size() < 2 || delta == 0) return false;
+    int idx = findStepIdx(songSelectedStepId_);
+    if (idx < 0) return false;
+    int targetIdx = idx + (delta > 0 ? 1 : -1);
+    if (targetIdx < 0 || targetIdx >= static_cast<int>(song_.size())) return false;
+    pushSongUndoSnapshotUnlocked();
+    std::swap(song_[idx], song_[targetIdx]);
+    songSelectedStepId_ = song_[targetIdx].id;
+    markSongDirtyUnlocked("move_selected_step");
+    return true;
+  }
+  if (cmd == "song_undo") {
+    return undoSongUnlocked();
+  }
+  if (cmd == "song_redo") {
+    return redoSongUnlocked();
   }
   if (cmd == "encoder_step") {
     int delta = 0;
@@ -2640,26 +2785,36 @@ bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
     int idx = findStepIdx(songSelectedStepId_);
     if (idx < 0) return false;
     SongStep& st = song_[idx];
-    int tid = songOverlaySelectedTrack_;
-    auto it = std::find(st.cellMutes.begin(), st.cellMutes.end(), tid);
-    if (it != st.cellMutes.end()) st.cellMutes.erase(it);
+    char bankCh = (songOverlayPadBank_ >= 'A' && songOverlayPadBank_ <= 'H')
+                      ? songOverlayPadBank_ : 'A';
+    int pad = std::max(1, std::min(16, songOverlaySelectedTrack_));
+    std::string pk = std::to_string(selectedProjectTrackIdx_) + ":" +
+                     std::string(1, bankCh) + ":" + std::to_string(pad);
+    auto it = std::find(st.cellPartMutes.begin(), st.cellPartMutes.end(), pk);
+    if (it != st.cellPartMutes.end()) st.cellPartMutes.erase(it);
     else {
-      st.cellMutes.push_back(tid);
-      std::sort(st.cellMutes.begin(), st.cellMutes.end());
+      st.cellPartMutes.push_back(pk);
+      std::sort(st.cellPartMutes.begin(), st.cellPartMutes.end());
     }
+    markSongDirtyUnlocked("mute_cell");
     applyDesiredStockMutesUnlocked();
     return true;
   }
   if (cmd == "mute_track") {
-    if (TrackState* t = findTrack(songOverlaySelectedTrack_)) {
-      auto it = std::find(wholeTrackMutes_.begin(), wholeTrackMutes_.end(), t->id);
-      if (it != wholeTrackMutes_.end()) wholeTrackMutes_.erase(it);
-      else { wholeTrackMutes_.push_back(t->id); std::sort(wholeTrackMutes_.begin(), wholeTrackMutes_.end()); }
-      t->mute = std::find(wholeTrackMutes_.begin(), wholeTrackMutes_.end(), t->id) != wholeTrackMutes_.end();
-      applyDesiredStockMutesUnlocked();
-      return true;
+    char bankCh = (songOverlayPadBank_ >= 'A' && songOverlayPadBank_ <= 'H')
+                      ? songOverlayPadBank_ : 'A';
+    int pad = std::max(1, std::min(16, songOverlaySelectedTrack_));
+    std::string pk = std::to_string(selectedProjectTrackIdx_) + ":" +
+                     std::string(1, bankCh) + ":" + std::to_string(pad);
+    auto it = std::find(partMutes_.begin(), partMutes_.end(), pk);
+    if (it != partMutes_.end()) partMutes_.erase(it);
+    else {
+      partMutes_.push_back(pk);
+      std::sort(partMutes_.begin(), partMutes_.end());
     }
-    return false;
+    markSongDirtyUnlocked("mute_track");
+    applyDesiredStockMutesUnlocked();
+    return true;
   }
   if (cmd == "k1_loop_from") {
     int val = 0;
@@ -2702,6 +2857,9 @@ bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
     int idx = 0, stepId = song_.front().id, seqId = song_.front().sequence;
     double stepBpm = bpm_;
     resolveSongBarUnlocked(songPlayheadBar_, idx, stepId, seqId, stepBpm);
+    int stepStartBarVal = stepStartBar(idx);
+    int intraBar = std::max(0, songPlayheadBar_ - stepStartBarVal);
+    int sppSixteenths = intraBar * 16;
     playing_ = true;
     songPlaying_ = true;
     songCurrentStepId_ = stepId;
@@ -2712,8 +2870,15 @@ bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
     std::string merr;
     MidiEvent pc; pc.kind = MidiEvent::Kind::ProgramChange; pc.channel = 0; pc.data1 = seqId - 1;
     bool sent = sendMidiUnlocked(pc, merr);
-    MidiEvent st; st.kind = MidiEvent::Kind::Start;
-    sent = sent && sendMidiUnlocked(st, merr);
+    if (sppSixteenths > 0) {
+      MidiEvent spp; spp.kind = MidiEvent::Kind::SongPosition; spp.data1 = sppSixteenths;
+      sent = sent && sendMidiUnlocked(spp, merr);
+      MidiEvent cont; cont.kind = MidiEvent::Kind::Continue;
+      sent = sent && sendMidiUnlocked(cont, merr);
+    } else {
+      MidiEvent st; st.kind = MidiEvent::Kind::Start;
+      sent = sent && sendMidiUnlocked(st, merr);
+    }
     if (sent) {
       clockBpm_ = stepBpm > 0 ? stepBpm : bpm_;
       startClockUnlocked(true);
@@ -2730,6 +2895,20 @@ bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
     std::string merr;
     MidiEvent st; st.kind = MidiEvent::Kind::Stop;
     sendMidiUnlocked(st, merr);
+    return true;
+  }
+  if (cmd == "double_stop") {
+    // Item 6 (Option A): 2nd STOP inside device Arrange emits stop_all
+    // immediately (long ringing samples stop) while keeping Arrange open.
+    playing_ = false;
+    songPlaying_ = false;
+    songCurrentStepId_ = 0;
+    applyDesiredStockMutesUnlocked();
+    stopClockUnlocked();
+    std::string merr;
+    MidiEvent st; st.kind = MidiEvent::Kind::Stop;
+    sendMidiUnlocked(st, merr);
+    writeHelperTrigger("double_stop");
     return true;
   }
   return false;
@@ -4618,46 +4797,42 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
       error = "safety snapshot failed before multi-track stock save";
       sidecarWriteErr = error;
     } else if (!pendingSaveProject.empty()) {
-      sidecarPathAttempted = pendingSaveProject + kSidecarExtension;
-      sidecarOk = bindSavedProject(pendingSaveProject,
-                                   "companion-save-project");
-      if (!sidecarOk) sidecarWriteErr = "sidecar write failed: " + sidecarPathAttempted;
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        loadedProj = loadedProjectPath_;
-        folderWritable = isProjectFolderWritableUnlocked(loadedProj);
-        readOnlyDemo = isReadOnlyDemoProjectUnlocked(loadedProj);
-      }
-    } else {
-      sidecarOk = flushSongAutosave("save-project-unsaved", true, &sidecarWriteErr);
-    }
-    // Decision 8 (measured 1.4.0.8 Save Project sequence):
-    // Never send blind encoder clicks and never report stock saved from keys alone.
-    bool triggerStock = cmd.getBool("triggerStockSave", false);
-    std::string stockSignal = "none";
-    bool stockTriggered = false;
-    std::string stockErr;
-    if (triggerStock) {
-      if (readOnlyDemo) {
-        stockSignal = "read-only-demo";
-        stockErr = "Stock Save stopped: read-only demo project";
-      } else if (!folderWritable && !loadedProj.empty()) {
-        stockSignal = "folder-not-writable";
-        stockErr = "Stock Save stopped: project folder is not writable";
+      std::error_code existEc;
+      if (!std::filesystem::exists(pendingSaveProject, existEc)) {
+        ok = false;
+        sidecarOk = false;
+        sidecarWriteErr = "refused: target project file does not exist (sidecar-only Save requires an existing .xpj)";
+        error = sidecarWriteErr;
       } else {
-        // Measured menu order: Load Project, Save Project, New Project, SD Card Access.
-        // Without a live verified Project-menu highlight reader, stop honestly instead
-        // of sending blind 2-CCW encoder clicks.
-        const char* hlEnv = std::getenv("WINGMAN_PROJECT_MENU_HIGHLIGHT");
-        if (!hlEnv || !*hlEnv) {
-          stockSignal = "highlight-unverified";
-          stockErr = "Stock Save stopped: helper cannot verify highlighted Project menu item reliably yet";
-        } else {
-          stockSignal = "highlight-unverified";
-          stockErr = "Stock Save stopped: highlight verification not wired on target build";
+        sidecarPathAttempted = pendingSaveProject + kSidecarExtension;
+        sidecarOk = bindSavedProject(pendingSaveProject,
+                                     "companion-save-project");
+        if (!sidecarOk) sidecarWriteErr = "sidecar write failed: " + sidecarPathAttempted;
+        {
+          std::lock_guard<std::mutex> lock(mutex_);
+          loadedProj = loadedProjectPath_;
+          folderWritable = isProjectFolderWritableUnlocked(loadedProj);
+          readOnlyDemo = isReadOnlyDemoProjectUnlocked(loadedProj);
         }
       }
+    } else {
+      bool isDamaged = false;
+      bool isDirty = false;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        isDamaged = damagedSidecar_ || (sidecarSyncStatus_ == "damaged");
+        isDirty = songDirty_;
+      }
+      if (isDamaged && !isDirty && !cmd.getBool("forceOverwrite", false)) {
+        ok = false;
+        sidecarOk = false;
+        sidecarWriteErr = "damaged sidecar protected from overwrite (edit song or pass forceOverwrite:true)";
+        error = sidecarWriteErr;
+      } else {
+        sidecarOk = flushSongAutosave("save-project-unsaved", true, &sidecarWriteErr);
+      }
     }
+    // Item 17: File page Save is sidecar-only (dead synthetic triggerStockSave removed).
     if (!hasResult) result = Json::makeObject();
     hasResult = true;
     result.set("loadedProjectPath", Json::makeString(loadedProj));
@@ -4666,15 +4841,15 @@ Json StateModel::applyCommand(const Json& cmd, Logger* logger) {
     result.set("sidecarPathAttempted", Json::makeString(sidecarPathAttempted));
     result.set("sidecarWriteSucceeded", Json::makeBool(sidecarOk));
     result.set("sidecarWriteError", Json::makeString(sidecarWriteErr));
-    result.set("stockSaveTriggered", Json::makeBool(stockTriggered));
-    result.set("stockSaveCompletionSignal", Json::makeString(stockSignal));
-    result.set("stockSaveError", Json::makeString(stockErr));
+    result.set("stockSaveTriggered", Json::makeBool(false));
+    result.set("stockSaveCompletionSignal", Json::makeString("sidecar-only"));
+    result.set("stockSaveError", Json::makeString(""));
     result.set("helperProjectCloseWriteObserved", Json::makeBool(closeWriteObs));
     result.set("lastHelperProjectEventTime", Json::makeNumber(static_cast<double>(lastEventTime)));
     result.set("songAutosaveDirty", Json::makeBool(songAutosaveDirty()));
     result.set("songSaveFailed", Json::makeBool(songSaveFailed()));
-    result.set("ok", Json::makeBool(ok && sidecarOk && (!triggerStock || stockTriggered)));
-    result.set("error", Json::makeString(ok ? (!stockErr.empty() ? stockErr : sidecarWriteErr) : error));
+    result.set("ok", Json::makeBool(ok && sidecarOk));
+    result.set("error", Json::makeString(ok ? sidecarWriteErr : error));
     result.set("sidecarSaved", Json::makeBool(sidecarOk));
     logSaveProjectDiagnostics(result);
     if (!sidecarOk && !readOnlyDemo) warning = "Song save failed";

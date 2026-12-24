@@ -2,12 +2,10 @@ import { Component, type ErrorInfo, type ReactNode, useEffect, useRef, useState 
 import { COMPANION_VERSION, blackboxPush, useStore } from './store';
 import { PAGES, type PageId } from './types';
 import { metronomeClick, startDefaultBrowserAudio } from './audio';
-import Timeline from './components/Timeline';
 import Knob from './components/Knob';
-import { InspectorPanel, MixerPanel, PadsPanel } from './components/Panels';
+import { InspectorPanel, MixerPanel } from './components/Panels';
 import {
   ChopPanel, SamplePanel, StepEditPanel,
-  TrackViewPanel,
 } from './components/Phase2Panels';
 import {
   AutomationPanel, QuantizePanel,
@@ -77,7 +75,7 @@ function Sidebar() {
       <span>Follow unit</span>
       <small>{autoFollow ? 'on' : 'off'}</small>
     </button>
-    {PAGES.map((p) => (
+    {PAGES.filter((p) => p.id !== 'tracks').map((p) => (
       <button key={p.id} type="button"
         className={`sidebar-page${p.id === page ? ' active' : ''}`}
         aria-current={p.id === page ? 'page' : undefined}
@@ -105,12 +103,7 @@ function PageBody({ page }: { page: PageId }) {
     case 'song':
       return <SongPanel />;
     case 'tracks':
-      return <>
-        <Timeline />
-        <TrackViewPanel />
-        <TrackViewPhase3Panel />
-        <PadsPanel />
-      </>;
+      return <SongPanel />;
     case 'sample':
       return <SamplePanel />;
     case 'step-edit':

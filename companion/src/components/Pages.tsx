@@ -207,9 +207,11 @@ export function SongPanel() {
   const [dragState, setDragState] = useState<{
     stepId: number;
     label: string;
+    barsText: string;
     bg: string;
     fg: string;
     width: number;
+    height: number;
     startX: number;
     startY: number;
     curX: number;
@@ -625,12 +627,15 @@ export function SongPanel() {
                               openStepMenu(cx, cy, step.id);
                             }, 500);
                           }
+                          const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
                           setDragState({
                             stepId: step.id,
                             label: chipLabel,
+                            barsText: chipBarsText,
                             bg: chipBg,
                             fg: chipFg,
-                            width: widthPx,
+                            width: Math.max(widthPx, rect.width),
+                            height: Math.max(40, rect.height),
                             startX: e.clientX,
                             startY: e.clientY,
                             curX: e.clientX,
@@ -904,8 +909,9 @@ export function SongPanel() {
           style={{
             position: 'fixed',
             left: `${dragState.curX - dragState.width / 2}px`,
-            top: `${dragState.curY - 14}px`,
+            top: `${dragState.curY - dragState.height / 2}px`,
             width: `${dragState.width}px`,
+            height: `${dragState.height}px`,
             background: dragState.bg,
             color: dragState.fg,
             pointerEvents: 'none',
@@ -913,6 +919,7 @@ export function SongPanel() {
           }}
         >
           <span className="song-chip-name">{dragState.label}</span>
+          <span className="song-chip-bars">{dragState.barsText}</span>
         </div>
       )}
 
@@ -1447,10 +1454,9 @@ export function SeqRecordPanel() {
             void command({
               type: 'save_project',
               projectName: projectNameDraft.trim() || undefined,
-              triggerStockSave: true,
             }, (s) => s);
           }}>
-          Save Project</button>
+          Save Sidecar</button>
       </div>
       <p className="muted">Status: Holding SHIFT reveals SHIFT+B1 status in Companion header; Overdub rule (default off, empty pass = no new track, copied name+num, Tracks-full B1/B2/B3 without overwrite) runs in shared model & sidecar (`seq-record.overdub-overlay` unit hook unpinned).</p>
     </section>

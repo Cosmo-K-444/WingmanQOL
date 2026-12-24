@@ -358,7 +358,7 @@ void renderTopAndBottomBars(const SongOverlayState& st, uint8_t* buf) {
   fillRect(buf, 213, 194, 1, 46, sep);
   drawText(buf, 8, 199, "LOOP FROM", muted, 1);
   drawText(buf, 115, 199, "LOOP STEPS", muted, 1);
-  drawText(buf, 222, 199, st.shiftHeld ? "ZOOM" : "BARS ACROSS", muted, 1);
+  drawText(buf, 222, 199, "BARS ACROSS", muted, 1);
 
   std::string k1Val = "STEP " + std::to_string(st.braceStartStep + 1);
   std::string k2Val = std::to_string(std::max(1, st.braceSteps));
@@ -403,7 +403,11 @@ void renderSongOverlayRgba(const SongOverlayState& st, uint8_t* rgbaOut) {
     if (nm.size() > 10) nm = nm.substr(0, 10);
     status += " " + nm + " X" + std::to_string(s.repeats);
   }
-  status += " BAR " + std::to_string(curBar) + " OF " + std::to_string(totalBars);
+  status += " BAR " + std::to_string(curBar) + "/" + std::to_string(totalBars);
+  int dispBpm = (selIdx >= 0 && st.steps[selIdx].tempoBpm > 0)
+                    ? st.steps[selIdx].tempoBpm
+                    : static_cast<int>(std::llround(st.bpm > 0 ? st.bpm : 120.0));
+  status += " " + std::to_string(dispBpm) + "BPM";
   if (st.shiftHeld) status += " MUTE TRACK";
   drawText(rgbaOut, 6, 27, status, white, 1);
 
@@ -509,33 +513,42 @@ void renderSongOverlayRgba(const SongOverlayState& st, uint8_t* rgbaOut) {
 
   // All 16 pad rows of the current pad bank (A..H), including empty rows.
   char bankCh = (st.padBank >= 'A' && st.padBank <= 'H') ? st.padBank : 'A';
+  bool anySolo = false;
+  for (const auto& tr : st.tracks) if (tr.solo) { anySolo = true; break; }
   int rowH = 8;
   int rowY0 = 60;
   for (int r = 0; r < 16; ++r) {
     int tid = r + 1;
     int y = rowY0 + r * rowH;
     bool trackMuted = false;
+    bool trackSolo = false;
     bool hasNotes = false;
     std::string trColor;
     for (const auto& tr : st.tracks) {
       if (tr.id == tid) {
         trackMuted = tr.mute;
+        trackSolo = tr.solo;
         hasNotes = tr.hasNotes;
         trColor = tr.color;
         break;
       }
     }
+    bool rowSilenced = anySolo ? !trackSolo : trackMuted;
     Rgba baseCol = parseHexColor(trColor, kDefaultTrackBase);
     Rgba rowCol = applyTrackGradient(baseCol, tid);
     bool isSelTrack = (tid == st.selectedTrack);
-    fillRect(rgbaOut, 2, y, 31, rowH - 1,
-             isSelTrack ? yellow
-                        : Rgba{static_cast<uint8_t>(rowCol.r / 2),
-                               static_cast<uint8_t>(rowCol.g / 2),
-                               static_cast<uint8_t>(rowCol.b / 2), 255});
-    char tbuf[8];
-    std::snprintf(tbuf, sizeof(tbuf), "%c%02d", bankCh, tid);
-    drawText(rgbaOut, 6, y, tbuf, isSelTrack ? black : white, 1);
+    Rgba hdrBg = isSelTrack
+        ? yellow
+        : (trackSolo ? Rgba{46, 170, 96, 255}
+                     : (rowSilenced ? Rgba{28, 30, 36, 255}
+                                    : Rgba{static_cast<uint8_t>(rowCol.r / 2),
+                                           static_cast<uint8_t>(rowCol.g / 2),
+                                           static_cast<uint8_t>(rowCol.b / 2), 255}));
+    fillRect(rgbaOut, 2, y, 31, rowH - 1, hdrBg);
+    char tbuf[10];
+    if (trackSolo) std::snprintf(tbuf, sizeof(tbuf), "%c%02dS", bankCh, tid);
+    else std::snprintf(tbuf, sizeof(tbuf), "%c%02d", bankCh, tid);
+    drawText(rgbaOut, 4, y, tbuf, isSelTrack ? black : (rowSilenced ? muted : white), 1);
 
     for (int i = 0; i < stepCount; ++i) {
       int sb = spans[i].startBar;
@@ -580,9 +593,9 @@ void renderSongOverlayRgba(const SongOverlayState& st, uint8_t* rgbaOut) {
                              ? stepBaseCol
                              : parseHexColor(cellColHex, stepBaseCol);
       Rgba cellCol = applyTrackGradient(cellBaseCol, tid);
-      bool cellMuted = trackMuted || partCellMuted ||
-                       (std::find(st.steps[i].cellMutes.begin(), st.steps[i].cellMutes.end(), tid) !=
-                        st.steps[i].cellMutes.end());
+      // Solo wins over row/cell mute; legacy bank-ambiguous cellMutes are no
+      // longer applied to dimming (0.3.63 exact bank:pad migration).
+      bool cellMuted = anySolo ? !trackSolo : (trackMuted || partCellMuted);
       if (cellMuted) {
         fillRect(rgbaOut, x0, y, bw, rowH - 1, {18, 20, 26, 255});
         if (bw >= 3) strokeRect(rgbaOut, x0, y, bw, rowH - 1, {118, 124, 138, 255});
@@ -639,6 +652,7 @@ std::string serializeOverlayState(const SongOverlayState& st) {
      << "playheadPos=" << st.playheadPos << "\n"
      << "totalBars=" << st.totalBars << "\n"
      << "editField=" << st.editField << "\n"
+     << "bpm=" << st.bpm << "\n"
      << "shiftHeld=" << (st.shiftHeld ? 1 : 0) << "\n";
   for (const auto& sp : st.steps) {
     os << "step=" << sp.id << "|" << sp.sequence << "|" << sp.bars << "|"
@@ -694,6 +708,7 @@ bool parseOverlayState(const std::string& text, SongOverlayState& out) {
     else if (k == "playheadPos") next.playheadPos = std::atof(v.c_str());
     else if (k == "totalBars") next.totalBars = std::atoi(v.c_str());
     else if (k == "editField") next.editField = std::atoi(v.c_str());
+    else if (k == "bpm") next.bpm = std::atof(v.c_str());
     else if (k == "shiftHeld") next.shiftHeld = (std::atoi(v.c_str()) != 0);
     else if (k == "step") {
       std::vector<std::string> parts;

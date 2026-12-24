@@ -48,7 +48,7 @@ if [ "${WINGMAN_DRY_RUN:-0}" != "1" ] && ! wm_acquire_supervisor_lock; then
   wm_log "$MOD_DIR" "duplicate supervisor refused: another supervisor already running; exiting without launching stock"
   exit 0
 fi
-wm_log "$MOD_DIR" "supervisor lock acquired pid=$$ version=0.3.62 card_root=$CARD_ROOT mod_dir=$MOD_DIR"
+wm_log "$MOD_DIR" "supervisor lock acquired pid=$$ version=0.3.64 card_root=$CARD_ROOT mod_dir=$MOD_DIR"
 if [ -n "$CARD_ROOT" ] && wm_stray_root_mod "$CARD_ROOT" "$MOD_DIR"; then
   wm_log "$MOD_DIR" "stray incomplete root WingmanQOL detected at $CARD_ROOT/WingmanQOL; complete autorun layout in use; stray left untouched (manual migration in docs/INSTALL.md)"
 fi

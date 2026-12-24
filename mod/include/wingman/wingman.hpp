@@ -17,7 +17,7 @@
 
 namespace wingman {
 
-inline const char* kModVersion = "0.3.62";
+inline const char* kModVersion = "0.3.64";
 inline const char* kTargetFirmware = "1.4.0.8";
 inline const char* kModFolderName = "WingmanQOL";
 inline const char* kSidecarExtension = ".wmqol";
@@ -400,7 +400,7 @@ bool mdnsQueryAsksFor(const std::vector<uint8_t>& packet,
 // Change = Sequence. The unit-side backend sends via the ALSA
 // sequencer to stock's input port (dlopen libasound, no link dep).
 struct MidiEvent {
-  enum class Kind { NoteOn, NoteOff, ProgramChange, ControlChange, Start, Clock, Stop };
+  enum class Kind { NoteOn, NoteOff, ProgramChange, ControlChange, Start, Continue, SongPosition, Clock, Stop };
   Kind kind;
   int channel = 0;   // 0-based
   int data1 = 0;     // note / program
@@ -741,6 +741,7 @@ class StateModel {
   int songPlayheadBar_ = 0;     // Current placed/playing bar (0-based, bar-snapped)
   double songPlayheadPos_ = 0.0; // Continuous bar+beat position during playback
   bool songOverlayOpen_ = false;
+  bool songOverlayConfirmed_ = false;
   mutable uint64_t songOverlayMirrorGen_ = 1000000;
   mutable std::string lastOverlayMirrorHash_;
   std::string songOverlayError_;
@@ -753,6 +754,15 @@ class StateModel {
   bool songOverlayShiftHeld_ = false;
   std::vector<int> wholeTrackMutes_;  // legacy song-wide track mutes (kept for downgrade)
   std::vector<int> appliedStockMutes_;  // assumed stock mute set (diff tracking)
+  char appliedStockMuteBank_ = 'A';
+  struct SongUndoSnap {
+    std::vector<SongStep> steps;
+    int selectedStepId = 0;
+  };
+  std::vector<SongUndoSnap> songUndoStack_;
+  std::vector<SongUndoSnap> songRedoStack_;
+  std::string lastCoalescedCloseWritePath_;
+  int64_t lastCoalescedCloseWriteMs_ = 0;
   std::vector<MusicalTrackInfo> musicalTracks_;
   int selectedProjectTrackIdx_ = 0;
   std::string selectedPartKey_;
@@ -809,9 +819,9 @@ class StateModel {
   // Shared page state (redesign): companion sidebar selection and the
   // last page reported for the unit screen. Sync to the unit screen
   // stays applied:false until the page dispatch/input hooks are pinned.
-  std::string companionPage_ = "tracks";
-  std::string mpcPage_ = "tracks";
-  std::string stockPage_ = "tracks";
+  std::string companionPage_ = "song";
+  std::string mpcPage_ = "song";
+  std::string stockPage_ = "song";
   bool followUnit_ = true;
   std::vector<SequenceState> sequences_;
   std::vector<SongStep> song_;
@@ -931,6 +941,10 @@ class StateModel {
   bool loadProjectFromFileUnlocked(const std::string& path);
   void writeSongOverlayStateUnlocked() const;
   bool applyOverlayCommandUnlocked(const std::string& cmdLine);
+  void pushSongUndoSnapshotUnlocked();
+  bool restoreSongSnapshotJsonUnlocked(const std::string& jsonStr);
+  bool undoSongUnlocked();
+  bool redoSongUnlocked();
   std::vector<int> desiredStockMutesUnlocked() const;
   void applyDesiredStockMutesUnlocked();
   void enterSongOverlayUnlocked();
@@ -1055,6 +1069,9 @@ Json listSnapshots(const PathGuard& card);
 Json restoreSnapshot(const PathGuard& card, const std::string& snapshotName,
                      bool confirm);
 Json listCrashDumps(const PathGuard& card);
+int64_t fileModifiedEpoch(const std::string& absPath);
+Json fileEntryJson(const std::string& name, bool isDir, uint64_t size,
+                   int64_t modifiedEpoch);
 }  // namespace fileops
 
 }  // namespace wingman
