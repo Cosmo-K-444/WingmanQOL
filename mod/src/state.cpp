@@ -534,6 +534,7 @@ Json StateModel::toJson() const {
                                : loadFingerprint_));
   state.set("companionUndoHistory", companionUndoHistory_);
   state.set("wingman0336", wingman0336ToJsonUnlocked());
+  state.set("mixerBuses", mixerBuses_);
   state.set("blackbox", blackBoxSummaryUnlocked());
   if (wingman0336_.has("jobs") && wingman0336_.find("jobs")->isArray())
     state.set("jobs", *wingman0336_.find("jobs"));
@@ -3033,6 +3034,7 @@ bool StateModel::loadProjectFromFileUnlocked(const std::string& path) {
       // Parsed tracks replace the default Track 1-16 list, so empty
       // default lanes with names but no tracks do not remain.
       std::vector<TrackState> parsedTracks;
+      Json parsedBuses = Json::makeArray();
       std::map<std::string, std::string> savedTrackColors;
       for (const TrackState& old : tracks_)
         if (!old.name.empty() && !old.color.empty())
@@ -3040,16 +3042,33 @@ bool StateModel::loadProjectFromFileUnlocked(const std::string& path) {
       int tid = 1;
       for (size_t trIdx = 0; trIdx < trArr->arr.size(); ++trIdx) {
         const Json& tj = trArr->arr[trIdx];
-        if (!tj.isObject() || tid > kMaxTracks) break;
+        if (!tj.isObject()) continue;
         std::string tname = tj.getString("name", "");
-        if (tname.rfind("Submix", 0) == 0 || tname.rfind("Outputs", 0) == 0)
-          continue;
-        bool isMusicalDrum = false;
         const Json* prog = tj.find("program");
+        int64_t ptype = -1;
+        if (prog && prog->isObject()) intField(*prog, "type", ptype);
+        bool isBus = (tname.rfind("Submix", 0) == 0 ||
+                      tname.rfind("Outputs", 0) == 0 ||
+                      ptype == 8 || ptype == 9);
+        if (isBus) {
+          Json bus = Json::makeObject();
+          bus.set("trackIndex", Json::makeNumber(static_cast<double>(trIdx)));
+          bus.set("name", Json::makeString(tname.empty() ? ("Bus " + std::to_string(trIdx)) : tname));
+          bus.set("kind", Json::makeString(tname.rfind("Outputs", 0) == 0 || ptype == 9 ? "output" : "submix"));
+          bus.set("programType", Json::makeNumber(static_cast<double>(ptype)));
+          const Json* mix = tj.find("mixable");
+          if (mix && mix->isObject()) {
+            if (mix->has("volume")) bus.set("volume", *mix->find("volume"));
+            if (mix->has("pan")) bus.set("pan", *mix->find("pan"));
+            if (mix->has("mute")) bus.set("mute", *mix->find("mute"));
+          }
+          bus.set("readOnly", Json::makeBool(true));
+          parsedBuses.arr.push_back(std::move(bus));
+          continue;
+        }
+        if (tid > kMaxTracks) break;
+        bool isMusicalDrum = false;
         if (prog && prog->isObject()) {
-          int64_t ptype = -1;
-          if (intField(*prog, "type", ptype) && (ptype == 8 || ptype == 9))
-            continue;
           const Json* drum = prog->find("drum");
           const Json* insts = (drum && drum->isObject()) ? drum->find("instruments") : nullptr;
           if (ptype == 0 && insts && insts->isArray()) {
@@ -3160,6 +3179,7 @@ bool StateModel::loadProjectFromFileUnlocked(const std::string& path) {
         nt.color = colorIt != savedTrackColors.end() ? colorIt->second : "#FF3636";
         parsedTracks.push_back(std::move(nt));
       }
+      mixerBuses_ = std::move(parsedBuses);
       if (!parsedTracks.empty()) {
         tracks_ = std::move(parsedTracks);
         if (!findTrack(selectedTrack_)) selectedTrack_ = tracks_.front().id;

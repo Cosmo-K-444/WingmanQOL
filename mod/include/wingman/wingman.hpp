@@ -17,7 +17,7 @@
 
 namespace wingman {
 
-inline const char* kModVersion = "0.3.64";
+inline const char* kModVersion = "0.3.65";
 inline const char* kTargetFirmware = "1.4.0.8";
 inline const char* kModFolderName = "WingmanQOL";
 inline const char* kSidecarExtension = ".wmqol";
@@ -764,6 +764,7 @@ class StateModel {
   std::string lastCoalescedCloseWritePath_;
   int64_t lastCoalescedCloseWriteMs_ = 0;
   std::vector<MusicalTrackInfo> musicalTracks_;
+  Json mixerBuses_ = Json::makeArray();  // read-only .xpj Submix/Outputs/Master buses (F06)
   int selectedProjectTrackIdx_ = 0;
   std::string selectedPartKey_;
   std::string rowLabelMode_ = "B";  // "B" = sample first, "A" = bank+pad first

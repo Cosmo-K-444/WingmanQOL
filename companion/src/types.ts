@@ -347,6 +347,16 @@ export interface UnitState {
   songSaveFailed: boolean;
   readOnlyDemoProject?: boolean;
   musicalTracks?: MusicalTrackInfo[];
+  mixerBuses?: {
+    trackIndex: number;
+    name: string;
+    kind: 'submix' | 'output';
+    programType: number;
+    volume?: number;
+    pan?: number;
+    mute?: boolean;
+    readOnly: boolean;
+  }[];
   selectedProjectTrackIdx?: number;
   selectedPartKey?: string;
   rowLabelMode?: 'A' | 'B';
@@ -392,7 +402,7 @@ export const MCP_TOOLS = ['get_state','get_project','get_tracks','get_pads','get
   // Phase 3 + page sync
   'phase3_status','remote_tap','remote_control','pad_bank_hold','get_pad_bank','preview_automation_erase','get_page','set_companion_page','set_mpc_page','get_track_view','set_track_selection','set_selection_loop','apply_selection_fades','set_rec_quantize','quantize_notes','humanize_notes','spread_notes','create_sequence','rename_sequence','duplicate_sequence','delete_sequence','set_song_chain','add_song_step','remove_song_step','move_song_step','update_song_step','clear_song','play_song','get_mutes','set_mutes','clear_mutes','set_note_probability','get_metronome_schedule','get_automation','add_automation_point','erase_automation','clear_automation','undo_phase3','set_committed_popup','get_committed_popup','clear_selection_loop','get_midi_status','set_midi_settings',
   // 0.3.36 consolidated extensions
-  'explode_track','set_track_meta','set_sequence_extra','capture_sequence_state','recall_sequence_state','set_chop_128','chop_extract','chop_assign_all','chop_remap','start_sample_job','start_stem_job','cancel_sample_job','set_sample_select','match_key_apply','load_kit','load_keygroup','load_sxq','load_pad_bank','set_mixer_extra','set_pad_fx','print_pad_fx','print_knob_fx','remove_pad_fx','set_sample_record','sample_record_action','set_seq_record','toggle_overdub_new_track','finish_overdub_pass','tracks_full_choice','trash_file','list_trash','restore_trash','rename_file','move_file','copy_file','mkdir_file','list_snapshots','restore_snapshot','scan_expansions','inspect_kit','unpack_xpn','debug_blackbox'] as const;
+  'explode_track','set_track_meta','set_sequence_extra','capture_sequence_state','recall_sequence_state','set_chop_128','chop_extract','chop_assign_all','chop_remap','start_sample_job','start_stem_job','cancel_sample_job','set_sample_select','match_key_apply','load_kit','load_keygroup','load_sxq','load_pad_bank','set_mixer_extra','set_part_volume','set_mute_group_active','set_pad_fx','print_pad_fx','print_knob_fx','remove_pad_fx','set_sample_record','sample_record_action','set_seq_record','toggle_overdub_new_track','finish_overdub_pass','tracks_full_choice','trash_file','list_trash','restore_trash','rename_file','move_file','copy_file','mkdir_file','list_snapshots','restore_snapshot','scan_expansions','inspect_kit','unpack_xpn','debug_blackbox'] as const;
 
 /** Default MIDI pitch per pad (GM-ish drum map, pads 1-16). */
 export const PAD_PITCH = [36, 38, 42, 46, 39, 37, 43, 48, 49, 51, 70, 63, 56, 60, 62, 64];
@@ -1111,6 +1121,21 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
     wingman0336: s.wingman0336 && typeof s.wingman0336 === 'object' && !Array.isArray(s.wingman0336)
       ? (s.wingman0336 as Record<string, unknown>)
       : structuredClone(fallback?.wingman0336 ?? {}),
+    mixerBuses: Array.isArray(s.mixerBuses)
+      ? arr(s.mixerBuses).map((v) => {
+          const b = rec(v);
+          return {
+            trackIndex: Math.round(num(b.trackIndex, 0)),
+            name: str(b.name, 'Bus'),
+            kind: b.kind === 'output' ? 'output' as const : 'submix' as const,
+            programType: Math.round(num(b.programType, 8)),
+            volume: typeof b.volume === 'number' ? b.volume : undefined,
+            pan: typeof b.pan === 'number' ? b.pan : undefined,
+            mute: typeof b.mute === 'boolean' ? b.mute : undefined,
+            readOnly: true,
+          };
+        })
+      : (fallback?.mixerBuses ?? []),
   };
 }
 

@@ -340,7 +340,7 @@ export function InspectorPanel({ onHide: _onHide }: { onHide?: () => void }) {
   </aside>;
 }
 
-/** Mixer page: strips, inserts (4), sends/returns, outputs, mute groups, multi-select, meters & automation modes (no F43). */
+/** F06 + F07 Mixer: Tracks | Pads (A–H) | Buses / Master, Mute Groups 1–4, Multi Select (no F43, no fake meters). */
 export function MixerPanel() {
   const state = useStore((s) => s.state);
   const selectedTrack = useStore((s) => s.selectedTrack);
@@ -348,113 +348,292 @@ export function MixerPanel() {
   const selectTrack = useStore((s) => s.selectTrack);
   const renameTrack = useStore((s) => s.renameTrack);
   const clearAutomationLane = useStore((s) => s.clearAutomationLane);
+  const setPartVolume = useStore((s) => s.setPartVolume);
   const command = useStore((s) => s.command);
+
+  const [tab, setTab] = useState<'tracks' | 'pads' | 'buses'>('tracks');
+  const [padBank, setPadBank] = useState<string>(
+    state.padBank.letter && /^[A-H]$/.test(state.padBank.letter) ? state.padBank.letter : 'A'
+  );
   const mx = (state.wingman0336.mixer as Record<string, unknown> | undefined) ?? {};
   const multiSelect = Array.isArray(mx.multiSelect) ? (mx.multiSelect as number[]) : [];
+  const insertsMap = (mx.inserts && typeof mx.inserts === 'object' && !Array.isArray(mx.inserts))
+    ? mx.inserts as Record<string, string[]> : {};
+  const sendsMap = (mx.sends && typeof mx.sends === 'object' && !Array.isArray(mx.sends))
+    ? mx.sends as Record<string, number> : {};
+  const returnsMap = (mx.returns && typeof mx.returns === 'object' && !Array.isArray(mx.returns))
+    ? mx.returns as Record<string, number> : {};
+  const outputsMap = (mx.outputs && typeof mx.outputs === 'object' && !Array.isArray(mx.outputs))
+    ? mx.outputs as Record<string, string> : {};
+  const killEqMap = (mx.killEq && typeof mx.killEq === 'object' && !Array.isArray(mx.killEq))
+    ? mx.killEq as Record<string, boolean> : {};
+  const activeGroupsMap = (mx.activeMuteGroups && typeof mx.activeMuteGroups === 'object' && !Array.isArray(mx.activeMuteGroups))
+    ? mx.activeMuteGroups as Record<string, boolean> : {};
+
   const track = state.tracks.find((t) => t.id === selectedTrack) ?? state.tracks[0];
-  const [slot1, setSlot1] = useState('EQ');
-  const [slot2, setSlot2] = useState('Compressor');
-  const [slot3, setSlot3] = useState('None');
-  const [slot4, setSlot4] = useState('None');
-  const [sendVal, setSendVal] = useState(0);
-  const [retVal, setRetVal] = useState(0.5);
-  const [outputRoute, setOutputRoute] = useState('Main 1/2');
   const [renameDraft, setRenameDraft] = useState(track?.name ?? '');
+  useEffect(() => { setRenameDraft(track?.name ?? ''); }, [track?.id, track?.name]);
+
+  const activeMt = (state.musicalTracks ?? []).find(
+    (m) => m.trackIndex === state.selectedProjectTrackIdx
+  ) ?? (state.musicalTracks ?? [])[0] ?? null;
+  const partTi = activeMt ? activeMt.trackIndex : (state.selectedProjectTrackIdx ?? 0);
+  const bankIdx = Math.max(0, Math.min(7, padBank.charCodeAt(0) - 65));
+  const partMutes = state.partMutes ?? [];
+  const partSolos = state.partSolos ?? [];
+  const partKeyOf = (padNum: number) => `${partTi}:${padBank}:${padNum}`;
 
   const sendMixer = (id: string, patch: Record<string, unknown>) => {
-    void command({ type: 'set_mixer_extra', _sourceId: id, _sourceColor: 'sampqol', ...patch }, (s) => ({
-      ...s,
-      wingman0336: { ...s.wingman0336, mixer: { ...((s.wingman0336.mixer as Record<string, unknown>) ?? {}), ...patch } },
-    }));
+    void command({ type: 'set_mixer_extra', _sourceId: id, _sourceColor: 'sampqol', ...patch }, (s) => {
+      const cur = (s.wingman0336.mixer && typeof s.wingman0336.mixer === 'object')
+        ? s.wingman0336.mixer as Record<string, unknown> : {};
+      const next: Record<string, unknown> = { ...cur };
+      for (const [k, v] of Object.entries(patch)) {
+        if (['inserts', 'sends', 'returns', 'outputs', 'killEq', 'muteGroups', 'activeMuteGroups'].includes(k)
+            && v && typeof v === 'object' && !Array.isArray(v)) {
+          const prevSub = (cur[k] && typeof cur[k] === 'object' && !Array.isArray(cur[k]))
+            ? cur[k] as Record<string, unknown> : {};
+          next[k] = { ...prevSub, ...(v as Record<string, unknown>) };
+        } else {
+          next[k] = v;
+        }
+      }
+      return { ...s, wingman0336: { ...s.wingman0336, mixer: next } };
+    });
   };
 
+  const togglePartMute = (pk: string, nextMuted: boolean) => {
+    void command({ type: 'set_part_mute', partKey: pk, muted: nextMuted }, (s) => {
+      const cur = new Set(s.partMutes ?? []);
+      if (nextMuted) cur.add(pk); else cur.delete(pk);
+      return { ...s, partMutes: Array.from(cur).sort() };
+    });
+  };
+
+  const togglePartSolo = (pk: string, nextSolo: boolean) => {
+    void command({ type: 'set_part_solo', partKey: pk, soloed: nextSolo }, (s) => {
+      const sols = new Set(s.partSolos ?? []);
+      const mutes = new Set(s.partMutes ?? []);
+      if (nextSolo) { sols.add(pk); mutes.delete(pk); } else sols.delete(pk);
+      return { ...s, partSolos: Array.from(sols).sort(), partMutes: Array.from(mutes).sort() };
+    });
+  };
+
+  const trKey = track ? String(track.id) : '1';
+  const curInserts = Array.isArray(insertsMap[trKey]) ? insertsMap[trKey] : ['None', 'None', 'None', 'None'];
+  const curSend = typeof sendsMap[trKey] === 'number' ? sendsMap[trKey] : 0;
+  const curReturn = typeof returnsMap[trKey] === 'number' ? returnsMap[trKey] : 0.5;
+  const curOutput = typeof outputsMap[trKey] === 'string' ? outputsMap[trKey] : 'Main 1/2';
+  const curKillEq = Boolean(killEqMap[trKey]);
+  const buses = state.mixerBuses ?? [];
+
   return <section className="panel" aria-label="Mixer">
-    <div className="panel-head"><h2>Mixer</h2>
-      <span className="muted">{state.tracks.length} tracks · Multi Select ({multiSelect.length}) · Meters: unavailable (unit tap unpinned) · F43 rejected</span></div>
-    <div className="row wrap">
-      <label className="inline">Auto Mode
-        <select value={String(mx.autoMode ?? 'read')} onChange={(e) => sendMixer('mixer-auto-mode', { autoMode: e.target.value })}>
-          {['read', 'write', 'touch', 'latch'].map((m) => <option key={m} value={m}>{m}</option>)}
-        </select></label>
-      <label className="inline">Shape
-        <select value={String(mx.autoShape ?? 'linear')} onChange={(e) => sendMixer('mixer-auto-shape', { autoShape: e.target.value })}>
-          {['linear', 'step', 'smooth'].map((sh) => <option key={sh} value={sh}>{sh}</option>)}
-        </select></label>
-      <button type="button" className={`src-sampqol toggle${mx.silentTrackWrite ? ' on' : ''}`}
-        onClick={() => sendMixer('mixer-silent-write', { silentTrackWrite: !mx.silentTrackWrite })}>
-        Silent track write {mx.silentTrackWrite ? 'on' : 'off'}</button>
-      <button type="button" className={`src-sampqol toggle${mx.soloWrite ? ' on' : ''}`}
-        onClick={() => sendMixer('mixer-solo-write', { soloWrite: !mx.soloWrite })}>
-        Mute/Solo write {mx.soloWrite ? 'on' : 'off'}</button>
-      <button type="button" className="src-dfos danger" onClick={() => {
-        if (!window.confirm(`Clear automation lane on Track ${selectedTrack}?`)) return;
-        clearAutomationLane(selectedTrack, '');
-      }}>Clear Lane</button>
+    <div className="panel-head">
+      <h2>Mixer</h2>
+      <span className="muted">
+        {state.tracks.length} tracks · Multi Select ({multiSelect.length}) · Meters unavailable (unit tap unpinned) · F43 rejected
+      </span>
     </div>
-    {track && (
-      <div className="row wrap callout">
-        <strong>Track {track.id}: {track.name}</strong>
-        <input value={renameDraft} onChange={(e) => setRenameDraft(e.target.value)} placeholder="Track name" style={{ width: '8rem' }} />
-        <button type="button" className="src-sampqol" onClick={() => renameTrack(track.id, renameDraft)}>Rename</button>
-        <PalettePicker
-          label="Track colour"
-          value={track.color || DEFAULT_TRACK_COLOR}
-          onSelect={(hex) => setTrack(track.id, { color: hex })}
-        />
-        <label className="inline">Mute Group
-          <select value={track.muteGroup} onChange={(e) => void command({ type: 'set_track_meta', track: track.id, muteGroup: Number(e.target.value) }, (s) => s)}>
-            {[0, 1, 2, 3, 4].map((g) => <option key={g} value={g}>{g === 0 ? 'None' : `Group ${g}`}</option>)}
+
+    <div className="row wrap mixer-status-badges">
+      <span className="mixer-badge xpj">XPJ patch (reload needed): Pad Vol</span>
+      <span className="mixer-badge sidecar">Sidecar / model only — unit DSP hook unpinned</span>
+      <span className="mixer-badge muted-badge">Song-playback-only M/S (partMutes_/partSolos_)</span>
+    </div>
+
+    <div className="row wrap">
+      <div className="mixer-tabs" role="tablist" aria-label="Mixer views">
+        <button type="button" role="tab" aria-selected={tab === 'tracks'}
+          className={`toggle${tab === 'tracks' ? ' on' : ''}`} onClick={() => setTab('tracks')}>Tracks (F06)</button>
+        <button type="button" role="tab" aria-selected={tab === 'pads'}
+          className={`toggle${tab === 'pads' ? ' on' : ''}`} onClick={() => setTab('pads')}>Pads A–H (F07)</button>
+        <button type="button" role="tab" aria-selected={tab === 'buses'}
+          className={`toggle${tab === 'buses' ? ' on' : ''}`} onClick={() => setTab('buses')}>Buses / Master ({buses.length})</button>
+      </div>
+      <div className="row small" role="group" aria-label="Mute Groups">
+        <span className="muted">Mute Groups:</span>
+        {[1, 2, 3, 4].map((g) => {
+          const active = Boolean(activeGroupsMap[String(g)]);
+          return (
+            <button key={g} type="button"
+              className={`src-dfos toggle${active ? ' on' : ''}`}
+              aria-pressed={active}
+              title={`Toggle Mute Group ${g} (Song-playback-only partMutes_)`}
+              onClick={() => void command({ type: 'set_mute_group_active', group: g, active: !active, bank: padBank }, (s) => s)}>
+              G{g}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+
+    {tab === 'tracks' && <>
+      <div className="row wrap">
+        <label className="inline">Auto Mode
+          <select value={String(mx.autoMode ?? 'read')} onChange={(e) => sendMixer('mixer-auto-mode', { autoMode: e.target.value })}>
+            {['read', 'write', 'touch', 'latch'].map((m) => <option key={m} value={m}>{m}</option>)}
           </select></label>
-        <label className="inline">Output
-          <select value={outputRoute} onChange={(e) => { setOutputRoute(e.target.value); sendMixer('mixer-out', { outputs: { [track.id]: e.target.value } }); }}>
-            {['Main 1/2', 'Submix 1', 'Submix 2', 'Out 3/4'].map((o) => <option key={o} value={o}>{o}</option>)}
+        <label className="inline">Shape
+          <select value={String(mx.autoShape ?? 'linear')} onChange={(e) => sendMixer('mixer-auto-shape', { autoShape: e.target.value })}>
+            {['linear', 'step', 'smooth'].map((sh) => <option key={sh} value={sh}>{sh}</option>)}
           </select></label>
-        <label className="inline">Inserts (4):
-          <select value={slot1} onChange={(e) => setSlot1(e.target.value)}>{['None', 'EQ', 'Compressor', 'Limiter'].map((x) => <option key={x}>{x}</option>)}</select>
-          <select value={slot2} onChange={(e) => setSlot2(e.target.value)}>{['None', 'EQ', 'Compressor', 'Limiter'].map((x) => <option key={x}>{x}</option>)}</select>
-          <select value={slot3} onChange={(e) => setSlot3(e.target.value)}>{['None', 'Delay', 'Reverb', 'Distortion'].map((x) => <option key={x}>{x}</option>)}</select>
-          <select value={slot4} onChange={(e) => setSlot4(e.target.value)}>{['None', 'Delay', 'Reverb', 'Limiter'].map((x) => <option key={x}>{x}</option>)}</select>
-        </label>
-        <button type="button" className="src-sampqol" onClick={() => sendMixer('mixer-inserts', { inserts: { [track.id]: [slot1, slot2, slot3, slot4] } })}>Save Inserts</button>
-        <label className="inline">Send
-          <input type="number" min={0} max={1} step={0.05} value={sendVal} onChange={(e) => setSendVal(Number(e.target.value) || 0)} style={{ width: '4.5rem' }} /></label>
-        <label className="inline">Return
-          <input type="number" min={0} max={1} step={0.05} value={retVal} onChange={(e) => setRetVal(Number(e.target.value) || 0)} style={{ width: '4.5rem' }} /></label>
-        <button type="button" className="src-dfos" onClick={() => sendMixer('mixer-kill-eq', { killEq: { [track.id]: true } })}>Kill EQ</button>
+        <button type="button" className={`src-sampqol toggle${mx.silentTrackWrite ? ' on' : ''}`}
+          onClick={() => sendMixer('mixer-silent-write', { silentTrackWrite: !mx.silentTrackWrite })}>
+          Silent track write {mx.silentTrackWrite ? 'on' : 'off'}</button>
+        <button type="button" className={`src-sampqol toggle${mx.soloWrite ? ' on' : ''}`}
+          onClick={() => sendMixer('mixer-solo-write', { soloWrite: !mx.soloWrite })}>
+          Mute/Solo write {mx.soloWrite ? 'on' : 'off'}</button>
+        <button type="button" className="src-dfos danger" onClick={() => {
+          if (!window.confirm(`Clear automation lane on Track ${selectedTrack}?`)) return;
+          clearAutomationLane(selectedTrack, '');
+        }}>Clear Lane</button>
+      </div>
+
+      {track && (
+        <div className="row wrap callout">
+          <strong>Track {track.id}: {track.name}</strong>
+          <input value={renameDraft} onChange={(e) => setRenameDraft(e.target.value)} placeholder="Track name" style={{ width: '8rem' }} />
+          <button type="button" className="src-sampqol" onClick={() => renameTrack(track.id, renameDraft)}>Rename</button>
+          <PalettePicker
+            label="Track colour"
+            value={track.color || DEFAULT_TRACK_COLOR}
+            onSelect={(hex) => setTrack(track.id, { color: hex })}
+          />
+          <label className="inline">Mute Group
+            <select value={track.muteGroup} onChange={(e) => void command({ type: 'set_track_meta', track: track.id, muteGroup: Number(e.target.value) }, (s) => s)}>
+              {[0, 1, 2, 3, 4].map((g) => <option key={g} value={g}>{g === 0 ? 'None' : `Group ${g}`}</option>)}
+            </select></label>
+          <label className="inline">Output
+            <select value={curOutput} onChange={(e) => sendMixer('mixer-out', { outputs: { [trKey]: e.target.value } })}>
+              {['Main 1/2', 'Submix 1', 'Submix 2', 'Out 3/4'].map((o) => <option key={o} value={o}>{o}</option>)}
+            </select></label>
+          <label className="inline">Inserts (4):
+            {[0, 1, 2, 3].map((slotIdx) => {
+              const opts = slotIdx < 2 ? ['None', 'EQ', 'Compressor', 'Limiter'] : ['None', 'Delay', 'Reverb', 'Distortion', 'Limiter'];
+              const val = curInserts[slotIdx] ?? 'None';
+              return (
+                <select key={slotIdx} aria-label={`Insert slot ${slotIdx + 1}`} value={val}
+                  onChange={(e) => {
+                    const nextSlots = [0, 1, 2, 3].map((i) => i === slotIdx ? e.target.value : (curInserts[i] ?? 'None'));
+                    sendMixer(`mixer-insert-${slotIdx + 1}`, { inserts: { [trKey]: nextSlots } });
+                  }}>
+                  {opts.map((x) => <option key={x} value={x}>{x}</option>)}
+                </select>
+              );
+            })}
+          </label>
+          <label className="inline">Send
+            <input type="number" min={0} max={1} step={0.05} value={curSend}
+              onChange={(e) => sendMixer('mixer-send', { sends: { [trKey]: Math.max(0, Math.min(1, Number(e.target.value) || 0)) } })}
+              style={{ width: '4.5rem' }} /></label>
+          <label className="inline">Return
+            <input type="number" min={0} max={1} step={0.05} value={curReturn}
+              onChange={(e) => sendMixer('mixer-return', { returns: { [trKey]: Math.max(0, Math.min(1, Number(e.target.value) || 0)) } })}
+              style={{ width: '4.5rem' }} /></label>
+          <button type="button" className={`src-dfos toggle${curKillEq ? ' on' : ''}`}
+            aria-pressed={curKillEq}
+            onClick={() => sendMixer('mixer-kill-eq', { killEq: { [trKey]: !curKillEq } })}>
+            Kill EQ {curKillEq ? 'on' : 'off'}</button>
+        </div>
+      )}
+
+      <div className="mixer-strips">{state.tracks.map((t) => {
+        const selMulti = multiSelect.includes(t.id);
+        const pk = partKeyOf(t.id);
+        const isMuted = partMutes.includes(pk);
+        const isSolo = partSolos.includes(pk);
+        const targetIds = selMulti && multiSelect.length > 1 ? multiSelect : [t.id];
+        return (
+        <div key={t.id} className={`mixer-strip${t.id === selectedTrack ? ' selected' : ''}`}>
+          <button className="strip-name src-both" onClick={() => selectTrack(t.id)}
+            title={`Select track ${t.id}`}>
+            {t.color && <span className="track-dot" style={{ background: t.color }} aria-hidden />}
+            {t.id} {t.name}
+          </button>
+          <Knob label="Vol" size="small" value={t.volume} min={0} max={1} step={0.01}
+            defaultValue={0.8} format={(v) => `${Math.round(v * 100)}%`}
+            ariaLabel={`${t.name} volume`}
+            onChange={(v) => { for (const id of targetIds) setTrack(id, { volume: v }); }} />
+          <Knob label="Pan" size="small" value={t.pan} min={-1} max={1} step={0.01}
+            bipolar defaultValue={0} format={panLabel}
+            ariaLabel={`${t.name} pan`}
+            onChange={(v) => { for (const id of targetIds) setTrack(id, { pan: v }); }} />
+          <div className="row small">
+            <button className={`src-both ${isMuted ? 'toggle on' : 'toggle'}`} aria-pressed={isMuted}
+              onClick={() => { for (const id of targetIds) togglePartMute(partKeyOf(id), !isMuted); }}>M</button>
+            <button className={`src-both ${isSolo ? 'toggle on solo' : 'toggle'}`} aria-pressed={isSolo}
+              onClick={() => { for (const id of targetIds) togglePartSolo(partKeyOf(id), !isSolo); }}>S</button>
+            <button className={`src-dfos ${selMulti ? 'toggle on' : 'toggle'}`} aria-pressed={selMulti}
+              onClick={() => {
+                const next = selMulti ? multiSelect.filter((x) => x !== t.id) : [...multiSelect, t.id];
+                sendMixer(`mixer-multi-${t.id}`, { multiSelect: next });
+              }}>Multi</button>
+          </div>
+          {t.muteGroup > 0 && <small className="muted">G{t.muteGroup}</small>}
+        </div>);
+      })}</div>
+    </>}
+
+    {tab === 'pads' && <>
+      <div className="row wrap">
+        <div className="pad-bank-strip" style={{ flex: '1 1 280px' }} role="group" aria-label="Mixer Pad Bank">
+          {['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'].map((b) => (
+            <button key={b} type="button"
+              className={`pad-bank-btn${padBank === b ? ' active' : ''}`}
+              aria-pressed={padBank === b} onClick={() => setPadBank(b)}>{b}</button>
+          ))}
+        </div>
+        <span className="muted">Active track index: {partTi} · Volume writes .xpj <code>mixable.volume</code> (reload needed)</span>
+      </div>
+      <div className="mixer-strips">
+        {Array.from({ length: 16 }, (_, idx) => {
+          const padNum = idx + 1;
+          const padIdx = bankIdx * 16 + idx;
+          const midiNote = activeMt ? (activeMt.noteForPad[padIdx] ?? (36 + padIdx)) : (36 + padIdx);
+          const sName = activeMt ? (activeMt.sampleNameForNote[midiNote] ?? '') : '';
+          const vol = activeMt?.volumeForPad?.[padIdx] ?? (state.pads[idx]?.volume ?? 1.0);
+          const pk = partKeyOf(padNum);
+          const isMuted = partMutes.includes(pk);
+          const isSolo = partSolos.includes(pk);
+          return (
+            <div key={pk} className="mixer-strip">
+              <span className="strip-name" title={sName || `${padBank}${padNum}`}>
+                <strong>{padBank}{String(padNum).padStart(2, '0')}</strong> {sName || '—'}
+              </span>
+              <Knob label="Vol" size="small" value={vol} min={0} max={1} step={0.01}
+                defaultValue={1.0} format={(v) => `${Math.round(v * 100)}%`}
+                ariaLabel={`Pad ${padBank}${padNum} volume`}
+                onChange={(v) => setPartVolume(partTi, padIdx, pk, v)} />
+              <div className="row small">
+                <button className={`src-both ${isMuted ? 'toggle on' : 'toggle'}`} aria-pressed={isMuted}
+                  onClick={() => togglePartMute(pk, !isMuted)}>M</button>
+                <button className={`src-both ${isSolo ? 'toggle on solo' : 'toggle'}`} aria-pressed={isSolo}
+                  onClick={() => togglePartSolo(pk, !isSolo)}>S</button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </>}
+
+    {tab === 'buses' && (
+      <div className="mixer-strips">
+        {buses.length === 0 ? (
+          <p className="muted">No Submix/Outputs buses parsed from the currently loaded project (.xpj read-only display).</p>
+        ) : buses.map((b) => (
+          <div key={b.trackIndex} className="mixer-strip">
+            <span className="strip-name">{b.name}</span>
+            <small className="muted">{b.kind} · type {b.programType} · read-only</small>
+            <Knob label="Vol" size="small" disabled value={typeof b.volume === 'number' ? b.volume : 1}
+              min={0} max={1} step={0.01} defaultValue={1}
+              format={(v) => `${Math.round(v * 100)}%`} onChange={() => {}} />
+            <Knob label="Pan" size="small" disabled bipolar value={typeof b.pan === 'number' ? b.pan : 0}
+              min={-1} max={1} step={0.01} defaultValue={0}
+              format={panLabel} onChange={() => {}} />
+            <span className="muted">{b.mute ? 'Muted' : 'Active'}</span>
+          </div>
+        ))}
       </div>
     )}
-    <div className="mixer-strips">{state.tracks.map((t) => {
-      const selMulti = multiSelect.includes(t.id);
-      return (
-      <div key={t.id} className={`mixer-strip${t.id === selectedTrack ? ' selected' : ''}`}>
-        <button className="strip-name src-both" onClick={() => selectTrack(t.id)}
-          title={`Select track ${t.id}`}>
-          {t.color && <span className="track-dot" style={{ background: t.color }} aria-hidden />}
-          {t.id} {t.name}
-        </button>
-        <Knob label="Vol" size="small" value={t.volume} min={0} max={1} step={0.01}
-          defaultValue={0.8} format={(v) => `${Math.round(v * 100)}%`}
-          ariaLabel={`${t.name} volume`}
-          onChange={(v) => {
-            const ids = selMulti && multiSelect.length > 1 ? multiSelect : [t.id];
-            for (const id of ids) setTrack(id, { volume: v });
-          }} />
-        <Knob label="Pan" size="small" value={t.pan} min={-1} max={1} step={0.01}
-          bipolar defaultValue={0} format={panLabel}
-          ariaLabel={`${t.name} pan`}
-          onChange={(v) => setTrack(t.id, { pan: v })} />
-        <div className="row small">
-          <button className={`src-both ${t.mute ? 'toggle on' : 'toggle'}`} aria-pressed={t.mute}
-            onClick={() => setTrack(t.id, { mute: !t.mute })}>M</button>
-          <button className={`src-both ${t.solo ? 'toggle on solo' : 'toggle'}`} aria-pressed={t.solo}
-            onClick={() => setTrack(t.id, { solo: !t.solo })}>S</button>
-          <button className={`src-dfos ${selMulti ? 'toggle on' : 'toggle'}`} aria-pressed={selMulti}
-            onClick={() => {
-              const next = selMulti ? multiSelect.filter((x) => x !== t.id) : [...multiSelect, t.id];
-              sendMixer(`mixer-multi-${t.id}`, { multiSelect: next });
-            }}>Multi</button>
-        </div>
-      </div>);
-    })}</div>
   </section>;
 }

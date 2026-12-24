@@ -696,18 +696,86 @@ bool StateModel::applyWingman0336Command(const Json& cmd, const std::string& nam
   }
 
   // ---- Mixer & Pad FX (no F43) ----
-  if (name == "set_mixer_extra" || name == "set_pad_fx" ||
-      name == "print_pad_fx" || name == "print_knob_fx" || name == "remove_pad_fx") {
+  if (name == "set_mixer_extra" || name == "set_mute_group_active" ||
+      name == "set_pad_fx" || name == "print_pad_fx" ||
+      name == "print_knob_fx" || name == "remove_pad_fx") {
     if ((name == "print_pad_fx" || name == "print_knob_fx" || name == "remove_pad_fx") &&
         !cmd.getBool("confirm", false)) {
       ok = false; error = name + " requires confirm:true"; return true;
     }
+    if (name == "set_mute_group_active") {
+      int group = static_cast<int>(cmd.getNumber("group", 0));
+      if (group < 1 || group > 4) {
+        ok = false; error = "group must be 1..4"; return true;
+      }
+      bool active = cmd.getBool("active", true);
+      std::string bankStr = cmd.getString("bank", "");
+      char bankCh = (!bankStr.empty() && bankStr[0] >= 'A' && bankStr[0] <= 'H')
+                        ? bankStr[0]
+                        : ((songOverlayPadBank_ >= 'A' && songOverlayPadBank_ <= 'H') ? songOverlayPadBank_ : 'A');
+      int changed = 0;
+      for (const TrackState& t : tracks_) {
+        if (t.muteGroup != group) continue;
+        std::string pk = std::to_string(selectedProjectTrackIdx_) + ":" +
+                         std::string(1, bankCh) + ":" + std::to_string(t.id);
+        auto it = std::find(partMutes_.begin(), partMutes_.end(), pk);
+        if (active && it == partMutes_.end()) {
+          partMutes_.push_back(pk);
+          ++changed;
+        } else if (!active && it != partMutes_.end()) {
+          partMutes_.erase(it);
+          ++changed;
+        }
+      }
+      std::sort(partMutes_.begin(), partMutes_.end());
+      Json mx = wingman0336_.has("mixer") ? *wingman0336_.find("mixer") : Json::makeObject();
+      Json amg = mx.has("activeMuteGroups") && mx.find("activeMuteGroups")->isObject()
+                     ? *mx.find("activeMuteGroups") : Json::makeObject();
+      amg.set(std::to_string(group), Json::makeBool(active));
+      mx.set("activeMuteGroups", amg);
+      wingman0336_.set("mixer", mx);
+      markSongDirtyUnlocked("set_mute_group_active");
+      applyDesiredStockMutesUnlocked();
+      modelUpdated = true;
+      result = Json::makeObject();
+      result.set("group", Json::makeNumber(group));
+      result.set("active", Json::makeBool(active));
+      result.set("bank", Json::makeString(std::string(1, bankCh)));
+      result.set("partsChanged", Json::makeNumber(changed));
+      result.set("status", Json::makeString("song-scope-part-mutes"));
+      hasResult = true;
+      reason = "Mute group updated in Song-playback-only partMutes_";
+      return true;
+    }
     if (name == "set_mixer_extra") {
       Json mx = wingman0336_.has("mixer") ? *wingman0336_.find("mixer") : Json::makeObject();
-      mergeObject(mx, cmd);
+      static const char* kMapKeys[] = {"inserts", "sends", "returns", "outputs", "killEq", "muteGroups", "activeMuteGroups"};
+      for (const auto& kv : cmd.obj) {
+        if (kv.first == "command" || kv.first == "type" ||
+            kv.first == "_sourceId" || kv.first == "_sourceColor") continue;
+        bool isMapKey = false;
+        for (const char* mk : kMapKeys) {
+          if (kv.first == mk) { isMapKey = true; break; }
+        }
+        if (isMapKey && kv.second.isObject()) {
+          Json existing = (mx.has(kv.first) && mx.find(kv.first)->isObject())
+                              ? *mx.find(kv.first) : Json::makeObject();
+          for (const auto& sub : kv.second.obj) {
+            existing.set(sub.first, sub.second);
+          }
+          mx.set(kv.first, existing);
+        } else {
+          mx.set(kv.first, kv.second);
+        }
+      }
       wingman0336_.set("mixer", mx);
       modelUpdated = true;
-      reason = "Mixer routing/inserts/sends/returns/groups/mode updated in sidecar (unit engine hook unpinned)";
+      result = Json::makeObject();
+      result.set("status", Json::makeString("sidecar-only"));
+      result.set("routeStatus", Json::makeString("unit-hook-unpinned"));
+      result.set("xpjWrite", Json::makeString("mixable.volume-only-via-set_part_volume"));
+      hasResult = true;
+      reason = "Mixer routing/inserts/sends/returns/groups/mode merged in sidecar (unit DSP hook unpinned)";
       return true;
     }
     Json pf = wingman0336_.has("padFx") ? *wingman0336_.find("padFx") : Json::makeObject();
