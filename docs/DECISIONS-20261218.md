@@ -508,3 +508,94 @@ No generic decision-needed label without exact evidence.
 - No Song steps and no sequences shows text instead of grid: `Record sequences to start arranging`.
 - Loop, Play, Zoom, and Fold controls are disabled when no Song steps and no sequences exist.
 - No build, package, install, reboot, or merge starts from this documents update alone.
+
+### Decisions, designs, and test records update (25 Dec 2026)
+
+#### Mute and Solo decisions
+
+- Solo wins over row mute and cell mute for soloed rows.
+- Non-soloed rows are silent while any Solo is on.
+- Multiple solos are allowed.
+- Solo on turns that row Mute off.
+- Arrange Mute silences the exact bank and pad row across the whole Song.
+- Device SHIFT+MUTE toggles exact bank and pad mute, dims the row, silences the part, no yellow pad flash.
+- Device plain MUTE mutes the exact bank and pad part in the selected Song step only.
+- Pending: part-mute scope details, stop-restore behaviour, legacy cell-mute migration, SHIFT+MUTE wording.
+
+#### Device Stop decision
+
+- Option A decided: WingmanQOL detects the second STOP press inside device Arrange and runs stop-all immediately.
+- Long ringing samples stop.
+- Arrange stays open.
+
+#### Warp decisions and pending decision
+
+- Warp engines: Rubber Band R3 and Signalsmith Stretch, choice in Settings, both built first, ear test after route works.
+- No copied Ableton code.
+- Warp transient-to-BPM mapping is included in next-build item 12 scope: detected transients mapped onto target BPM grid positions, variable time stretch between transients.
+- Pending variables: transient threshold and spacing, target grid, mapping rule and manual markers, segment stretch limits, preview markers, helper variable time map route.
+- Pending Decision 3: Warp preview processed sample first, or replace original sample after confirmation.
+
+#### Stock Save final decision
+
+- Follow the SampQOL route.
+- File page Save is sidecar only, labelled and reported as sidecar only.
+- Stock .xpj is saved through the stock Project menu.
+- WingmanQOL hooks stock save and load so the .wmqol sidecar saves and loads with the stock project.
+- No synthetic Project-menu route.
+- No internal save call.
+- No helper probe for stock Save.
+- Earlier synthetic stock Save wording in older sections is superseded by this decision.
+- Never claim project saved when only the sidecar saved.
+
+#### Approved designs
+
+- Pad Sample design: waveform above pads, pads 4 by 4 at the bottom, bank buttons at the top of the pads, waveform inside each pad, label under pad, selected pad yellow glow, beige panel, blue gradient buttons, orange active, black and green buttons, uppercase labels, compact Chop, Process, Warp, and Pitch controls side by side.
+- Pad Sample approved screenshot: docs/ui-screenshots/pad-sample-mockup.png.
+- Song Arrange approved screenshot: docs/ui-screenshots/song-arrange-mockup.png.
+- File page approved screenshot: docs/ui-screenshots/file-page-mockup.png.
+- File page design: Back, Forward, Up, Inspector right, Internal and SD tabs red, orange selected. Servers tab is removed by next-build item 23.
+- File page route: Chonky2 interface, Melodee pattern only, no copied AGPL code, drag-and-drop upload with confirm overwrite, Modified column, Internal shows MPC Documents and UserContent only, never hide autorun.sh, always hide system files.
+- Song Arrange design: sequence track rows maximum height 56px, name column 220px, sample name first, row label default Kick A01 style, Inspector label exactly Track colour, Fold hides empty by default, press shows all 128, Companion selection changes nothing on the device.
+- Empty Arrange with sequences shows a blank grid.
+- No steps and no sequences shows exact text Record sequences to start arranging, with Loop, Play, Zoom, and Fold disabled.
+- Colour palettes open inside the popup.
+- Zoom wording is bars across, mousewheel on the slider.
+- Double-click previews the exact cell through browser WebAudio.
+- Fold button is green when folded.
+- No top pills, no Sequence dropdown, no added panels.
+- Inspector width 392px, Mirror exact 320 by 240.
+- KNOB FX is not a Song Arrange exit button.
+- Tracks is a Companion sidebar page, and next-build item 7 hides Tracks from the Companion sidebar.
+- UI Designer is a separate app outside the repo and sidebar. Layout saving was removed.
+
+#### Volume decision
+
+- Volume knob controls instruments[padIdx].mixable.volume for the exact bank and pad.
+- This field also changes live pad play and every sequence using that pad.
+- No fake volume knob.
+- Write-and-reload proof is next-build item 18.
+
+#### SMB and AFP removal decision
+
+- Next-build item 23 removes SMB and AFP completely.
+- Remove all code and libraries supporting SMB and AFP.
+- Remove packaged smbclient and afpcmd helpers.
+- Remove File page Servers screen, server entry, discovery, browse, download, and copy-to-card routes.
+- Remove settings and stored server entries.
+- Remove build references, packaging references, and tests for those routes.
+- Items 20 and 22 are superseded and must not be built.
+
+#### Test records
+
+- 0.3.62 host tests: 862 passed, 0 failed.
+- 0.3.62 supervisor tests: 188 passed, 0 failed.
+- 0.3.62 helper tests: 34 passed, 0 failed.
+- 0.3.62 card install: hashes 262 ok, 0 bad, 2 preserved against the zip itself.
+- 0.3.62 supervisor pins check on MPC Sample: PASS, 241 pins.
+- Settings, supervisor configuration, TLS, logs, and backups preserved at install.
+- Hardware testing after 0.3.62 install found faults behind next-build items 1 to 22.
+- Proven: boot ask-once with autorun.sh untouched at card root, duplicate guard, animated logo, clean shutdown, disconnected overlay, Mirror Remote Screen auto-login, browser audio stereo 2 channel 44100 Hz about 10 ms, pads, true held SHIFT, PAD BANK hold-and-choose, Direct SHIFT CHOP and UNDO, popup following, Save Project diagnostics both cases.
+- Unverified, do not claim fixed: Companion Song follow after SHIFT+PAD12, Song restore and save detection from the 0.3.56 list, SHIFT labels, Mirror persistence and performance, File folder Rename, Copy, and Move, Warp on hardware, volume write-and-reload, playhead offset.
+- Reboot B2 code is removed and verified absent. No asking, testing, or gates about it.
+- Touchscreen and handphone tests are final pre-public only.
