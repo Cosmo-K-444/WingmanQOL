@@ -504,3 +504,15 @@ Consolidated 0.3.34 build per the 0.3.34 prompt: all 44 proving gates removed, C
 - No Song steps and no sequences shows `Record sequences to start arranging` instead of grid, with Loop, Play, Zoom, and Fold disabled.
 - Open decisions remain open until decided: exact maximum track row height, exact track name width, exact zoom level wording, cell preview route and length, palette gradient scope per step column or whole Song, stock Save failure recovery and read-only or unsaved project behaviour.
 - No build starts from this scope update alone.
+
+### Logged next-build item 23 (25 Dec 2026)
+
+- Item 23: Remove SMB and AFP completely.
+- Remove all code and libraries supporting SMB and AFP.
+- Remove packaged smbclient and afpcmd helpers.
+- Remove File page Servers screen, server entry, discovery, browse, download, and copy-to-card routes.
+- Remove SMB and AFP settings and stored server entries.
+- Remove SMB and AFP build references, packaging references, and tests for those routes.
+- Next-build items 20 and 22 are superseded by item 23 and must not be built.
+- Item 15 File page Servers tab is removed by item 23.
+- No build starts from this scope update alone.
