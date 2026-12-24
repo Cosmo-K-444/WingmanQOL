@@ -516,3 +516,62 @@ Consolidated 0.3.34 build per the 0.3.34 prompt: all 44 proving gates removed, C
 - Next-build items 20 and 22 are superseded by item 23 and must not be built.
 - Item 15 File page Servers tab is removed by item 23.
 - No build starts from this scope update alone.
+
+### Next-build items 1 to 23, complete list (recorded 25 Dec 2026)
+
+- Status: none built.
+- Scope and order are decided by the project owner only.
+- One consolidated build when authorised.
+- Nothing builds without a literal go-ahead naming builder and exact action.
+- Logged items stay pending until removal, completion, or scope change is approved.
+- Item 23 supersedes items 20 and 22.
+
+1. Arrange Mute silences the exact bank and pad row across the whole Song.
+2. Arrange Solo silences non-solo rows. Solo on turns that track Mute off.
+3. Device SHIFT+MUTE toggles exact bank and pad mute, dims the row, silences the part, no yellow pad flash.
+4. Device plain MUTE mutes the exact bank and pad part in the selected Song step only.
+5. Playhead selection starts playback at that exact position, not the step beginning.
+6. Device double Stop stops playback immediately, including long ringing samples.
+7. Hide Tracks from the Companion sidebar.
+8. Pad Sample main waveform shows the selected sample, its name, and correct trim shading.
+9. Pad Sample pads show a waveform inside each filled pad and the name label under it.
+10. Pad Bank A to H buttons load that bank samples, names, and waveforms.
+11. Pad grid fits the browser height. All four rows and the selected pad yellow glow are visible.
+12. Warp BPM and Warp button run the real helper with pad sample, engine, BPM factor, and semitones, with plain result or error. Warp transient-to-BPM mapping is included in item 12 scope.
+13. BPM and Semitone knobs, labels, and values look enabled only when the sample is not empty.
+14. Companion Song Arrange click with Follow on opens device Arrange. Mirror must not claim it until the helper confirms.
+15. File page uses the approved mockup with Back, Forward, Up, Inspector right, Internal and SD tabs red, orange selected. Servers tab is removed by item 23.
+16. Pad Sample double-click .xpj loads it as a project, with unsaved-changes warning, buttons Load Project and Cancel.
+17. File page Save is sidecar only. Hook stock save and load so the sidecar travels with the project.
+18. Volume knob write-and-reload proof for mixable.volume, with backup, targeted patch, atomic rename, and unsaved-edits warning.
+19. Warp CPU, latency, and quality ear test once the route works, both engines.
+20. SMB and AFP hardware browse, download, and copy-to-card test with a real server. Superseded by item 23. Do not build.
+21. Device encoder and buttons: SHIFT encoder track up and down, SHIFT+MINUS undo, SHIFT+PLUS redo, plain PLUS and MINUS move step right and left, K3 BARS ACROSS, SHIFT encoder zoom removed, no new SHIFT labels, BPM display on Song entry.
+22. SMB and AFP helper lookup fix. Superseded by item 23. Do not build.
+23. Remove SMB and AFP completely, all code and libraries supporting SMB and AFP, packaged helpers, File page Servers screen and routes, settings and stored server entries, build and packaging references, and tests for those routes.
+
+Logged items not in items 1 to 23, never dropped without approval:
+
+- Deferred autosave group: recovery copies, startup recovery prompt, autosave dot, Settings Log text area labelled Log, Settings labels and device controls.
+- Narrow layout.
+- Remote Screen Share Audio and USB host mode.
+- Companion Song follow after SHIFT+PAD12 verification.
+- Read-only demo sidecar fallback, paused.
+- Companion drag handle becomes the dragged chip, full chip versus smaller label undecided.
+- Device move-steps decision.
+
+### 0.3.62 build, install, and test record (22 Dec 2026)
+
+- 0.3.62 was built as one consolidated build of items 1 to 52 from the previous list.
+- Build commits on review branch: b2b6cf4, fixes 9d426ff and f89f4a7.
+- Host tests: 862 passed, 0 failed.
+- Supervisor tests: 188 passed, 0 failed.
+- Helper tests: 34 passed, 0 failed.
+- 0.3.62 was packaged and installed to the MPC Sample card on 22 Dec 2026 at about 22:59 SGT.
+- Card hashes checked against the zip itself: 262 ok, 0 bad, 2 preserved.
+- Supervisor pins check passed on the MPC Sample: 241 pins.
+- Settings, supervisor configuration, TLS, logs, and backups were preserved.
+- No reboot and no merge were done by the installer.
+- Hardware testing after install found the faults behind next-build items 1 to 22.
+- Unverified, do not claim fixed: Companion Song follow after SHIFT+PAD12, Warp on hardware, volume write-and-reload, playhead offset, File folder Rename, Copy, and Move.
+- No build starts from this record alone.
