@@ -17,7 +17,7 @@
 
 namespace wingman {
 
-inline const char* kModVersion = "0.3.68";
+inline const char* kModVersion = "0.3.69";
 inline const char* kTargetFirmware = "1.4.0.8";
 inline const char* kModFolderName = "WingmanQOL";
 inline const char* kSidecarExtension = ".wmqol";
@@ -934,6 +934,7 @@ class StateModel {
   const SequenceState* findSequence(int id) const;
   int effectiveStepBarsUnlocked(const SongStep& st) const;
   int computeSongTotalBarsUnlocked() const;
+  void computeLoopBoundsUnlocked(int totalBars, int& loopStart, int& loopEnd) const;
   bool resolveSongBarUnlocked(int bar, int& stepIdx, int& stepId, int& seqId,
                               double& stepBpm) const;
   std::string computeProjectFingerprintUnlocked() const;

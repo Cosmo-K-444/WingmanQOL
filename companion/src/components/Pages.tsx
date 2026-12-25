@@ -350,6 +350,9 @@ export function SongPanel() {
     if (totalBars <= 0) return;
     e.preventDefault();
     e.stopPropagation();
+    const captureEl = e.currentTarget;
+    const pointerId = e.pointerId;
+    try { captureEl.setPointerCapture(pointerId); } catch { /* ignore unsupported capture */ }
     const start0 = effectiveBraceStart;
     const len0 = effectiveBraceLen;
     const end0 = start0 + len0;
@@ -376,6 +379,7 @@ export function SongPanel() {
       }
     };
     const onUp = () => {
+      try { captureEl.releasePointerCapture(pointerId); } catch { /* already released */ }
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
@@ -642,9 +646,12 @@ export function SongPanel() {
                       ? `${seq.name} (${seqBracketLabel(seq.id)})`
                       : `Missing ${step.sequence}`;
                     const chipBarsText = isMissing ? '0 bars' : `${stepBars} bars`;
+                    const spanPx = Math.round(stepBars * pxPerBar);
                     const widthPx = isMissing
-                      ? MISSING_CHIP_MIN_PX
-                      : Math.max(76, Math.round(stepBars * pxPerBar) - 4);
+                      ? Math.min(MISSING_CHIP_MIN_PX, Math.max(24, spanPx || 24))
+                      : Math.max(2, spanPx - (spanPx > 6 ? 2 : 0));
+                    const isNarrow = widthPx < 48;
+                    const isTiny = widthPx < 36;
                     return (
                       <div
                         key={step.id}
@@ -652,7 +659,7 @@ export function SongPanel() {
                         role="button"
                         tabIndex={0}
                         aria-label={chipLabel}
-                        className={`song-chip${isSel ? ' sel' : ''}${isPlaying ? ' playing' : ''}${isMissing ? ' missing' : ''}${isDragging ? ' dragging' : ''}${isDropTarget ? ' drop-target' : ''}`}
+                        className={`song-chip${isSel ? ' sel' : ''}${isPlaying ? ' playing' : ''}${isMissing ? ' missing' : ''}${isDragging ? ' dragging' : ''}${isDropTarget ? ' drop-target' : ''}${isNarrow ? ' narrow' : ''}${isTiny ? ' tiny' : ''}`}
                         style={{
                           position: 'absolute',
                           left: `${leftPx}px`,

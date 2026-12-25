@@ -2528,8 +2528,8 @@ int main() {
 
   // Current version + HTTPS-only transport (http 7411 removed).
   {
-    CHECK(std::string(kModVersion) == "0.3.68",
-          "version is 0.3.68");
+    CHECK(std::string(kModVersion) == "0.3.69",
+          "version is 0.3.69");
     StateModel versionState;
     CHECK(versionState.toJson().find("unit")->getString("modVersion") ==
               std::string(kModVersion),
@@ -3182,7 +3182,7 @@ int main() {
 
   // ---- 0.3.36 consolidated features: File Trash, Kits, Overdub, F43, BlackBox
   {
-    CHECK(std::string(kModVersion) == "0.3.68", "version is 0.3.68");
+    CHECK(std::string(kModVersion) == "0.3.69", "version is 0.3.69");
     fs::path card = fs::temp_directory_path() / "wingman-0336-test";
     fs::remove_all(card);
     fs::create_directories(card / "WingmanQOL" / "logs" / "crashes");
@@ -5109,6 +5109,54 @@ int main() {
       CHECK(wingman::overlay::parseOverlayState(ser, parsed) &&
                 std::fabs(parsed.bpm - 132.5) < 0.01,
             "0363 overlay state serializes and parses bpm");
+    }
+    // 0.3.69: overrideBars round-trip, loop expand/shrink/move/toggle, mute coalesce + 60 ms spacing.
+    {
+      wingman::overlay::SongOverlayState ost;
+      ost.open = true;
+      wingman::overlay::OverlayStep os;
+      os.id = 1; os.sequence = 1; os.bars = 4; os.overrideBars = 2; os.repeats = 2; os.name = "A";
+      ost.steps.push_back(os);
+      wingman::overlay::SongOverlayState parsed;
+      CHECK(wingman::overlay::parseOverlayState(wingman::overlay::serializeOverlayState(ost), parsed) &&
+                parsed.steps.size() == 1 && parsed.steps[0].overrideBars == 2,
+            "0369 overlay serializes and parses overrideBars");
+
+      Json r1 = svc62.state().applyCommand(pj62("{\"type\":\"update_song_step\",\"songStepId\":1,\"overrideBars\":2}"));
+      Json sj1 = svc62.state().toJson();
+      const Json* steps1 = sj1.find("song") ? sj1.find("song")->find("steps") : nullptr;
+      CHECK(r1.getBool("ok", false) && steps1 && !steps1->arr.empty() &&
+                static_cast<int>(steps1->arr[0].getNumber("overrideBars", 0)) == 2,
+            "0369 update_song_step sets overrideBars");
+
+      // Expand 1-step -> 2-step brace, move preserving length, shrink, toggle off/on.
+      svc62.state().applyCommand(pj62("{\"type\":\"set_song_loop\",\"loopEnabled\":true,\"braceStartBar\":0,\"braceLengthBars\":2}"));
+      svc62.state().applyCommand(pj62("{\"type\":\"set_song_loop\",\"braceStartBar\":0,\"braceLengthBars\":6}"));
+      Json sExp = svc62.state().toJson();
+      CHECK(sExp.find("song") &&
+                static_cast<int>(sExp.find("song")->getNumber("braceLengthBars", 0)) == 6,
+            "0369 set_song_loop expands loop brace live");
+      svc62.state().applyCommand(pj62("{\"type\":\"set_song_loop\",\"braceStartBar\":2,\"braceLengthBars\":4}"));
+      Json sMov = svc62.state().toJson();
+      CHECK(sMov.find("song") &&
+                static_cast<int>(sMov.find("song")->getNumber("braceStartBar", -1)) == 2 &&
+                static_cast<int>(sMov.find("song")->getNumber("braceLengthBars", 0)) == 4,
+            "0369 set_song_loop moves brace preserving length");
+      svc62.state().applyCommand(pj62("{\"type\":\"set_song_loop\",\"loopEnabled\":false}"));
+      Json sOff = svc62.state().toJson();
+      CHECK(sOff.find("song") && !sOff.find("song")->getBool("loopEnabled", true),
+            "0369 set_song_loop toggles loop off");
+
+      // Helper queueMuteTracks coalesces behind active synthetic presses at 60 ms spacing.
+      wingman::helper::Config mhc;
+      mhc.enabled = true;
+      mhc.syntheticSurface = true;
+      wingman::helper::Helper mh(mhc);
+      mh.heartbeat(100);
+      auto q1 = mh.queueMuteTracks({1, 2, 3}, 100, 0, 'A');
+      auto q2 = mh.queueMuteTracks({4, 5}, 120, 0, 'A');
+      CHECK(wingman::helper::Helper::kMuteStepMs == 60 && q1.applied && q2.applied && mh.muteSequencePending(),
+            "0369 queueMuteTracks coalesces mid-step updates at kMuteStepMs=60");
     }
     fs::remove_all(tmp62);
   }

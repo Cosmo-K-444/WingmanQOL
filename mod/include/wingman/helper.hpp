@@ -862,14 +862,14 @@ class Helper {
         else keep.push_back(s);
       }
       pendingMuteSteps_ = keep;
-      if (pendingMuteSteps_.empty() && hasQueuedMute_) {
-        std::vector<int> nextPads = std::move(queuedMutePads_);
-        char nextBank = queuedMuteBank_;
-        hasQueuedMute_ = false;
-        queuedMutePads_.clear();
-        queuedMuteBank_ = 0;
-        if (!nextPads.empty()) enqueueMuteStepsLocked(nextPads, nowMs + 80, nextBank);
-      }
+    }
+    if (pendingMuteSteps_.empty() && held_.empty() && hasQueuedMute_) {
+      std::vector<int> nextPads = std::move(queuedMutePads_);
+      char nextBank = queuedMuteBank_;
+      hasQueuedMute_ = false;
+      queuedMutePads_.clear();
+      queuedMuteBank_ = 0;
+      if (!nextPads.empty()) enqueueMuteStepsLocked(nextPads, nowMs, nextBank);
     }
     if (pendingDoubleStopMs_ >= 0 && heartbeatFresh(nowMs) &&
         nowMs >= pendingDoubleStopMs_) {
@@ -989,11 +989,16 @@ class Helper {
   }
 
 
-  // Stock mute-mode sequence (0.3.55): MUTE press/release, pad
-  // press/release per track, MUTE press/release to leave mute
-  // mode. SHIFT release first so a held SHIFT cannot turn the
-  // synthetic MUTE into stock UNMUTE ALL. Steps 160 ms apart,
-  // driven by tick().
+  // 0.3.69 Item 8: conservative configurable spacing for synthetic MUTE
+  // sequences so mid-step Solo (up to 15 pads) completes well inside a bar
+  // while remaining reliable on FW 1.4.0.8.
+  static constexpr int64_t kMuteStepMs = 60;
+
+  // Stock mute-mode sequence (0.3.55/0.3.69): MUTE press/release, pad
+  // press/release per track, MUTE press/release to leave mute mode.
+  // SHIFT release first so a held SHIFT cannot turn synthetic MUTE into
+  // stock UNMUTE ALL. Coalesces behind active held/mute presses instead
+  // of dropping mid-step Solo/Mute updates.
   Result queueMuteTracks(const std::vector<int>& pads, int64_t nowMs,
                          int64_t nowNs = 0, char bankLetter = 0) {
     (void)nowNs;
@@ -1001,15 +1006,11 @@ class Helper {
     if (!gate.applied) return gate;
     if (pads.empty() || pads.size() > 16) return {false, "mute tracks must be 1-16 pads"};
     for (int pad : pads) if (measuredPadNote(pad) < 0) return {false, "pad must be 1-16"};
-    if (!held_.empty())
-      return {false, "synthetic press already held; one action only"};
-    if (!pendingMuteSteps_.empty()) {
-      // 0.3.68: coalesce/replace latest mute update instead of dropping it,
-      // while letting the active atomic MUTE-press/release pair finish cleanly.
+    if (!held_.empty() || !pendingMuteSteps_.empty()) {
       queuedMutePads_ = pads;
       queuedMuteBank_ = bankLetter;
       hasQueuedMute_ = true;
-      return {true, "mute update coalesced behind active stock mute sequence (" +
+      return {true, "mute update coalesced behind active synthetic sequence (" +
                         std::to_string(pads.size()) + " track(s))"};
     }
     enqueueMuteStepsLocked(pads, nowMs, bankLetter);
@@ -1020,7 +1021,7 @@ class Helper {
                               char bankLetter) {
     int64_t at = nowMs;
     auto step = [&](uint8_t status, int note, int vel) {
-      pendingMuteSteps_.push_back({at, status, note, vel}); at += 160;
+      pendingMuteSteps_.push_back({at, status, note, vel}); at += kMuteStepMs;
     };
     if (surface_.shiftHeldSurface || shiftHeld_) step(0x80, kShiftNote, 0);
     if (bankLetter >= 'A' && bankLetter <= 'H') {

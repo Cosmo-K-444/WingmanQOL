@@ -1940,6 +1940,15 @@ int StateModel::computeSongTotalBarsUnlocked() const {
   return total;
 }
 
+void StateModel::computeLoopBoundsUnlocked(int totalBars, int& loopStart, int& loopEnd) const {
+  if (totalBars <= 0) { loopStart = 0; loopEnd = 0; return; }
+  loopStart = std::max(0, std::min(songBraceStartBar_, totalBars - 1));
+  loopEnd = (songBraceLengthBars_ > 0)
+                ? std::min(totalBars, loopStart + songBraceLengthBars_)
+                : totalBars;
+  if (loopEnd <= loopStart) loopEnd = totalBars;
+}
+
 bool StateModel::resolveSongBarUnlocked(int bar, int& stepIdx, int& stepId,
                                          int& seqId, double& stepBpm) const {
   if (song_.empty()) return false;
@@ -3638,53 +3647,38 @@ void StateModel::startClockUnlocked(bool songMode) {
         }
       }
 
-      std::string err;
-      MidiEvent ev; ev.kind = MidiEvent::Kind::Clock;
-      if (midi_) midi_->send(ev, &err);
-
-      if (songClockActive_) {
-        ++pulseInBar;
-        if (pulseInBar < 96 && (pulseInBar % 6) == 0) {
-          // 16th-note interim playhead update for smooth Companion & device overlay tracking.
+      if (songClockActive_ && pulseInBar + 1 >= 96) {
+        // 0.3.69 Item 6 & 7: evaluate bar-boundary step/loop transition BEFORE
+        // sending the downbeat 0xF8 clock tick so Program Change (and Stop+Start
+        // on same-seq / truncated-step wraps) lands strictly ahead of bar N beat 1.
+        pulseInBar = 0;
+        ++currentBar;
+        int nextSeqToSend = -1;
+        bool hardRestartStep = false;
+        bool stopAtEnd = false;
+        {
           std::unique_lock<std::mutex> lk(mutex_, std::defer_lock);
-          if (lk.try_lock()) {
-            songPlayheadPos_ = static_cast<double>(currentBar) + static_cast<double>(pulseInBar) / 96.0;
-            queueSongOverlayStateWriteUnlocked();
-            dirtyForBroadcast_.store(true);
-          }
-        }
-        if (pulseInBar >= 96) {
-          pulseInBar = 0;
-          ++currentBar;
-          int nextSeqToSend = -1;
-          bool stopAtEnd = false;
-          {
-            std::unique_lock<std::mutex> lk(mutex_, std::defer_lock);
-            while (clockRun_ && !lk.try_lock())
-              std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            if (!lk.owns_lock()) break;
-            int totalBars = computeSongTotalBarsUnlocked();
-            if (totalBars <= 0 || song_.empty()) {
-              stopAtEnd = true;
+          while (clockRun_ && !lk.try_lock())
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+          if (!lk.owns_lock()) break;
+          int totalBars = computeSongTotalBarsUnlocked();
+          if (totalBars <= 0 || song_.empty()) {
+            stopAtEnd = true;
+          } else {
+            int loopStart = 0, loopEnd = totalBars;
+            computeLoopBoundsUnlocked(totalBars, loopStart, loopEnd);
+            bool wrappedLoop = false;
+            if (songLoopEnabled_) {
+              // 0.3.69 Item 7: if user shrinks brace behind playhead while
+              // looping, wrap cleanly to loopStart on the next bar boundary.
+              if (currentBar >= loopEnd || currentBar >= totalBars) {
+                currentBar = loopStart;
+                wrappedLoop = true;
+              }
             } else {
-              int loopStart = std::max(0, std::min(songBraceStartBar_, totalBars - 1));
-              int loopEnd = (songBraceLengthBars_ > 0)
-                                ? std::min(totalBars, loopStart + songBraceLengthBars_)
-                                : totalBars;
-              if (loopEnd <= loopStart) loopEnd = totalBars;
               bool startedInsideBrace = (currentBar - 1) >= loopStart && (currentBar - 1) < loopEnd;
-              if (startedInsideBrace && currentBar >= loopEnd) {
-                if (songLoopEnabled_) {
-                  currentBar = loopStart;
-                } else {
-                  stopAtEnd = true;
-                }
-              } else if (currentBar >= totalBars) {
-                if (songLoopEnabled_) {
-                  currentBar = loopStart;
-                } else {
-                  stopAtEnd = true;
-                }
+              if ((startedInsideBrace && currentBar >= loopEnd) || currentBar >= totalBars) {
+                stopAtEnd = true;
               }
             }
             if (stopAtEnd) {
@@ -3705,13 +3699,13 @@ void StateModel::startClockUnlocked(bool songMode) {
                 songPlayheadBar_ = currentBar;
                 songPlayheadPos_ = static_cast<double>(currentBar);
                 songCurrentStepId_ = stepId;
-                // 0.3.68 Item 3 & 8: check stepId alongside seqId so adjacent
-                // same-sequence steps trigger cleanly, while looping inside
-                // the same step skips redundant loadSequenceUnlocked().
                 bool stepChanged = (seqId != lastSentSeq || stepId != lastSentStepId);
-                if (stepChanged) {
+                bool sameSeqJump = (seqId == lastSentSeq && (stepId != lastSentStepId || wrappedLoop));
+                bool hasOverride = (idx >= 0 && idx < static_cast<int>(song_.size()) && song_[idx].overrideBars > 0);
+                if (stepChanged || wrappedLoop) {
                   loadSequenceUnlocked(seqId);
                   nextSeqToSend = seqId;
+                  hardRestartStep = sameSeqJump || (wrappedLoop && hasOverride);
                   lastSentSeq = seqId;
                   lastSentStepId = stepId;
                 }
@@ -3722,32 +3716,57 @@ void StateModel::startClockUnlocked(bool songMode) {
               }
             }
           }
-          if (stopAtEnd) {
-            if (midi_) {
-              std::string merr;
-              MidiEvent st;
-              st.kind = MidiEvent::Kind::Stop;
-              midi_->send(st, &merr);
-            }
-            break;
-          }
-          if (nextSeqToSend >= 1 && midi_) {
+        }
+        if (stopAtEnd) {
+          if (midi_) {
             std::string merr;
-            MidiEvent pc;
-            pc.kind = MidiEvent::Kind::ProgramChange;
-            pc.channel = 0;
-            pc.data1 = nextSeqToSend - 1;
-            midi_->send(pc, &merr);
+            MidiEvent st;
+            st.kind = MidiEvent::Kind::Stop;
+            midi_->send(st, &merr);
           }
-        } else if (pulseInBar % 24 == 0) {
-          // Publish beat-resolution playhead progress (4 times per bar)
-          std::unique_lock<std::mutex> lk(mutex_, std::defer_lock);
-          while (clockRun_ && !lk.try_lock())
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-          if (lk.owns_lock()) {
-            songPlayheadPos_ = static_cast<double>(currentBar) + (pulseInBar / 96.0);
-            queueSongOverlayStateWriteUnlocked();
-            dirtyForBroadcast_.store(true);
+          break;
+        }
+        if (nextSeqToSend >= 1 && midi_) {
+          std::string merr;
+          if (hardRestartStep) {
+            MidiEvent st; st.kind = MidiEvent::Kind::Stop;
+            midi_->send(st, &merr);
+          }
+          MidiEvent pc;
+          pc.kind = MidiEvent::Kind::ProgramChange;
+          pc.channel = 0;
+          pc.data1 = nextSeqToSend - 1;
+          midi_->send(pc, &merr);
+          if (hardRestartStep) {
+            MidiEvent st; st.kind = MidiEvent::Kind::Start;
+            midi_->send(st, &merr);
+          }
+        }
+        std::string err;
+        MidiEvent ev; ev.kind = MidiEvent::Kind::Clock;
+        if (midi_) midi_->send(ev, &err);
+      } else {
+        std::string err;
+        MidiEvent ev; ev.kind = MidiEvent::Kind::Clock;
+        if (midi_) midi_->send(ev, &err);
+        if (songClockActive_) {
+          ++pulseInBar;
+          if (pulseInBar % 24 == 0) {
+            std::unique_lock<std::mutex> lk(mutex_, std::defer_lock);
+            while (clockRun_ && !lk.try_lock())
+              std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if (lk.owns_lock()) {
+              songPlayheadPos_ = static_cast<double>(currentBar) + (pulseInBar / 96.0);
+              queueSongOverlayStateWriteUnlocked();
+              dirtyForBroadcast_.store(true);
+            }
+          } else if ((pulseInBar % 6) == 0) {
+            std::unique_lock<std::mutex> lk(mutex_, std::defer_lock);
+            if (lk.try_lock()) {
+              songPlayheadPos_ = static_cast<double>(currentBar) + static_cast<double>(pulseInBar) / 96.0;
+              queueSongOverlayStateWriteUnlocked();
+              dirtyForBroadcast_.store(true);
+            }
           }
         }
       }

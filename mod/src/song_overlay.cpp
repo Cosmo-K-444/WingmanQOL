@@ -391,7 +391,11 @@ void renderSongOverlayRgba(const SongOverlayState& st, uint8_t* rgbaOut) {
   int selIdx = stepCount > 0 ? std::max(0, std::min(st.selectedStepIdx, stepCount - 1)) : -1;
   int totalBars = st.totalBars;
   if (totalBars <= 0) {
-    for (const auto& sp : st.steps) totalBars += std::max(1, sp.bars) * std::max(1, sp.repeats);
+    for (const auto& sp : st.steps) {
+      int eff = (sp.bars > 0 && sp.overrideBars > 0 && sp.overrideBars < sp.bars)
+                    ? sp.overrideBars : std::max(0, sp.bars);
+      totalBars += (eff > 0 ? eff : 1) * std::max(1, sp.repeats);
+    }
   }
   int curBar = totalBars > 0 ? std::max(1, std::min(totalBars, static_cast<int>(std::floor(st.playheadPos)) + 1)) : 0;
 
@@ -450,7 +454,9 @@ void renderSongOverlayRgba(const SongOverlayState& st, uint8_t* rgbaOut) {
   spans.reserve(st.steps.size());
   int acc = 0;
   for (const auto& sp : st.steps) {
-    int b = sp.missingSequence ? 0 : (std::max(0, sp.bars) * std::max(1, sp.repeats));
+    int eff = (sp.bars > 0 && sp.overrideBars > 0 && sp.overrideBars < sp.bars)
+                  ? sp.overrideBars : std::max(0, sp.bars);
+    int b = sp.missingSequence ? 0 : (eff * std::max(1, sp.repeats));
     spans.push_back({acc, b});
     acc += b;
   }

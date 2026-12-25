@@ -2296,6 +2296,8 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
         }
         songBraceLengthBars_ = static_cast<int>(v);
       }
+      queueSongOverlayStateWriteUnlocked();
+      dirtyForBroadcast_.store(true);
     } else if (name == "seek_song_playhead") {
       double barPos = 0.0;
       if (!finiteNumber(cmd, "bar", barPos) || barPos < 0.0) {
