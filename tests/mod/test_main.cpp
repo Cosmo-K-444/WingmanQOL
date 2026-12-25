@@ -2528,8 +2528,8 @@ int main() {
 
   // Current version + HTTPS-only transport (http 7411 removed).
   {
-    CHECK(std::string(kModVersion) == "0.3.69",
-          "version is 0.3.69");
+    CHECK(std::string(kModVersion) == "0.3.70",
+          "version is 0.3.70");
     StateModel versionState;
     CHECK(versionState.toJson().find("unit")->getString("modVersion") ==
               std::string(kModVersion),
@@ -3182,7 +3182,7 @@ int main() {
 
   // ---- 0.3.36 consolidated features: File Trash, Kits, Overdub, F43, BlackBox
   {
-    CHECK(std::string(kModVersion) == "0.3.69", "version is 0.3.69");
+    CHECK(std::string(kModVersion) == "0.3.70", "version is 0.3.70");
     fs::path card = fs::temp_directory_path() / "wingman-0336-test";
     fs::remove_all(card);
     fs::create_directories(card / "WingmanQOL" / "logs" / "crashes");
@@ -5147,16 +5147,54 @@ int main() {
       CHECK(sOff.find("song") && !sOff.find("song")->getBool("loopEnabled", true),
             "0369 set_song_loop toggles loop off");
 
-      // Helper queueMuteTracks coalesces behind active synthetic presses at 60 ms spacing.
+      // Helper queueMuteTracks uses FIFO multi-bank queue at kMuteStepMs=160, kBankSwitchGapMs=120.
       wingman::helper::Config mhc;
       mhc.enabled = true;
       mhc.syntheticSurface = true;
       wingman::helper::Helper mh(mhc);
       mh.heartbeat(100);
-      auto q1 = mh.queueMuteTracks({1, 2, 3}, 100, 0, 'A');
-      auto q2 = mh.queueMuteTracks({4, 5}, 120, 0, 'A');
-      CHECK(wingman::helper::Helper::kMuteStepMs == 60 && q1.applied && q2.applied && mh.muteSequencePending(),
-            "0369 queueMuteTracks coalesces mid-step updates at kMuteStepMs=60");
+      auto q1 = mh.queueMuteTracks({9, 10, 11}, 100, 0, 'A');
+      auto q2 = mh.queueMuteTracks({1}, 120, 0, 'B');
+      CHECK(wingman::helper::Helper::kMuteStepMs == 160 &&
+                wingman::helper::Helper::kBankSwitchGapMs == 120 &&
+                q1.applied && q2.applied && mh.muteSequencePending(),
+            "0370 queueMuteTracks FIFO queues multi-bank A+B at 160ms+120ms");
+    }
+    // 0.3.70: content/ read-only resolver + mid-step play_song SPP diag + font MIME types.
+    {
+      fs::path croot = tmp62 / "content-demo";
+      fs::create_directories(croot / "Projects" / "Demos" / "MPC-Sample-Demo3_[ProjectData]");
+      {
+        std::ofstream wf(croot / "Projects" / "Demos" / "MPC-Sample-Demo3_[ProjectData]" / "DpHouse-Hat-Ams2 EH.wav", std::ios::binary);
+        wf << "RIFF";
+      }
+      ::setenv("WINGMAN_CONTENT_ROOT", croot.string().c_str(), 1);
+      std::string dlOk = svc62.handleRequest(
+          "GET /api/files/download?path=content/Projects/Demos/MPC-Sample-Demo3_%5BProjectData%5D/DpHouse-Hat-Ams2%20EH.wav HTTP/1.1\r\n\r\n");
+      CHECK(dlOk.find("200 OK") != std::string::npos,
+            "0370 /api/files/download resolves read-only content/ with spaces and brackets");
+      std::string dlTrav = svc62.handleRequest(
+          "GET /api/files/download?path=content/../../etc/passwd HTTP/1.1\r\n\r\n");
+      CHECK(dlTrav.find("403") != std::string::npos || dlTrav.find("404") != std::string::npos,
+            "0370 content/ traversal rejected");
+      ::unsetenv("WINGMAN_CONTENT_ROOT");
+
+      // Font MIME types
+      fs::create_directories(cfg62.modDir + "/companion/fonts");
+      { std::ofstream f(cfg62.modDir + "/companion/fonts/test.woff2", std::ios::binary); f << "wOF2"; }
+      std::string fResp = svc62.handleRequest("GET /fonts/test.woff2 HTTP/1.1\r\n\r\n");
+      CHECK(fResp.find("font/woff2") != std::string::npos,
+            "0370 static server serves .woff2 with font/woff2 MIME");
+
+      // Mid-step play_song emits SPP + Continue diag fields
+      Json psRes = svc62.state().applyCommand(pj62("{\"type\":\"play_song\",\"startBar\":0,\"startPos\":0.5}"));
+      const Json* pr = psRes.find("result");
+      CHECK(psRes.getBool("ok", false) && pr &&
+                static_cast<int>(pr->getNumber("intraSeqSixteenths", -1)) == 8 &&
+                static_cast<int>(pr->getNumber("startPulseInBar", -1)) == 48 &&
+                pr->getString("midiStartDiag").find("F2 08 00 FB") != std::string::npos,
+            "0370 mid-step play_song computes exact SPP 16ths, pulseInBar, and F2 08 00 FB diag");
+      svc62.state().applyCommand(pj62("{\"type\":\"stop\"}"));
     }
     fs::remove_all(tmp62);
   }

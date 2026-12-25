@@ -351,23 +351,41 @@ void checkTrigger() {
         plainLog("overlay exit reason=" + reason + " suppression=off");
       } else if (words[0] == "surface" && words.size() >= 4 &&
                  words[2] == "mute_tracks") {
-        char bankLetter = 0;
-        std::string padsArg = words[3];
-        if (words.size() >= 5 && words[3].size() == 1 &&
-            words[3][0] >= 'A' && words[3][0] <= 'H') {
-          bankLetter = words[3][0];
-          padsArg = words[4];
+        // 0.3.70 Item 1: support atomic multi-bank payloads
+        // ("mute_tracks A 9,10;B 1") and legacy single-bank ("mute_tracks A 3").
+        std::string tail;
+        for (size_t wi = 3; wi < words.size(); ++wi) {
+          if (wi > 3) tail += " ";
+          tail += words[wi];
         }
-        std::vector<int> pads; std::string cur;
-        for (char c : padsArg + ",") {
-          if (c == ',') { if (!cur.empty()) pads.push_back(atoi(cur.c_str())); cur.clear(); }
-          else cur += c;
+        std::vector<std::string> segments;
+        std::string seg;
+        for (char c : tail + ";") {
+          if (c == ';') { if (!seg.empty()) segments.push_back(seg); seg.clear(); }
+          else seg += c;
         }
-        auto r = h.queueMuteTracks(pads, now, nowNs(), bankLetter);
-        plainLog(std::string("mute-tracks ") +
-                 (bankLetter ? (std::string(1, bankLetter) + " ") : "") +
-                 padsArg + " " +
-                 (r.applied ? "queued" : "refused: " + r.reason));
+        for (const std::string& rawSeg : segments) {
+          std::istringstream ss(rawSeg);
+          std::string tok1, tok2;
+          ss >> tok1 >> tok2;
+          char bankLetter = 0;
+          std::string padsArg = tok1;
+          if (tok1.size() == 1 && tok1[0] >= 'A' && tok1[0] <= 'H' && !tok2.empty()) {
+            bankLetter = tok1[0];
+            padsArg = tok2;
+          }
+          std::vector<int> pads; std::string cur;
+          for (char c : padsArg + ",") {
+            if (c == ',') { if (!cur.empty()) pads.push_back(atoi(cur.c_str())); cur.clear(); }
+            else cur += c;
+          }
+          if (pads.empty()) continue;
+          auto r = h.queueMuteTracks(pads, now, nowNs(), bankLetter);
+          plainLog(std::string("mute-tracks ") +
+                   (bankLetter ? (std::string(1, bankLetter) + " ") : "") +
+                   padsArg + " " +
+                   (r.applied ? "queued" : "refused: " + r.reason));
+        }
       } else if (words[0] == "surface" && words.size() >= 5 &&
                  words[2] == "pad") {
         auto r = h.queuePad(atoi(words[3].c_str()),

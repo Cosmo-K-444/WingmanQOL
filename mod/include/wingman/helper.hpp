@@ -863,13 +863,10 @@ class Helper {
       }
       pendingMuteSteps_ = keep;
     }
-    if (pendingMuteSteps_.empty() && held_.empty() && hasQueuedMute_) {
-      std::vector<int> nextPads = std::move(queuedMutePads_);
-      char nextBank = queuedMuteBank_;
-      hasQueuedMute_ = false;
-      queuedMutePads_.clear();
-      queuedMuteBank_ = 0;
-      if (!nextPads.empty()) enqueueMuteStepsLocked(nextPads, nowMs, nextBank);
+    if (pendingMuteSteps_.empty() && held_.empty() && !queuedMuteBatches_.empty()) {
+      QueuedMuteBatch next = std::move(queuedMuteBatches_.front());
+      queuedMuteBatches_.erase(queuedMuteBatches_.begin());
+      if (!next.pads.empty()) enqueueMuteStepsLocked(next.pads, nowMs, next.bankLetter);
     }
     if (pendingDoubleStopMs_ >= 0 && heartbeatFresh(nowMs) &&
         nowMs >= pendingDoubleStopMs_) {
@@ -989,16 +986,17 @@ class Helper {
   }
 
 
-  // 0.3.69 Item 8: conservative configurable spacing for synthetic MUTE
-  // sequences so mid-step Solo (up to 15 pads) completes well inside a bar
-  // while remaining reliable on FW 1.4.0.8.
-  static constexpr int64_t kMuteStepMs = 60;
+  // 0.3.70 Item 1: restored conservative 160 ms spacing proven on FW 1.4.0.8
+  // plus explicit bank-switch settle gap so PAD BANK transitions never drop
+  // MUTE entry or leave pads stuck physically muted.
+  static constexpr int64_t kMuteStepMs = 160;
+  static constexpr int64_t kBankSwitchGapMs = 120;
 
-  // Stock mute-mode sequence (0.3.55/0.3.69): MUTE press/release, pad
+  // Stock mute-mode sequence (0.3.55/0.3.70): MUTE press/release, pad
   // press/release per track, MUTE press/release to leave mute mode.
   // SHIFT release first so a held SHIFT cannot turn synthetic MUTE into
-  // stock UNMUTE ALL. Coalesces behind active held/mute presses instead
-  // of dropping mid-step Solo/Mute updates.
+  // stock UNMUTE ALL. Uses a FIFO multi-bank queue so Bank A unmute followed
+  // by Bank B mute never overwrites or drops either bank.
   Result queueMuteTracks(const std::vector<int>& pads, int64_t nowMs,
                          int64_t nowNs = 0, char bankLetter = 0) {
     (void)nowNs;
@@ -1007,10 +1005,14 @@ class Helper {
     if (pads.empty() || pads.size() > 16) return {false, "mute tracks must be 1-16 pads"};
     for (int pad : pads) if (measuredPadNote(pad) < 0) return {false, "pad must be 1-16"};
     if (!held_.empty() || !pendingMuteSteps_.empty()) {
-      queuedMutePads_ = pads;
-      queuedMuteBank_ = bankLetter;
-      hasQueuedMute_ = true;
-      return {true, "mute update coalesced behind active synthetic sequence (" +
+      // Coalesce if the tail batch is for the exact same bank; otherwise append
+      // so Bank A and Bank B transitions execute in order without overwriting.
+      if (!queuedMuteBatches_.empty() && queuedMuteBatches_.back().bankLetter == bankLetter) {
+        queuedMuteBatches_.back().pads = pads;
+      } else {
+        queuedMuteBatches_.push_back({bankLetter, pads});
+      }
+      return {true, "mute update queued behind active synthetic sequence (" +
                         std::to_string(pads.size()) + " track(s))"};
     }
     enqueueMuteStepsLocked(pads, nowMs, bankLetter);
@@ -1032,6 +1034,7 @@ class Helper {
         step(0x99, bankPad, 100);
         step(0x89, bankPad, 0);
         step(0x80, bankNote, 0);
+        at += kBankSwitchGapMs;
       }
     }
     int mute = measuredButtonNote("mute");
@@ -1042,7 +1045,7 @@ class Helper {
     }
     step(0x90, mute, 127); step(0x80, mute, 0);
   }
-  bool muteSequencePending() const { return !pendingMuteSteps_.empty() || hasQueuedMute_; }
+  bool muteSequencePending() const { return !pendingMuteSteps_.empty() || !queuedMuteBatches_.empty(); }
   // Double STOP (0.12.0): STOP note 81 and the 230 ms interval
   // between press starts were measured on hardware. First press
   // queues now; tick() queues the second press 230 ms after the
@@ -1462,10 +1465,9 @@ class Helper {
   int64_t pendingDoubleStopMs_ = -1;
   int64_t lastOverlayStopMs_ = 0;
   struct MuteStep { int64_t dueMs; uint8_t status; int note; int vel; };
+  struct QueuedMuteBatch { char bankLetter = 0; std::vector<int> pads; };
   std::vector<MuteStep> pendingMuteSteps_;
-  bool hasQueuedMute_ = false;
-  std::vector<int> queuedMutePads_;
-  char queuedMuteBank_ = 0;
+  std::vector<QueuedMuteBatch> queuedMuteBatches_;
   bool shiftHeld_ = false;
   int64_t shiftLeaseUntilMs_ = -1;
   bool shiftWatchdogReleased_ = false;

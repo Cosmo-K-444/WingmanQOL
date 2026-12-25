@@ -2377,50 +2377,60 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
       lastPlaybackTrigger_ = "song";
       {
         loadSequenceUnlocked(seqId);
-        // 0.3.68 Item 4 & 8: apply desired mutes BEFORE clean Stop + Program Change + Start/Continue
-        applyDesiredStockMutesUnlocked();
-        std::string merr;
-        MidiEvent stopEv; stopEv.kind = MidiEvent::Kind::Stop;
-        (void)sendMidiUnlocked(stopEv, merr);
-        MidiEvent pc; pc.kind = MidiEvent::Kind::ProgramChange;
-        pc.channel = 0; pc.data1 = seqId - 1;
-        bool pcSent = sendMidiUnlocked(pc, merr);
-        bool sppSent = false;
-        bool contSent = false;
-        bool startSent = false;
+        // 0.3.70 Item 1 & 2: queue multi-bank mutes, settle on clock thread BEFORE
+        // sending transport, skip redundant ProgramChange when seq is already loaded,
+        // and emit exact SPP (0xF2 LSB MSB) + Continue (0xFB) for mid-step starts.
+        int settleMs = applyDesiredStockMutesUnlocked();
+        bool skipPc = (seqId > 0 && seqId == lastUnitSequenceId_);
+        int startPulseInBar = std::max(0, std::min(95, static_cast<int>(std::llround(startFrac * 96.0))));
+        pendingMuteSettleMs_ = settleMs;
+        pendingStartPulseInBar_ = startPulseInBar;
+        pendingStartSeqId_ = seqId;
+        pendingStartSppSixteenths_ = intraSixteenths;
+        pendingStartMidStep_ = (intraSixteenths > 0);
+        pendingTransportStartOnClock_ = true;
+        bool midiReady = (midi_ != nullptr);
+        char sbuf[160];
         if (intraSixteenths > 0) {
-          MidiEvent spp; spp.kind = MidiEvent::Kind::SongPosition;
-          spp.data1 = intraSixteenths;
-          sppSent = pcSent && sendMidiUnlocked(spp, merr);
-          MidiEvent cont; cont.kind = MidiEvent::Kind::Continue;
-          contSent = sppSent && sendMidiUnlocked(cont, merr);
-          startSent = contSent;
+          int sppClamped = intraSixteenths & 0x3FFF;
+          std::snprintf(sbuf, sizeof(sbuf),
+                        "seq=%d spp16=%d pulseInBar=%d settleMs=%d skippedPc=%d bytes=%sF2 %02X %02X FB",
+                        seqId, intraSixteenths, startPulseInBar, settleMs, skipPc ? 1 : 0,
+                        skipPc ? "" : "FC C0 .. ",
+                        static_cast<unsigned>(sppClamped & 0x7F),
+                        static_cast<unsigned>((sppClamped >> 7) & 0x7F));
         } else {
-          MidiEvent start; start.kind = MidiEvent::Kind::Start;
-          startSent = pcSent && sendMidiUnlocked(start, merr);
+          std::snprintf(sbuf, sizeof(sbuf),
+                        "seq=%d spp16=0 pulseInBar=%d settleMs=%d skippedPc=%d bytes=%sFA",
+                        seqId, startPulseInBar, settleMs, skipPc ? 1 : 0,
+                        skipPc ? "" : "FC C0 .. ");
         }
-        if (startSent) {
+        if (midiReady) {
           applied = true;
           clockBpm_ = stepBpm > 0 ? stepBpm : bpm_;
           startClockUnlocked(true);
           reason = intraSixteenths > 0
-              ? "song playback started via ALSA MIDI Program Change + SPP + Continue (stock SPP honouring hardware-unverified)"
+              ? std::string("song playback started mid-step via mute-settle + ") +
+                    (skipPc ? "SPP+Continue (PC skipped)" : "Stop+PC+40ms+SPP+Continue")
               : "song playback started via ALSA MIDI Program Change + Start/24 PPQN clock sequencer";
         } else {
           songClockActive_ = false;
-          reason = std::string(kF17Reason) + " (MIDI song start not sent: " +
-                   merr + ")";
+          reason = std::string(kF17Reason) + " (MIDI backend unavailable)";
         }
         result = Json::makeObject();
         result.set("firstSequence", Json::makeNumber(seqId));
         result.set("startBar", Json::makeNumber(startBar));
         result.set("intraSeqSixteenths", Json::makeNumber(intraSixteenths));
-        result.set("midiProgramChangeSent", Json::makeBool(pcSent));
-        result.set("midiSongPosSent", Json::makeBool(sppSent));
-        result.set("midiContinueSent", Json::makeBool(contSent));
-        result.set("midiStartSent", Json::makeBool(startSent));
+        result.set("startPulseInBar", Json::makeNumber(startPulseInBar));
+        result.set("muteSettleMs", Json::makeNumber(settleMs));
+        result.set("skippedProgramChange", Json::makeBool(skipPc));
+        result.set("midiStartDiag", Json::makeString(sbuf));
+        result.set("midiProgramChangeSent", Json::makeBool(midiReady && !skipPc));
+        result.set("midiSongPosSent", Json::makeBool(midiReady && intraSixteenths > 0));
+        result.set("midiContinueSent", Json::makeBool(midiReady && intraSixteenths > 0));
+        result.set("midiStartSent", Json::makeBool(midiReady && intraSixteenths == 0));
         result.set("chainSwitching",
-                   Json::makeString(startSent ? "alsa-midi-clock" : "model"));
+                   Json::makeString(midiReady ? "alsa-midi-clock" : "model"));
       }
       // F19: song playback triggers the global click schedule.
       if (!result.isObject()) result = Json::makeObject();

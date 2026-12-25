@@ -2632,94 +2632,108 @@ Json StateModel::listRecoveryFilesUnlocked() const {
   return arr;
 }
 
-std::vector<int> StateModel::desiredStockMutesUnlocked() const {
-  // 0.3.63 locked owner decisions (Items 1-4):
-  // - Part-mute scope is Song playback ONLY (live pads & standalone stock
-  //   playback stay audible; Song Stop restores stock mutes automatically).
-  // - Exact bank:pad engine driven by partMutes_, partSolos_, and current
-  //   step cellPartMutes. Legacy bank-ambiguous cellMutes are NO LONGER
-  //   applied to sound or dimming.
-  // - Solo wins over row/cell mute for soloed rows; when any Solo is on,
-  //   non-soloed rows are silent; multiple solos allowed.
-  std::vector<int> want;
-  if (!songPlaying_) return want;
-  char bankCh = (songOverlayPadBank_ >= 'A' && songOverlayPadBank_ <= 'H')
-                    ? songOverlayPadBank_ : 'A';
+std::map<char, std::vector<int>> StateModel::desiredStockMutesByBankUnlocked() const {
+  std::map<char, std::vector<int>> byBank;
+  if (!songPlaying_) return byBank;
   int ti = selectedProjectTrackIdx_;
-  if (musicalTracks_.empty()) {
-    // Fallback for projects without musicalTracks metadata (legacy tests).
-    std::string prefix = std::to_string(ti) + ":" + std::string(1, bankCh) + ":";
-    bool anySolo = !partSolos_.empty();
-    for (int pad = 1; pad <= 16; ++pad) {
-      std::string pk = prefix + std::to_string(pad);
-      bool isSolo = std::find(partSolos_.begin(), partSolos_.end(), pk) != partSolos_.end();
-      bool isMute = std::find(partMutes_.begin(), partMutes_.end(), pk) != partMutes_.end();
-      if (!isMute && songCurrentStepId_ != 0) {
-        for (const SongStep& st : song_) {
-          if (st.id == songCurrentStepId_ &&
-              std::find(st.cellPartMutes.begin(), st.cellPartMutes.end(), pk) != st.cellPartMutes.end()) {
-            isMute = true;
-            break;
-          }
-        }
-      }
-      bool silent = anySolo ? !isSolo : isMute;
-      if (silent) want.push_back(pad);
-    }
-    std::sort(want.begin(), want.end());
-    return want;
-  }
   const SongStep* curStep = nullptr;
   if (songCurrentStepId_ != 0) {
     for (const SongStep& st : song_) if (st.id == songCurrentStepId_) { curStep = &st; break; }
   }
-  std::string prefix = std::to_string(ti) + ":" + std::string(1, bankCh) + ":";
   bool anySolo = !partSolos_.empty();
-  for (int pad = 1; pad <= 16; ++pad) {
-    std::string pk = prefix + std::to_string(pad);
-    bool isSolo = std::find(partSolos_.begin(), partSolos_.end(), pk) != partSolos_.end();
-    bool isMute = std::find(partMutes_.begin(), partMutes_.end(), pk) != partMutes_.end();
-    bool isCellMute = curStep &&
-        std::find(curStep->cellPartMutes.begin(), curStep->cellPartMutes.end(), pk) !=
-            curStep->cellPartMutes.end();
-    bool silent = anySolo ? !isSolo : (isMute || isCellMute);
-    if (silent) want.push_back(pad);
+  std::string banksToCheck;
+  auto addBank = [&](char b) {
+    if (b >= 'A' && b <= 'H' && banksToCheck.find(b) == std::string::npos) banksToCheck.push_back(b);
+  };
+  char activeBank = (songOverlayPadBank_ >= 'A' && songOverlayPadBank_ <= 'H') ? songOverlayPadBank_ : 'A';
+  addBank(activeBank);
+  auto addBankFromKey = [&](const std::string& pk) {
+    size_t c1 = pk.find(':');
+    if (c1 == std::string::npos || c1 + 1 >= pk.size()) return;
+    addBank(pk[c1 + 1]);
+  };
+  for (const auto& pk : partMutes_) addBankFromKey(pk);
+  for (const auto& pk : partSolos_) addBankFromKey(pk);
+  if (curStep) for (const auto& pk : curStep->cellPartMutes) addBankFromKey(pk);
+  for (const auto& kv : appliedStockMutesByBank_) addBank(kv.first);
+
+  for (char bankCh : banksToCheck) {
+    std::vector<int> want;
+    std::string prefix = std::to_string(ti) + ":" + std::string(1, bankCh) + ":";
+    for (int pad = 1; pad <= 16; ++pad) {
+      std::string pk = prefix + std::to_string(pad);
+      bool isSolo = std::find(partSolos_.begin(), partSolos_.end(), pk) != partSolos_.end();
+      bool isMute = std::find(partMutes_.begin(), partMutes_.end(), pk) != partMutes_.end();
+      bool isCellMute = curStep &&
+          std::find(curStep->cellPartMutes.begin(), curStep->cellPartMutes.end(), pk) !=
+              curStep->cellPartMutes.end();
+      bool silent = anySolo ? !isSolo : (isMute || isCellMute);
+      if (silent) want.push_back(pad);
+    }
+    std::sort(want.begin(), want.end());
+    byBank[bankCh] = std::move(want);
   }
-  std::sort(want.begin(), want.end());
-  return want;
+  return byBank;
 }
-void StateModel::applyDesiredStockMutesUnlocked() {
+
+std::vector<int> StateModel::desiredStockMutesUnlocked() const {
+  // 0.3.63 locked owner decisions (Items 1-4):
+  // - Part-mute scope is Song playback ONLY; legacy cellMutes not applied.
   char bankCh = (songOverlayPadBank_ >= 'A' && songOverlayPadBank_ <= 'H')
                     ? songOverlayPadBank_ : 'A';
-  std::vector<int> want = desiredStockMutesUnlocked();
-  if (bankCh == appliedStockMuteBank_ && want == appliedStockMutes_) return;
-  // If bank changed while playing, unmute previously muted pads on old bank first.
-  if (bankCh != appliedStockMuteBank_ && !appliedStockMutes_.empty()) {
-    std::string oldList;
-    for (size_t i = 0; i < appliedStockMutes_.size(); ++i) {
-      if (i) oldList += ",";
-      oldList += std::to_string(appliedStockMutes_[i]);
+  auto byBank = desiredStockMutesByBankUnlocked();
+  auto it = byBank.find(bankCh);
+  return (it != byBank.end()) ? it->second : std::vector<int>{};
+}
+
+int StateModel::applyDesiredStockMutesUnlocked() {
+  // 0.3.70 Item 1: compute per-bank diffs across the UNION of desired and
+  // previously applied banks (so Stop unmutes ALL banks cleanly) and emit
+  // ONE atomic multi-bank trigger payload ("mute_tracks A 9,10;B 1").
+  auto wantByBank = desiredStockMutesByBankUnlocked();
+  std::vector<char> banks;
+  for (const auto& kv : wantByBank)
+    if (std::find(banks.begin(), banks.end(), kv.first) == banks.end()) banks.push_back(kv.first);
+  for (const auto& kv : appliedStockMutesByBank_)
+    if (std::find(banks.begin(), banks.end(), kv.first) == banks.end()) banks.push_back(kv.first);
+  std::sort(banks.begin(), banks.end());
+
+  std::string payload;
+  int totalSettleMs = 0;
+  std::map<char, std::vector<int>> nextApplied = appliedStockMutesByBank_;
+  for (char b : banks) {
+    const std::vector<int> empty;
+    auto wit = wantByBank.find(b);
+    const auto& want = (wit != wantByBank.end()) ? wit->second : empty;
+    auto pit = appliedStockMutesByBank_.find(b);
+    const auto& prev = (pit != appliedStockMutesByBank_.end()) ? pit->second : empty;
+    std::vector<int> diff;
+    for (int tid : want)
+      if (std::find(prev.begin(), prev.end(), tid) == prev.end()) diff.push_back(tid);
+    for (int tid : prev)
+      if (std::find(want.begin(), want.end(), tid) == want.end()) diff.push_back(tid);
+    if (diff.empty()) continue;
+    std::sort(diff.begin(), diff.end());
+    if (!payload.empty()) payload += ";";
+    payload += std::string(1, b) + " ";
+    for (size_t i = 0; i < diff.size(); ++i) {
+      if (i) payload += ",";
+      payload += std::to_string(diff[i]);
     }
-    writeHelperTrigger(std::string("mute_tracks ") + appliedStockMuteBank_ + " " + oldList);
-    appliedStockMutes_.clear();
+    totalSettleMs += (4 + 2 + static_cast<int>(diff.size()) * 2 + 2) * 160 + 120;
+    if (want.empty()) nextApplied.erase(b);
+    else nextApplied[b] = want;
   }
-  std::vector<int> diff;
-  for (int tid : want)
-    if (std::find(appliedStockMutes_.begin(), appliedStockMutes_.end(), tid) == appliedStockMutes_.end()) diff.push_back(tid);
-  for (int tid : appliedStockMutes_)
-    if (std::find(want.begin(), want.end(), tid) == want.end()) diff.push_back(tid);
-  if (diff.empty()) {
-    appliedStockMuteBank_ = bankCh;
-    appliedStockMutes_ = want;
-    return;
+  if (payload.empty()) return 0;
+  if (writeHelperTrigger(std::string("mute_tracks ") + payload)) {
+    appliedStockMutesByBank_ = std::move(nextApplied);
+    char activeBank = (songOverlayPadBank_ >= 'A' && songOverlayPadBank_ <= 'H') ? songOverlayPadBank_ : 'A';
+    appliedStockMuteBank_ = activeBank;
+    auto it = appliedStockMutesByBank_.find(activeBank);
+    appliedStockMutes_ = (it != appliedStockMutesByBank_.end()) ? it->second : std::vector<int>{};
+    return totalSettleMs;
   }
-  std::sort(diff.begin(), diff.end());
-  std::string list;
-  for (size_t i = 0; i < diff.size(); ++i) { if (i) list += ","; list += std::to_string(diff[i]); }
-  if (writeHelperTrigger(std::string("mute_tracks ") + bankCh + " " + list)) {
-    appliedStockMutes_ = want;
-    appliedStockMuteBank_ = bankCh;
-  }
+  return 0;
 }
 bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
   std::istringstream is(cmdLine);
@@ -2996,27 +3010,18 @@ bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
     songPlayheadPos_ = static_cast<double>(songPlayheadBar_);
     lastPlaybackTrigger_ = "song";
     loadSequenceUnlocked(seqId);
-    // 0.3.68 Item 4 & 8: apply desired mutes BEFORE Program Change + Start/Continue,
-    // and send a clean Stop reset first so ringing voices do not spill into the start.
-    applyDesiredStockMutesUnlocked();
-    std::string merr;
-    MidiEvent stopEv; stopEv.kind = MidiEvent::Kind::Stop;
-    sendMidiUnlocked(stopEv, merr);
-    MidiEvent pc; pc.kind = MidiEvent::Kind::ProgramChange; pc.channel = 0; pc.data1 = seqId - 1;
-    bool sent = sendMidiUnlocked(pc, merr);
-    if (sppSixteenths > 0) {
-      MidiEvent spp; spp.kind = MidiEvent::Kind::SongPosition; spp.data1 = sppSixteenths;
-      sent = sent && sendMidiUnlocked(spp, merr);
-      MidiEvent cont; cont.kind = MidiEvent::Kind::Continue;
-      sent = sent && sendMidiUnlocked(cont, merr);
-    } else {
-      MidiEvent st; st.kind = MidiEvent::Kind::Start;
-      sent = sent && sendMidiUnlocked(st, merr);
-    }
-    if (sent) {
-      clockBpm_ = stepBpm > 0 ? stepBpm : bpm_;
-      startClockUnlocked(true);
-    }
+    // 0.3.70 Item 1 & 2: queue multi-bank mutes, settle on clock thread BEFORE
+    // firing transport, skip redundant ProgramChange when seq is already loaded,
+    // and emit exact SPP (0xF2 LSB MSB) + Continue (0xFB) for mid-step starts.
+    int settleMs = applyDesiredStockMutesUnlocked();
+    pendingMuteSettleMs_ = settleMs;
+    pendingStartPulseInBar_ = 0;
+    pendingStartSeqId_ = seqId;
+    pendingStartSppSixteenths_ = sppSixteenths;
+    pendingStartMidStep_ = (sppSixteenths > 0);
+    pendingTransportStartOnClock_ = true;
+    clockBpm_ = stepBpm > 0 ? stepBpm : bpm_;
+    startClockUnlocked(true);
     return true;
   }
   if (cmd == "transport_stop") {
@@ -3587,22 +3592,89 @@ void StateModel::startClockUnlocked(bool songMode) {
     int pulseInBar = 0;
     int lastSentSeq = -1;
     int lastSentStepId = -1;
+    bool doDeferredStart = false;
+    int startSettleMs = 0;
+    int startSeqId = -1;
+    int startSpp = 0;
+    bool startSkipPc = false;
     if (songClockActive_) {
       std::unique_lock<std::mutex> lk(mutex_, std::defer_lock);
       while (clockRun_ && !lk.try_lock())
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
       if (lk.owns_lock()) {
         currentBar = std::max(0, songPlayheadBar_);
+        pulseInBar = std::max(0, std::min(95, pendingStartPulseInBar_));
+        pendingStartPulseInBar_ = 0;
+        doDeferredStart = pendingTransportStartOnClock_;
+        pendingTransportStartOnClock_ = false;
+        startSettleMs = pendingMuteSettleMs_;
+        pendingMuteSettleMs_ = 0;
+        startSeqId = pendingStartSeqId_;
+        startSpp = pendingStartSppSixteenths_;
+        startSkipPc = (startSeqId > 0 && startSeqId == lastUnitSequenceId_);
         int idx = 0, stepId = 0, seqId = 1;
         double stepBpm = bpm_;
         if (resolveSongBarUnlocked(currentBar, idx, stepId, seqId, stepBpm)) {
           lastSentSeq = seqId;
           lastSentStepId = stepId;
+          if (startSeqId <= 0) startSeqId = seqId;
         }
       }
     }
-    // 0.3.68 Item 8: capture `next` AFTER initial lock acquisition so
-    // lock wait never creates an initial 0xF8 catch-up burst.
+    if (doDeferredStart && clockRun_ && midi_) {
+      if (startSettleMs > 0) {
+        int waited = 0;
+        int cap = std::min(8000, startSettleMs);
+        while (clockRun_ && waited < cap) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(20));
+          waited += 20;
+        }
+      }
+      if (!clockRun_) return;
+      std::string merr;
+      std::string diag = "midi-start seq=" + std::to_string(startSeqId) +
+                         " spp16=" + std::to_string(startSpp) +
+                         " pulseInBar=" + std::to_string(pulseInBar) +
+                         " settleMs=" + std::to_string(startSettleMs) +
+                         " skippedPc=" + (startSkipPc ? "1" : "0");
+      if (!startSkipPc) {
+        MidiEvent stopEv; stopEv.kind = MidiEvent::Kind::Stop;
+        (void)midi_->send(stopEv, &merr);
+        MidiEvent pc; pc.kind = MidiEvent::Kind::ProgramChange;
+        pc.channel = 0; pc.data1 = std::max(0, startSeqId - 1);
+        (void)midi_->send(pc, &merr);
+        char bbuf[32];
+        std::snprintf(bbuf, sizeof(bbuf), " FC C0 %02X", static_cast<unsigned>(pc.data1 & 0x7F));
+        diag += bbuf;
+        {
+          std::lock_guard<std::mutex> lk(mutex_);
+          lastUnitSequenceId_ = startSeqId;
+        }
+        // Brief settle gap so FW 1.4.0.8 finishes loading sequence before SPP/Continue.
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+      }
+      if (startSpp > 0) {
+        int sppClamped = startSpp & 0x3FFF;
+        MidiEvent spp; spp.kind = MidiEvent::Kind::SongPosition; spp.data1 = sppClamped;
+        (void)midi_->send(spp, &merr);
+        MidiEvent cont; cont.kind = MidiEvent::Kind::Continue;
+        (void)midi_->send(cont, &merr);
+        char sbuf[48];
+        std::snprintf(sbuf, sizeof(sbuf), " F2 %02X %02X FB",
+                      static_cast<unsigned>(sppClamped & 0x7F),
+                      static_cast<unsigned>((sppClamped >> 7) & 0x7F));
+        diag += sbuf;
+      } else {
+        MidiEvent st; st.kind = MidiEvent::Kind::Start;
+        (void)midi_->send(st, &merr);
+        diag += " FA";
+      }
+      if (std::FILE* lf = std::fopen("/tmp/wingman-midi-diag.log", "a")) {
+        std::fprintf(lf, "%s\n", diag.c_str());
+        std::fclose(lf);
+      }
+    }
+    // 0.3.70: capture `next` AFTER initial lock & settle so there is no 0xF8 burst.
     auto next = std::chrono::steady_clock::now();
     while (clockRun_) {
       if (songClockActive_) {
@@ -3737,6 +3809,10 @@ void StateModel::startClockUnlocked(bool songMode) {
           pc.channel = 0;
           pc.data1 = nextSeqToSend - 1;
           midi_->send(pc, &merr);
+          {
+            std::lock_guard<std::mutex> lk(mutex_);
+            lastUnitSequenceId_ = nextSeqToSend;
+          }
           if (hardRestartStep) {
             MidiEvent st; st.kind = MidiEvent::Kind::Start;
             midi_->send(st, &merr);

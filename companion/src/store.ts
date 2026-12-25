@@ -6,7 +6,7 @@ import {
   type QuantizeState, type SongStep, type Track, type TrackViewState,
   type TunerState, type UnitState,
 } from './types';
-import { downloadFileBytes, fetchRawState, fetchState, openEvents, sendCommand } from './api';
+import { downloadFileBytes, fetchState, openEvents, sendCommand } from './api';
 import { previewMetronomeSchedule, auditionSample } from './audio';
 
 export type Mode = 'disconnected' | 'connected';
@@ -14,7 +14,7 @@ export type Mode = 'disconnected' | 'connected';
 /** This companion build. Shown right of "Companion" in the
  * header and compared with the unit mod version: a mismatch
  * means this tab is stale and must be hard-reloaded. */
-export const COMPANION_VERSION = '0.3.69';
+export const COMPANION_VERSION = '0.3.70';
 
 /** Last command verdict, shown in the result banner. */
 export interface LastResult extends CommandResult { at: number; }
@@ -258,6 +258,7 @@ function goDisconnected(status: string) {
   // 0.3.34 item 42: held local leases (SHIFT) are torn down with the
   // connection; the helper watchdog releases the unit-side lease.
   useStore.setState({ mode: 'disconnected', status, playheadBeat: 0, shiftHeld: false });
+  bankPollBusy = false;
   scheduleReconnect();
 }
 
@@ -1763,15 +1764,29 @@ export const useStore = create<Store>((set, get) => ({
       });
       void sendCommand(unitUrl, { type: 'set_follow_unit', followUnit: followOn }).catch(() => {});
       if (pollTimer) window.clearInterval(pollTimer);
+      let pollMisses = 0;
       pollTimer = window.setInterval(() => {
         if (get().mode !== 'connected') return;
-        fetchRawState(get().unitUrl)
-          .then((fresh) => { get().applyState(fresh); set({ lastSeenAt: Date.now() }); })
+        const ctrl = new AbortController();
+        const abortTimer = window.setTimeout(() => ctrl.abort(), 3500);
+        fetch(`${get().unitUrl.replace(/\/+$/, '')}/api/state`, { signal: ctrl.signal })
+          .then((r) => {
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            return r.json();
+          })
+          .then((fresh) => {
+            pollMisses = 0;
+            get().applyState(fresh);
+            set({ lastSeenAt: Date.now() });
+          })
           .catch(() => {
-            // A failed poll means disconnected, never "Unit connected".
-            // Tear down timers/event stream and auto-retry every 4 s.
-            goDisconnected('Unit unreachable (reboot/replug?). Auto-reconnecting every 4 s.');
-          });
+            pollMisses += 1;
+            // 0.3.70 Item 3: debounce 3 consecutive poll misses before disconnecting.
+            if (pollMisses >= 3) {
+              goDisconnected('Unit unreachable (reboot/replug?). Auto-reconnecting every 4 s.');
+            }
+          })
+          .finally(() => { window.clearTimeout(abortTimer); });
       }, 1000);
       // 0.3.26 bank-lag fix: API truth updates in ~73 ms, but the
       // old 5 s full-state poll made the screen lag for seconds.

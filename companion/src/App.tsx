@@ -46,9 +46,11 @@ function Transport() {
         : 'Autosave: sidecar saved';
   return <header className="transport">
     <div className="brand">
-      <img src={logoMark} alt="" className="brand-logo-sm" />
-      <div>
-        <strong>Wingman<span className="brand-qol">QOL</span></strong>
+      <div className="brand-stack">
+        <strong className="brand-wordmark" aria-label="WingmanQOL">
+          <span className="wm-font-inline">WINGMAN</span>{' '}
+          <span className="wm-font-solid">QOL</span>
+        </strong>
         <span className="companion-line">
           Companion <span className="companion-version">{COMPANION_VERSION}</span>
           <span

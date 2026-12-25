@@ -457,7 +457,10 @@ std::string Service::route(const std::string& method, const std::string& path,
         if (rel.size() > 3 && rel.substr(rel.size()-3) == ".js") type = "text/javascript";
         else if (rel.size() > 4 && rel.substr(rel.size()-4) == ".css") type = "text/css";
         else if (rel.size() > 4 && rel.substr(rel.size()-4) == ".svg") type = "image/svg+xml";
+        else if (rel.size() > 4 && rel.substr(rel.size()-4) == ".png") type = "image/png";
         else if (rel.size() > 5 && rel.substr(rel.size()-5) == ".wasm") type = "application/wasm";
+        else if (rel.size() > 6 && rel.substr(rel.size()-6) == ".woff2") type = "font/woff2";
+        else if (rel.size() > 4 && rel.substr(rel.size()-4) == ".ttf") type = "font/ttf";
         return httpResponse(200, type, method == "HEAD" ? "" : data);
       }
     }
@@ -806,6 +809,29 @@ std::string Service::route(const std::string& method, const std::string& path,
     return jsonResponse(200, media::scanExpansions(
         guard_.root(), internalGuard_.root(), cur, kitHome));
   }
+  auto resolveContentReadOnly = [&](const std::string& rel) -> std::optional<std::string> {
+    if (rel.rfind("content/", 0) != 0 || rel.find("..") != std::string::npos || rel.find('\0') != std::string::npos)
+      return std::nullopt;
+    std::string sub = rel.substr(8);  // after "content/"
+    std::vector<std::string> roots;
+    if (const char* env = std::getenv("WINGMAN_CONTENT_ROOT"); env && *env)
+      roots.push_back(std::string(env));
+    roots.push_back(internalGuard_.root() + "/content");
+    roots.push_back("/data/content");
+    std::error_code ec;
+    for (const char* parent : {"/media", "/mnt"}) {
+      if (!fs::is_directory(parent, ec)) continue;
+      for (const auto& entry : fs::directory_iterator(parent, ec)) {
+        if (ec) break;
+        if (entry.is_directory(ec)) roots.push_back(entry.path().string() + "/content");
+      }
+    }
+    for (const std::string& r : roots) {
+      std::string cand = r + "/" + sub;
+      if (fs::is_regular_file(cand, ec) && !ec) return cand;
+    }
+    return std::nullopt;
+  };
   auto resolveReadAnyRoot = [&](const std::string& rel, const std::string& rootKind) -> std::optional<std::string> {
     if (rel.empty()) return std::nullopt;
     std::string cr = guard_.root();
@@ -817,17 +843,17 @@ std::string Service::route(const std::string& method, const std::string& path,
       if (!ir.empty() && rel.rfind(ir, 0) == 0) {
         return internalGuard_.resolveRead(rel.substr(ir.size() + (rel.size() > ir.size() && rel[ir.size()] == '/' ? 1 : 0)));
       }
+      if (rel.rfind("/data/content/", 0) == 0) return resolveContentReadOnly(rel.substr(6));
       if (rel.rfind("/data/", 0) == 0) return internalGuard_.resolveRead(rel.substr(6));
       return std::nullopt;
+    }
+    if (rel.rfind("content/", 0) == 0) {
+      if (auto r = resolveContentReadOnly(rel)) return r;
     }
     if (rootKind == "internal") {
       auto r = internalGuard_.resolveRead(rel);
       if (r) return r;
       return guard_.resolveRead(rel);
-    }
-    if (rel.rfind("content/", 0) == 0) {
-      auto r = internalGuard_.resolveRead(rel);
-      if (r) return r;
     }
     auto r = guard_.resolveRead(rel);
     if (r) return r;
@@ -1301,18 +1327,25 @@ bool Service::start() {
 }
 
 void Service::serveLoop(int listenFd, bool tls) {
+  static constexpr int kMaxActiveClients = 48;
   while (running_) {
     int fd = ::accept(listenFd, nullptr, nullptr);
     if (fd < 0) break;
+    if (activeClients_.load() >= kMaxActiveClients) {
+      ::close(fd);
+      continue;
+    }
+    activeClients_.fetch_add(1);
     std::thread([this, fd, tls] {
+      struct ClientGuard {
+        std::atomic<int>& n;
+        ~ClientGuard() { n.fetch_sub(1); }
+      } cg{activeClients_};
       int one = 1;
       ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
       void* ssl = nullptr;
       if (tls) {
         TlsApi& a = tlsApi();
-        // Bounded handshake: a non-TLS or stalled client must not
-        // pin a thread forever. Cleared after accept so long-lived
-        // wss event sockets are unaffected.
         timeval tv{10, 0};
         ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
@@ -1332,93 +1365,76 @@ void Service::serveLoop(int listenFd, bool tls) {
 }
 
 void Service::handleClient(int fd, void* ssl) {
-  // 0.3.68 Item 7: bounded HTTP/1.1 keep-alive (8s SO_RCVTIMEO/SO_SNDTIMEO,
-  // max 64 requests per socket) avoids TLS handshake churn during Mirror polls
-  // without letting half-open sockets block threads indefinitely.
-  static constexpr int kMaxKeepAliveRequests = 64;
-  timeval ioTv{8, 0};
+  // 0.3.70 Item 3: clean Connection: close per request avoids 8s keep-alive
+  // thread stalls / Chromium stale TLS socket pools on the low-CPU unit.
+  std::string raw;
+  char buf[16384];
+  size_t contentLength = 0;
+  bool headersDone = false;
+  timeval ioTv{10, 0};
   ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &ioTv, sizeof(ioTv));
   ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &ioTv, sizeof(ioTv));
-  std::string buffer;
-  for (int reqCount = 0; reqCount < kMaxKeepAliveRequests && running_; ++reqCount) {
-    char buf[16384];
-    size_t he = std::string::npos;
-    size_t contentLength = 0;
-    while (true) {
-      he = buffer.find("\r\n\r\n");
+  while (true) {
+    ssize_t n = recvTransport(fd, ssl, buf, sizeof(buf));
+    if (n <= 0) break;
+    raw.append(buf, static_cast<size_t>(n));
+    if (!headersDone) {
+      size_t he = raw.find("\r\n\r\n");
       if (he != std::string::npos) {
-        std::string head = toLower(buffer.substr(0, he));
+        headersDone = true;
+        std::string head = toLower(raw.substr(0, he));
         size_t cl = head.find("content-length:");
         if (cl != std::string::npos) {
           try { contentLength = static_cast<size_t>(std::stoul(head.substr(cl + 15))); }
           catch (...) { contentLength = 0; }
         }
-        if (buffer.size() - (he + 4) >= contentLength) break;
+        if (raw.size() - (he + 4) >= contentLength) break;
       }
-      if (buffer.size() > 64 * 1024 * 1024) { he = std::string::npos; break; }
-      ssize_t n = recvTransport(fd, ssl, buf, sizeof(buf));
-      if (n <= 0) { he = std::string::npos; break; }
-      buffer.append(buf, static_cast<size_t>(n));
+    } else {
+      size_t he = raw.find("\r\n\r\n");
+      if (raw.size() - (he + 4) >= contentLength) break;
     }
-    if (he == std::string::npos) break;
-    size_t reqTotal = he + 4 + contentLength;
-    std::string raw = buffer.substr(0, reqTotal);
-    buffer.erase(0, reqTotal);
-
-    std::string headLower = toLower(raw.substr(0, he));
-    bool isHttp11 = (headLower.find("http/1.1") != std::string::npos);
-    bool clientClose = (headLower.find("connection: close") != std::string::npos);
-    bool keepAlive = isHttp11 && !clientClose && (reqCount + 1 < kMaxKeepAliveRequests);
-
-    bool upgrade = false;
-    std::string wsKey;
-    std::string response = handleRequest(raw, &upgrade, &wsKey);
-    if (!upgrade && keepAlive) {
-      size_t connPos = response.find("\r\nConnection: close\r\n");
-      size_t hdrEnd = response.find("\r\n\r\n");
-      if (connPos != std::string::npos && hdrEnd != std::string::npos && connPos < hdrEnd) {
-        response.replace(connPos, 21, "\r\nConnection: keep-alive\r\nKeep-Alive: timeout=8, max=64\r\n");
-      }
-    }
-    if (!sendAllTransport(fd, ssl, response)) break;
-    if (upgrade) {
-      // Clear recv timeout for long-lived WebSocket event sockets.
-      timeval none{0, 0};
-      ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &none, sizeof(none));
-      ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &none, sizeof(none));
-      {
-        std::lock_guard<std::mutex> lock(clientsMutex_);
-        wsClients_.push_back(WsClient{fd, ssl});
-      }
-      state_.setConnected(true);
-      broadcastState();
-      char frame[4096];
-      while (running_) {
-        ssize_t n = recvTransport(fd, ssl, frame, sizeof(frame));
-        if (n <= 0) break;
-        unsigned opcode = static_cast<unsigned char>(frame[0]) & 0x0f;
-        if (opcode == 0x8) break;          // close
-        if (opcode == 0x9) {               // ping -> pong
-          std::string pong;
-          pong += static_cast<char>(0x8a);
-          pong += static_cast<char>(0);
-          if (!sendAllTransport(fd, ssl, pong)) break;
-        }
-      }
+    if (raw.size() > 64 * 1024 * 1024) break;
+  }
+  bool upgrade = false;
+  std::string wsKey;
+  std::string response = handleRequest(raw, &upgrade, &wsKey);
+  sendAllTransport(fd, ssl, response);
+  if (upgrade) {
+    timeval none{0, 0};
+    ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &none, sizeof(none));
+    ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &none, sizeof(none));
+    {
       std::lock_guard<std::mutex> lock(clientsMutex_);
-      wsClients_.erase(std::remove_if(wsClients_.begin(), wsClients_.end(),
-                                      [fd](const WsClient& c) {
-                                        return c.fd == fd;
-                                      }),
-                       wsClients_.end());
-      if (ssl) {
-        tlsApi().sslShutdown(ssl);
-        tlsApi().sslFree(ssl);
-      }
-      ::close(fd);
-      return;
+      wsClients_.push_back(WsClient{fd, ssl});
     }
-    if (!keepAlive) break;
+    state_.setConnected(true);
+    broadcastState();
+    char frame[4096];
+    while (running_) {
+      ssize_t n = recvTransport(fd, ssl, frame, sizeof(frame));
+      if (n <= 0) break;
+      unsigned opcode = static_cast<unsigned char>(frame[0]) & 0x0f;
+      if (opcode == 0x8) break;          // close
+      if (opcode == 0x9) {               // ping -> pong
+        std::string pong;
+        pong += static_cast<char>(0x8a);
+        pong += static_cast<char>(0);
+        if (!sendAllTransport(fd, ssl, pong)) break;
+      }
+    }
+    std::lock_guard<std::mutex> lock(clientsMutex_);
+    wsClients_.erase(std::remove_if(wsClients_.begin(), wsClients_.end(),
+                                    [fd](const WsClient& c) {
+                                      return c.fd == fd;
+                                    }),
+                     wsClients_.end());
+    if (ssl) {
+      tlsApi().sslShutdown(ssl);
+      tlsApi().sslFree(ssl);
+    }
+    ::close(fd);
+    return;
   }
   if (ssl) {
     tlsApi().sslShutdown(ssl);

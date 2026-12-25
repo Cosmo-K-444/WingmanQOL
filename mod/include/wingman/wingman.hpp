@@ -17,7 +17,7 @@
 
 namespace wingman {
 
-inline const char* kModVersion = "0.3.69";
+inline const char* kModVersion = "0.3.70";
 inline const char* kTargetFirmware = "1.4.0.8";
 inline const char* kModFolderName = "WingmanQOL";
 inline const char* kSidecarExtension = ".wmqol";
@@ -754,8 +754,16 @@ class StateModel {
   int songOverlayEditField_ = 0;
   bool songOverlayShiftHeld_ = false;
   std::vector<int> wholeTrackMutes_;  // legacy song-wide track mutes (kept for downgrade)
-  std::vector<int> appliedStockMutes_;  // assumed stock mute set (diff tracking)
+  std::vector<int> appliedStockMutes_;  // assumed stock mute set (legacy single-bank mirror)
   char appliedStockMuteBank_ = 'A';
+  std::map<char, std::vector<int>> appliedStockMutesByBank_;  // 0.3.70 per-bank diff tracking
+  int lastUnitSequenceId_ = -1;  // 0.3.70 skip redundant PC when sequence already loaded
+  int pendingStartPulseInBar_ = 0;  // 0.3.70 exact mid-step start fraction (0..95)
+  int pendingMuteSettleMs_ = 0;     // 0.3.70 wait for helper mute queue before transport start
+  bool pendingTransportStartOnClock_ = false;
+  bool pendingStartMidStep_ = false;
+  int pendingStartSeqId_ = -1;
+  int pendingStartSppSixteenths_ = 0;
   struct SongUndoSnap {
     std::vector<SongStep> steps;
     int selectedStepId = 0;
@@ -960,7 +968,8 @@ class StateModel {
   bool redoSongUnlocked();
   Json listRecoveryFilesUnlocked() const;
   std::vector<int> desiredStockMutesUnlocked() const;
-  void applyDesiredStockMutesUnlocked();
+  std::map<char, std::vector<int>> desiredStockMutesByBankUnlocked() const;
+  int applyDesiredStockMutesUnlocked();  // returns estimated helper settle ms (0 = no write)
   void enterSongOverlayUnlocked();
   void exitSongOverlayUnlocked(const std::string& exitArg = "");
   // Copy live bars/mutes into the current sequence entry (F17/F18).
@@ -1020,6 +1029,7 @@ class Service {
   StateModel state_;
   MirrorManager mirror_;
   std::atomic<bool> running_{false};
+  std::atomic<int> activeClients_{0};
   int tlsListenFd_ = -1;
   int boundHttpsPort_ = 0;
   bool tlsAvailable_ = false;
