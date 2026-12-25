@@ -24,6 +24,7 @@ struct OverlayStep {
   std::vector<int> cellMutes;
   std::vector<std::string> cellPartMutes;
   std::map<std::string, std::string> cellPartColors;
+  int overrideBars = 0;  // 0 = full bars, 1..bars = truncated
 };
 
 struct OverlayTrack {

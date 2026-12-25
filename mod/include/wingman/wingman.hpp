@@ -17,7 +17,7 @@
 
 namespace wingman {
 
-inline const char* kModVersion = "0.3.67";
+inline const char* kModVersion = "0.3.68";
 inline const char* kTargetFirmware = "1.4.0.8";
 inline const char* kModFolderName = "WingmanQOL";
 inline const char* kSidecarExtension = ".wmqol";
@@ -546,6 +546,7 @@ struct SongStep {
   std::vector<int> cellMutes; // legacy per-step silenced 1-based track IDs (kept for downgrade)
   std::vector<std::string> cellPartMutes;  // exact "<projTrack>:<bank>:<pad>" silenced in this step
   std::map<std::string, std::string> cellPartColors;  // exact partKey -> "#rrggbb" in this step
+  int overrideBars = 0;       // 0.3.68: 0 = full seq.bars, 1..seq.bars = truncated
 };
 struct TrackSelectionState {
   int track = 1;
@@ -876,8 +877,15 @@ class StateModel {
   std::atomic<bool> clockRun_{false};
   std::atomic<double> clockBpm_{120};
   void* clockThread_ = nullptr;
+  mutable std::mutex overlayWriteMutex_;
+  mutable std::string pendingOverlayStateText_;
+  mutable std::atomic<bool> pendingOverlayStateDirty_{false};
+  void* overlayWriteThread_ = nullptr;
+  std::atomic<bool> overlayWriteRun_{false};
   void startClockUnlocked(bool songMode = false);
   void stopClockUnlocked();
+  void queueSongOverlayStateWriteUnlocked() const;
+  void flushSongOverlayStateNow() const;
   bool sendMidiUnlocked(const MidiEvent& ev, std::string& error);
   Json midiToJsonUnlocked() const;
   Json routing_ = Json::makeObject();
@@ -924,6 +932,7 @@ class StateModel {
   Json quantizeToJsonUnlocked() const;
   SequenceState* findSequence(int id);
   const SequenceState* findSequence(int id) const;
+  int effectiveStepBarsUnlocked(const SongStep& st) const;
   int computeSongTotalBarsUnlocked() const;
   bool resolveSongBarUnlocked(int bar, int& stepIdx, int& stepId, int& seqId,
                               double& stepBpm) const;

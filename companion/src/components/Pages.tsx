@@ -8,7 +8,6 @@ import {
 import { auditionSample, decodeAndEncodeWav } from '../audio';
 import { NOTE_NAMES } from '../types';
 import {
-  HorizontalSlider,
   KitArrangeLane,
   KitButton,
   KitCard,
@@ -17,7 +16,6 @@ import {
   KitLoopBrace,
   type ContextMenuItem,
 } from './kit';
-import Knob from './Knob';
 import { ArrangeLaneCells } from './ArrangeLaneCanvas';
 import { FileExplorerPanel } from './FileExplorer';
 import { PalettePicker } from './PalettePicker';
@@ -28,7 +26,9 @@ import { musicalGrid } from '../vendor/daw-ui/core/grid';
 const recObj = (v: unknown): Record<string, unknown> =>
   (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
-const SONG_CTL_WIDTH = 220;
+const DEFAULT_SONG_CTL_WIDTH = 264;
+const SONG_CTL_MIN_WIDTH = 190;
+const SONG_CTL_MAX_WIDTH = 440;
 const MISSING_CHIP_MIN_PX = 64;
 
 function seqBracketLabel(seqId: number): string {
@@ -56,7 +56,6 @@ export function SongPanel() {
   const seekSongPlayhead = useStore((s) => s.seekSongPlayhead);
   const setMutes = useStore((s) => s.setMutes);
   const setSolo = useStore((s) => s.setSolo);
-  const setTrack = useStore((s) => s.setTrack);
   const selectedTrack = useStore((s) => s.selectedTrack);
   const selectTrack = useStore((s) => s.selectTrack);
   const selectProjectTrack = useStore((s) => s.selectProjectTrack);
@@ -65,10 +64,9 @@ export function SongPanel() {
   const setPartSolo = useStore((s) => s.setPartSolo);
   const setCellPartMute = useStore((s) => s.setCellPartMute);
   const setCellPartColor = useStore((s) => s.setCellPartColor);
-  const setPartVolume = useStore((s) => s.setPartVolume);
 
   const [foldAll128, setFoldAll128] = useState(false);
-  const [partVolDrafts, setPartVolDrafts] = useState<Record<string, number>>({});
+  const [ctlWidth, setCtlWidth] = useState<number>(DEFAULT_SONG_CTL_WIDTH);
   const previewTimerRef = useRef<number | null>(null);
   const stopCellPreview = () => {
     if (previewTimerRef.current !== null) {
@@ -91,7 +89,9 @@ export function SongPanel() {
     const spans = song.map((step) => {
       const seq = state.sequences.find((q) => q.id === step.sequence);
       const isMissing = Boolean(step.missingSequence || !seq);
-      const seqBars = (!isMissing && seq) ? seq.bars : 0;
+      const rawSeqBars = (!isMissing && seq) ? seq.bars : 0;
+      const ov = step.overrideBars ?? 0;
+      const seqBars = (!isMissing && rawSeqBars > 0 && ov > 0 && ov < rawSeqBars) ? ov : rawSeqBars;
       const stepBars = seqBars * step.repeats;
       const startBar = offset;
       offset += stepBars;
@@ -164,7 +164,7 @@ export function SongPanel() {
     const el = scrollWrapRef.current;
     if (!el) return;
     const update = () => {
-      const w = Math.max(240, el.clientWidth - SONG_CTL_WIDTH);
+      const w = Math.max(240, el.clientWidth - ctlWidth);
       setViewportWidth(w);
     };
     update();
@@ -273,6 +273,22 @@ export function SongPanel() {
       y,
       items: [
         { label: 'Add', onSelect: () => addSongStepAtPlayhead() },
+        {
+          label: 'Override bars…',
+          disabled: !targetStep,
+          onSelect: () => {
+            if (!targetStep) return;
+            const seq = state.sequences.find((q) => q.id === targetStep.sequence);
+            const maxBars = seq?.bars ?? 64;
+            const raw = window.prompt(
+              `Shorten step bars (0 = full ${maxBars} bars, 1..${maxBars} = truncated):`,
+              String(targetStep.overrideBars ?? 0),
+            );
+            if (raw === null) return;
+            const val = Math.max(0, Math.min(maxBars, Math.round(Number(raw) || 0)));
+            updateSongStep(targetStep.id, { overrideBars: val });
+          },
+        },
         { label: 'Delete', disabled: !hasStep, onSelect: () => { if (targetId !== undefined) removeSongStep(targetId); } },
         { label: 'Duplicate', disabled: !hasStep, onSelect: () => { if (targetId !== undefined) duplicateSongStep(targetId); } },
         {
@@ -330,17 +346,25 @@ export function SongPanel() {
     return best;
   };
 
-  const startBraceDrag = (edge: 'start' | 'end') => (e: React.PointerEvent<HTMLDivElement>) => {
+  const startBraceDrag = (edge: 'start' | 'end' | 'move') => (e: React.PointerEvent<HTMLDivElement>) => {
     if (totalBars <= 0) return;
     e.preventDefault();
     e.stopPropagation();
     const start0 = effectiveBraceStart;
     const len0 = effectiveBraceLen;
     const end0 = start0 + len0;
+    const grabX0 = e.clientX;
     const onMove = (ev: PointerEvent) => {
       const el = braceTrackRef.current;
       if (!el) return;
       const rect = el.getBoundingClientRect();
+      if (edge === 'move') {
+        const deltaBars = pxPerBar > 0 ? (ev.clientX - grabX0) / pxPerBar : 0;
+        const maxStart = Math.max(0, totalBars - len0);
+        const nextStart = Math.max(0, Math.min(maxStart, snapToBoundary(start0 + deltaBars)));
+        setBraceDraft({ start: nextStart, length: len0 });
+        return;
+      }
       const barFloat = pxPerBar > 0 ? Math.max(0, Math.min(totalBars, (ev.clientX - rect.left) / pxPerBar)) : 0;
       const bar = snapToBoundary(barFloat);
       if (edge === 'start') {
@@ -365,8 +389,24 @@ export function SongPanel() {
     window.addEventListener('pointercancel', onUp);
   };
 
-  // Track volume slider local drag draft (one command on commit)
-  const [volDrafts, setVolDrafts] = useState<Record<number, number>>({});
+  const startCtlResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const x0 = e.clientX;
+    const w0 = ctlWidth;
+    const onMove = (ev: PointerEvent) => {
+      const next = Math.max(SONG_CTL_MIN_WIDTH, Math.min(SONG_CTL_MAX_WIDTH, Math.round(w0 + (ev.clientX - x0))));
+      setCtlWidth(next);
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
 
   // Smooth live playhead position synced with service songPlayheadPos.
   // Separate overlay element so playback never redraws waveform canvases!
@@ -527,10 +567,11 @@ export function SongPanel() {
             </label>
             <KitButton
               variant="toggle"
-              className={`song-fold-btn${foldAll128 ? ' on' : ' off'}`}
-              active={foldAll128}
+              className={`song-fold-btn${!foldAll128 ? ' on' : ' off'}`}
+              active={!foldAll128}
               disabled={noSongAndNoSeqs || !hasMusicalRows}
-              aria-pressed={foldAll128}
+              aria-pressed={!foldAll128}
+              title={!foldAll128 ? 'Folded: empty rows hidden (click to show all 128)' : 'Unfolded: showing all 128 rows (click to fold empty)'}
               onClick={() => setFoldAll128(!foldAll128)}
             >
               Fold
@@ -555,8 +596,9 @@ export function SongPanel() {
         <div
           ref={scrollWrapRef}
           className="song-arr-wrap"
+          style={{ '--song-ctl-w': `${ctlWidth}px` } as React.CSSProperties}
         >
-          <div className="song-arr-inner" style={{ width: `${SONG_CTL_WIDTH + timelineWidthPx}px` }}>
+          <div className="song-arr-inner" style={{ width: `${ctlWidth + timelineWidthPx}px` }}>
             {/* Loop brace row: green when Loop on, grey when Loop off, no overlapped text */}
             <div className="song-arr-row song-brace-row">
               <div className="song-arr-ctl-sticky" />
@@ -567,6 +609,7 @@ export function SongPanel() {
                     widthPx={braceWidthPx}
                     label=""
                     className={state.songLoopEnabled ? 'on' : 'off'}
+                    onBodyPointerDown={startBraceDrag('move')}
                     onStartHandlePointerDown={startBraceDrag('start')}
                     onEndHandlePointerDown={startBraceDrag('end')}
                   />
@@ -684,7 +727,7 @@ export function SongPanel() {
 
             <div className="song-arr-lanes-box">
               {totalBars > 0 && (
-                <div style={{ position: 'absolute', top: 0, bottom: 0, left: `${SONG_CTL_WIDTH}px`, width: `${timelineWidthPx}px`, pointerEvents: 'none', zIndex: 0 }}>
+                <div style={{ position: 'absolute', top: 0, bottom: 0, left: `${ctlWidth}px`, width: `${timelineWidthPx}px`, pointerEvents: 'none', zIndex: 0 }}>
                   <Timeline.Root start={0} end={totalBars * 4} position={displayBar * 4} style={{ width: `${timelineWidthPx}px`, height: '100%' }}>
                     <Timeline.Grid grid={timelineGrid} spacing={6} className="song-daw-grid-beat" />
                     <Timeline.Grid grid={timelineGrid} spacing={Math.max(12, pxPerBar)} className="song-daw-grid-bar" />
@@ -701,8 +744,6 @@ export function SongPanel() {
                   const rowSelected = state.selectedPartKey === pr.partKey;
                   const dimByOtherSolo = anyPartSolo && !pr.soloed;
                   const fallbackTrack = tracks[0] ?? state.tracks[0];
-                  const rowVol = partVolDrafts[pr.partKey] ?? pr.volume ?? 0;
-                  const volDisabled = pr.volume === null || Boolean(state.readOnlyDemoProject);
                   return (
                     <div key={pr.partKey}>
                       {showBankHeader && (
@@ -727,43 +768,30 @@ export function SongPanel() {
                               <span className="song-track-sample">{pr.sampleName || pr.bp}</span>
                               <span className="song-track-bp">{pr.bp}</span>
                             </button>
-                            <button
-                              type="button"
-                              className={`song-ms-btn${pr.muted ? ' m-on' : ''}`}
-                              aria-pressed={pr.muted}
-                              onClick={() => setPartMute(pr.partKey, !pr.muted)}
-                            >
-                              M
-                            </button>
-                            <button
-                              type="button"
-                              className={`song-ms-btn${pr.soloed ? ' s-on' : ''}`}
-                              aria-pressed={pr.soloed}
-                              onClick={() => setPartSolo(pr.partKey, !pr.soloed)}
-                            >
-                              S
-                            </button>
-                            <Knob
-                              label={pr.label}
-                              hideLabel
-                              hideReadout
-                              sizePx={26}
-                              value={Math.round(rowVol * 100)}
-                              min={0}
-                              max={100}
-                              step={1}
-                              disabled={volDisabled}
-                              ariaLabel={`${pr.label} volume`}
-                              format={(v) => `${Math.round(v)}%`}
-                              onChange={(v) => setPartVolDrafts((d) => ({ ...d, [pr.partKey]: v / 100 }))}
-                              onCommit={(v) => {
-                                setPartVolDrafts((d) => {
-                                  const next = { ...d };
-                                  delete next[pr.partKey];
-                                  return next;
-                                });
-                                setPartVolume(activeMusicalTrack.trackIndex, pr.padIdx, pr.partKey, v / 100);
-                              }}
+                            <div className="song-ms-stack">
+                              <button
+                                type="button"
+                                className={`song-ms-btn${pr.muted ? ' m-on' : ''}`}
+                                aria-pressed={pr.muted}
+                                onClick={() => setPartMute(pr.partKey, !pr.muted)}
+                              >
+                                M
+                              </button>
+                              <button
+                                type="button"
+                                className={`song-ms-btn${pr.soloed ? ' s-on' : ''}`}
+                                aria-pressed={pr.soloed}
+                                onClick={() => setPartSolo(pr.partKey, !pr.soloed)}
+                              >
+                                S
+                              </button>
+                            </div>
+                            <div
+                              className="song-ctl-resize"
+                              role="separator"
+                              aria-orientation="vertical"
+                              aria-label="Resize track header width"
+                              onPointerDown={startCtlResize}
                             />
                           </>
                         }
@@ -816,7 +844,6 @@ export function SongPanel() {
                   );
                 });
               })() : tracks.map((t) => {
-                const volPct = volDrafts[t.id] ?? Math.round(t.volume * 100);
                 return (
                   <KitArrangeLane
                     key={t.id}
@@ -834,40 +861,32 @@ export function SongPanel() {
                         >
                           <span className="n">{t.id}</span>{t.name}
                         </button>
-                        <button
-                          type="button"
-                          className={`song-ms-btn${t.mute ? ' m-on' : ''}`}
-                          aria-pressed={t.mute}
-                          aria-label={`Mute track ${t.id}`}
-                          onClick={() => setMutes({ [t.id]: !t.mute })}
-                        >
-                          M
-                        </button>
-                        <button
-                          type="button"
-                          className={`song-ms-btn${t.solo ? ' s-on' : ''}`}
-                          aria-pressed={t.solo}
-                          aria-label={`Solo track ${t.id}`}
-                          onClick={() => setSolo(t.id, !t.solo)}
-                        >
-                          S
-                        </button>
-                        <HorizontalSlider
-                          value={volPct}
-                          min={0}
-                          max={100}
-                          step={1}
-                          ariaLabel={`Track ${t.id} volume`}
-                          format={(v) => `${Math.round(v)}%`}
-                          onChange={(v) => setVolDrafts((d) => ({ ...d, [t.id]: v }))}
-                          onCommit={(v) => {
-                            setVolDrafts((d) => {
-                              const next = { ...d };
-                              delete next[t.id];
-                              return next;
-                            });
-                            setTrack(t.id, { volume: v / 100 });
-                          }}
+                        <div className="song-ms-stack">
+                          <button
+                            type="button"
+                            className={`song-ms-btn${t.mute ? ' m-on' : ''}`}
+                            aria-pressed={t.mute}
+                            aria-label={`Mute track ${t.id}`}
+                            onClick={() => setMutes({ [t.id]: !t.mute })}
+                          >
+                            M
+                          </button>
+                          <button
+                            type="button"
+                            className={`song-ms-btn${t.solo ? ' s-on' : ''}`}
+                            aria-pressed={t.solo}
+                            aria-label={`Solo track ${t.id}`}
+                            onClick={() => setSolo(t.id, !t.solo)}
+                          >
+                            S
+                          </button>
+                        </div>
+                        <div
+                          className="song-ctl-resize"
+                          role="separator"
+                          aria-orientation="vertical"
+                          aria-label="Resize track header width"
+                          onPointerDown={startCtlResize}
                         />
                       </>
                     }
@@ -1426,6 +1445,30 @@ export function SampleRecordPanel() {
           onClick={() => sendSr('sr-loop-click', { looperMetronome: !sr.looperMetronome })}>Looper metronome</button>
         <button type="button" className={`src-dfos toggle${sr.looperCountIn ? ' on' : ''}`}
           onClick={() => sendSr('sr-loop-countin', { looperCountIn: !sr.looperCountIn })}>Looper count-in</button>
+        <label className="inline">Count-in bars
+          <select value={Number(sr.looperCountInBars ?? 1)}
+            onChange={(e) => sendSr('sr-countin-bars', { looperCountInBars: Number(e.target.value) })}>
+            <option value={0}>0 (Off)</option>
+            <option value={1}>1 bar</option>
+            <option value={2}>2 bars</option>
+          </select></label>
+        {[0, 1, 2].map((slot) => {
+          const fxArr = Array.isArray(sr.inputFx) ? (sr.inputFx as string[]) : [];
+          return (
+            <label key={slot} className="inline">Input FX {slot + 1}
+              <select value={String(fxArr[slot] ?? 'None')}
+                onChange={(e) => {
+                  const next = [fxArr[0] ?? 'None', fxArr[1] ?? 'None', fxArr[2] ?? 'None'];
+                  next[slot] = e.target.value;
+                  sendSr(`sr-inputfx-${slot + 1}`, { inputFx: next });
+                }}>
+                {['None', 'Comp', 'EQ', 'HPF', 'LPF', 'Saturation', 'Gate', 'Reverb', 'Delay'].map((p) => (
+                  <option key={p} value={p}>{p}</option>
+                ))}
+              </select>
+            </label>
+          );
+        })}
         <button type="button" className="src-dfos" onClick={() => { logControlClick('sr-flatten', 'dfos'); void command({ type: 'sample_record_action', action: 'flatten' }, (s) => s); }}>Flatten (4-loop Looper)</button>
         <button type="button" className="src-sampqol" onClick={() => { logControlClick('sr-keep', 'sampqol'); void command({ type: 'sample_record_action', action: 'keep' }, (s) => s); }}>Keep</button>
         <button type="button" className="src-sampqol danger" onClick={() => {

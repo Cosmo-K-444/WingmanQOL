@@ -43,7 +43,11 @@ function normalizeUploadTarget(rawPath: string): { root: 'card' | 'internal'; re
   if (cleaned.startsWith('/')) {
     return { error: `Cannot normalize absolute path for upload: ${cleaned}` };
   }
-  return { root: 'card', rel: cleaned.replace(/^\/+/, '') };
+  const rel = cleaned.replace(/^\/+/, '');
+  if (rel.startsWith('content/')) {
+    return { root: 'internal', rel };
+  }
+  return { root: 'card', rel };
 }
 
 export interface WarpEditorPaneProps {
@@ -134,7 +138,8 @@ export function WarpEditorPane({
     setStatus('Loading WAV…');
     const target = normalizeUploadTarget(samplePath);
     const dlPath = 'error' in target ? samplePath : target.rel;
-    void downloadFileBytes(unitUrl, dlPath)
+    const dlRoot = 'error' in target ? (samplePath.startsWith('content/') ? 'internal' : 'card') : target.root;
+    void downloadFileBytes(unitUrl, dlPath, dlRoot)
       .then((buf) => {
         if (!alive) return;
         const decoded = decodeWavBuffer(buf);
@@ -375,7 +380,7 @@ export function WarpEditorPane({
         `Replaced ${sampleName || target.rel} (snapshot backed up in WingmanQOL/snapshots/). Reload sample or project on MPC Sample if it still holds the old WAV in RAM.`,
       );
       // Reload decoded WAV so waveform & markers reflect the replaced file.
-      const fresh = await downloadFileBytes(unitUrl, target.rel);
+      const fresh = await downloadFileBytes(unitUrl, target.rel, target.root);
       setWav(decodeWavBuffer(fresh));
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Replace upload failed.');

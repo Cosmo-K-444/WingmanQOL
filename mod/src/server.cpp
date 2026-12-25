@@ -806,24 +806,39 @@ std::string Service::route(const std::string& method, const std::string& path,
     return jsonResponse(200, media::scanExpansions(
         guard_.root(), internalGuard_.root(), cur, kitHome));
   }
+  auto resolveReadAnyRoot = [&](const std::string& rel, const std::string& rootKind) -> std::optional<std::string> {
+    if (rel.empty()) return std::nullopt;
+    std::string cr = guard_.root();
+    std::string ir = internalGuard_.root();
+    if (std::filesystem::path(rel).is_absolute()) {
+      if (!cr.empty() && rel.rfind(cr, 0) == 0) {
+        return guard_.resolveRead(rel.substr(cr.size() + (rel.size() > cr.size() && rel[cr.size()] == '/' ? 1 : 0)));
+      }
+      if (!ir.empty() && rel.rfind(ir, 0) == 0) {
+        return internalGuard_.resolveRead(rel.substr(ir.size() + (rel.size() > ir.size() && rel[ir.size()] == '/' ? 1 : 0)));
+      }
+      if (rel.rfind("/data/", 0) == 0) return internalGuard_.resolveRead(rel.substr(6));
+      return std::nullopt;
+    }
+    if (rootKind == "internal") {
+      auto r = internalGuard_.resolveRead(rel);
+      if (r) return r;
+      return guard_.resolveRead(rel);
+    }
+    if (rel.rfind("content/", 0) == 0) {
+      auto r = internalGuard_.resolveRead(rel);
+      if (r) return r;
+    }
+    auto r = guard_.resolveRead(rel);
+    if (r) return r;
+    return internalGuard_.resolveRead(rel);
+  };
   if (path == "/api/arrange/peaks" && method == "GET") {
     static ArrangePeakCache s_peakCache;
     std::string rel = query.count("path") ? query.at("path") : "";
     std::string rootKind = query.count("root") ? query.at("root") : "card";
     if (rel.empty()) return jsonResponse(400, errorJson("path required"));
-    std::optional<std::string> abs;
-    if (std::filesystem::path(rel).is_absolute()) {
-      // Allow absolute path only when inside card root or internal root.
-      std::string cr = guard_.root();
-      std::string ir = internalGuard_.root();
-      if (!cr.empty() && rel.rfind(cr, 0) == 0) {
-        abs = guard_.resolveRead(rel.substr(cr.size() + (rel.size() > cr.size() && rel[cr.size()] == '/' ? 1 : 0)));
-      } else if (!ir.empty() && rel.rfind(ir, 0) == 0) {
-        abs = internalGuard_.resolveRead(rel.substr(ir.size() + (rel.size() > ir.size() && rel[ir.size()] == '/' ? 1 : 0)));
-      }
-    } else {
-      abs = rootKind == "internal" ? internalGuard_.resolveRead(rel) : guard_.resolveRead(rel);
-    }
+    std::optional<std::string> abs = resolveReadAnyRoot(rel, rootKind);
     if (!abs) return jsonResponse(403, errorJson("path refused"));
     uint64_t pg = state_.peakProjectGen();
     if (s_peakCache.projectGeneration() != pg) {
@@ -850,7 +865,7 @@ std::string Service::route(const std::string& method, const std::string& path,
   if (path == "/api/files/sample-info" && method == "GET") {
     std::string rel = query.count("path") ? query.at("path") : "";
     std::string rootKind = query.count("root") ? query.at("root") : "card";
-    auto abs = rootKind == "internal" ? internalGuard_.resolveRead(rel) : guard_.resolveRead(rel);
+    auto abs = resolveReadAnyRoot(rel, rootKind);
     if (!abs) return jsonResponse(403, errorJson("path refused"));
     Json res = media::probeAudioFile(*abs, rel);
     return jsonResponse(200, res);
@@ -922,7 +937,8 @@ std::string Service::route(const std::string& method, const std::string& path,
   }
   if (path == "/api/files/download" && method == "GET") {
     std::string rel = query.count("path") ? query.at("path") : "";
-    auto abs = guard_.resolveRead(rel);
+    std::string rootKind = query.count("root") ? query.at("root") : "card";
+    auto abs = resolveReadAnyRoot(rel, rootKind);
     if (!abs) return jsonResponse(403, errorJson("path refused"));
     std::string data;
     if (!readFile(*abs, data)) return jsonResponse(404, errorJson("not found"));
@@ -939,7 +955,7 @@ std::string Service::route(const std::string& method, const std::string& path,
     bool chosenImport =
         query.count("importFolder") && query.at("importFolder") == "true";
     std::optional<std::string> abs;
-    if (root == "internal") {
+    if (root == "internal" || (root == "card" && rel.rfind("content/", 0) == 0)) {
       abs = internalGuard_.resolveWrite(rel);
       if (!abs && chosenImport && internalGuard_.importFolderAllowed(rel))
         abs = internalGuard_.resolveRead(rel);
@@ -997,6 +1013,9 @@ std::string Service::route(const std::string& method, const std::string& path,
     if (query.count("since")) {
       try { since = std::stoull(query.at("since")); } catch (...) { since = 0; }
     }
+    // 0.3.68 Item 7: keep upstream viewer lease fresh even while Arrange
+    // overlay is open so Mirror never drops & auto-logins repeatedly.
+    mirror_.touchViewer(viewer);
     if (state_.songOverlayOpen()) {
       uint64_t generation = 0;
       std::string batch = state_.buildSongOverlayMirrorBatch(since, &generation);
@@ -1313,69 +1332,93 @@ void Service::serveLoop(int listenFd, bool tls) {
 }
 
 void Service::handleClient(int fd, void* ssl) {
-  std::string raw;
-  char buf[16384];
-  size_t contentLength = 0;
-  bool headersDone = false;
-  while (true) {
-    ssize_t n = recvTransport(fd, ssl, buf, sizeof(buf));
-    if (n <= 0) break;
-    raw.append(buf, static_cast<size_t>(n));
-    if (!headersDone) {
-      size_t he = raw.find("\r\n\r\n");
+  // 0.3.68 Item 7: bounded HTTP/1.1 keep-alive (8s SO_RCVTIMEO/SO_SNDTIMEO,
+  // max 64 requests per socket) avoids TLS handshake churn during Mirror polls
+  // without letting half-open sockets block threads indefinitely.
+  static constexpr int kMaxKeepAliveRequests = 64;
+  timeval ioTv{8, 0};
+  ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &ioTv, sizeof(ioTv));
+  ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &ioTv, sizeof(ioTv));
+  std::string buffer;
+  for (int reqCount = 0; reqCount < kMaxKeepAliveRequests && running_; ++reqCount) {
+    char buf[16384];
+    size_t he = std::string::npos;
+    size_t contentLength = 0;
+    while (true) {
+      he = buffer.find("\r\n\r\n");
       if (he != std::string::npos) {
-        headersDone = true;
-        std::string head = toLower(raw.substr(0, he));
+        std::string head = toLower(buffer.substr(0, he));
         size_t cl = head.find("content-length:");
-        if (cl != std::string::npos)
-          contentLength = static_cast<size_t>(std::stoul(head.substr(cl + 15)));
-        if (raw.size() - (he + 4) >= contentLength) break;
+        if (cl != std::string::npos) {
+          try { contentLength = static_cast<size_t>(std::stoul(head.substr(cl + 15))); }
+          catch (...) { contentLength = 0; }
+        }
+        if (buffer.size() - (he + 4) >= contentLength) break;
       }
-    } else {
-      size_t he = raw.find("\r\n\r\n");
-      if (raw.size() - (he + 4) >= contentLength) break;
+      if (buffer.size() > 64 * 1024 * 1024) { he = std::string::npos; break; }
+      ssize_t n = recvTransport(fd, ssl, buf, sizeof(buf));
+      if (n <= 0) { he = std::string::npos; break; }
+      buffer.append(buf, static_cast<size_t>(n));
     }
-    if (raw.size() > 64 * 1024 * 1024) break;  // upload ceiling
-  }
-  bool upgrade = false;
-  std::string wsKey;
-  std::string response = handleRequest(raw, &upgrade, &wsKey);
-  sendAllTransport(fd, ssl, response);
-  if (upgrade) {
-    {
+    if (he == std::string::npos) break;
+    size_t reqTotal = he + 4 + contentLength;
+    std::string raw = buffer.substr(0, reqTotal);
+    buffer.erase(0, reqTotal);
+
+    std::string headLower = toLower(raw.substr(0, he));
+    bool isHttp11 = (headLower.find("http/1.1") != std::string::npos);
+    bool clientClose = (headLower.find("connection: close") != std::string::npos);
+    bool keepAlive = isHttp11 && !clientClose && (reqCount + 1 < kMaxKeepAliveRequests);
+
+    bool upgrade = false;
+    std::string wsKey;
+    std::string response = handleRequest(raw, &upgrade, &wsKey);
+    if (!upgrade && keepAlive) {
+      size_t connPos = response.find("\r\nConnection: close\r\n");
+      size_t hdrEnd = response.find("\r\n\r\n");
+      if (connPos != std::string::npos && hdrEnd != std::string::npos && connPos < hdrEnd) {
+        response.replace(connPos, 21, "\r\nConnection: keep-alive\r\nKeep-Alive: timeout=8, max=64\r\n");
+      }
+    }
+    if (!sendAllTransport(fd, ssl, response)) break;
+    if (upgrade) {
+      // Clear recv timeout for long-lived WebSocket event sockets.
+      timeval none{0, 0};
+      ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &none, sizeof(none));
+      ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &none, sizeof(none));
+      {
+        std::lock_guard<std::mutex> lock(clientsMutex_);
+        wsClients_.push_back(WsClient{fd, ssl});
+      }
+      state_.setConnected(true);
+      broadcastState();
+      char frame[4096];
+      while (running_) {
+        ssize_t n = recvTransport(fd, ssl, frame, sizeof(frame));
+        if (n <= 0) break;
+        unsigned opcode = static_cast<unsigned char>(frame[0]) & 0x0f;
+        if (opcode == 0x8) break;          // close
+        if (opcode == 0x9) {               // ping -> pong
+          std::string pong;
+          pong += static_cast<char>(0x8a);
+          pong += static_cast<char>(0);
+          if (!sendAllTransport(fd, ssl, pong)) break;
+        }
+      }
       std::lock_guard<std::mutex> lock(clientsMutex_);
-      wsClients_.push_back(WsClient{fd, ssl});
-    }
-    state_.setConnected(true);
-    broadcastState();
-    // Hold the socket: answer pings, drop on close/error.
-    char frame[4096];
-    while (running_) {
-      ssize_t n = recvTransport(fd, ssl, frame, sizeof(frame));
-      if (n <= 0) break;
-      unsigned opcode = static_cast<unsigned char>(frame[0]) & 0x0f;
-      if (opcode == 0x8) break;          // close
-      if (opcode == 0x9) {               // ping -> pong
-        std::string pong;
-        pong += static_cast<char>(0x8a);
-        pong += static_cast<char>(0);
-        if (!sendAllTransport(fd, ssl, pong)) break;
+      wsClients_.erase(std::remove_if(wsClients_.begin(), wsClients_.end(),
+                                      [fd](const WsClient& c) {
+                                        return c.fd == fd;
+                                      }),
+                       wsClients_.end());
+      if (ssl) {
+        tlsApi().sslShutdown(ssl);
+        tlsApi().sslFree(ssl);
       }
+      ::close(fd);
+      return;
     }
-    // Erase + free under clientsMutex so broadcast can never send
-    // on a freed SSL object.
-    std::lock_guard<std::mutex> lock(clientsMutex_);
-    wsClients_.erase(std::remove_if(wsClients_.begin(), wsClients_.end(),
-                                    [fd](const WsClient& c) {
-                                      return c.fd == fd;
-                                    }),
-                     wsClients_.end());
-    if (ssl) {
-      tlsApi().sslShutdown(ssl);
-      tlsApi().sslFree(ssl);
-    }
-    ::close(fd);
-    return;
+    if (!keepAlive) break;
   }
   if (ssl) {
     tlsApi().sslShutdown(ssl);

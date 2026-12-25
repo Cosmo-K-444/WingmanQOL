@@ -211,6 +211,7 @@ export function KitLoopBrace({
   widthPx,
   label,
   className = '',
+  onBodyPointerDown,
   onStartHandlePointerDown,
   onEndHandlePointerDown,
 }: {
@@ -218,11 +219,17 @@ export function KitLoopBrace({
   widthPx: number;
   label: string;
   className?: string;
+  onBodyPointerDown?: React.PointerEventHandler<HTMLDivElement>;
   onStartHandlePointerDown: React.PointerEventHandler<HTMLDivElement>;
   onEndHandlePointerDown: React.PointerEventHandler<HTMLDivElement>;
 }) {
   return (
-    <div className={`song-brace${className ? ` ${className}` : ''}`} style={{ left: `${leftPx}px`, width: `${widthPx}px` }}>
+    <div
+      className={`song-brace${className ? ` ${className}` : ''}`}
+      style={{ left: `${leftPx}px`, width: `${widthPx}px`, cursor: onBodyPointerDown ? 'grab' : undefined }}
+      title={onBodyPointerDown ? 'Drag to move loop brace' : undefined}
+      onPointerDown={onBodyPointerDown}
+    >
       {label ? <span>{label}</span> : null}
       <div
         className="song-brace-handle start"

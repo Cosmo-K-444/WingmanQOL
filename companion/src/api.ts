@@ -71,9 +71,14 @@ export function openEvents(base: string, onState: (raw: unknown) => void, onClos
 }
 
 /** Download raw file bytes from the unit card (for chop analysis). */
-export async function downloadFileBytes(base: string, path: string): Promise<ArrayBuffer> {
+export async function downloadFileBytes(
+  base: string,
+  path: string,
+  root: 'card' | 'internal' = 'card',
+): Promise<ArrayBuffer> {
   const rel = path.replace(/^\/+/, '');
-  const r = await fetch(`${trim(base)}/api/files/download?path=${encodeURIComponent(rel)}`);
+  const rootParam = root === 'internal' || rel.startsWith('content/') ? '&root=internal' : '';
+  const r = await fetch(`${trim(base)}/api/files/download?path=${encodeURIComponent(rel)}${rootParam}`);
   if (!r.ok) throw new Error(`Download ${rel} failed (${r.status})`);
   return r.arrayBuffer();
 }

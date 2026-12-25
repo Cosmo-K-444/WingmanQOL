@@ -165,6 +165,7 @@ void StateModel::initWingman0336Unlocked() {
   sampleRec.set("audioTrackMaxMin", Json::makeNumber(10));
   sampleRec.set("looperMetronome", Json::makeBool(true));
   sampleRec.set("looperCountIn", Json::makeBool(true));
+  sampleRec.set("looperCountInBars", Json::makeNumber(1));
   sampleRec.set("lastTakeState", Json::makeString("none"));  // keep|discard|flattened
   wingman0336_.set("sampleRecord", sampleRec);
 
@@ -198,6 +199,44 @@ void StateModel::initWingman0336Unlocked() {
   settingsExtra.set("httpsDefaultOn", Json::makeBool(true));
   settingsExtra.set("remoteScreenPasswordConfigured", Json::makeBool(false));
   wingman0336_.set("settings", settingsExtra);
+
+  // 0.3.68 Phase 5 (Option A locked decisions):
+  // F14 KEYS / 16 Levels Scale / Chord / Arp
+  Json keysScale = Json::makeObject();
+  keysScale.set("enabled", Json::makeBool(false));
+  keysScale.set("mode", Json::makeString("scale"));  // scale|chord|arp
+  keysScale.set("rootNote", Json::makeNumber(60));   // C4
+  keysScale.set("scale", Json::makeString("major"));
+  keysScale.set("chordType", Json::makeString("triad"));
+  keysScale.set("arpEnabled", Json::makeBool(false));
+  keysScale.set("arpRate", Json::makeString("1/16"));
+  keysScale.set("midiChannel", Json::makeNumber(1)); // 1..16
+  keysScale.set("lastNotes", Json::makeArray());
+  wingman0336_.set("keysScale", keysScale);
+
+  // F15 MIDI Learn (Lowtide-style: 64 slots, default pickup)
+  Json midiLearn = Json::makeObject();
+  midiLearn.set("maxSlots", Json::makeNumber(64));
+  midiLearn.set("defaultTakeover", Json::makeString("pickup"));
+  midiLearn.set("learningSlot", Json::makeNumber(-1));
+  midiLearn.set("slots", Json::makeArray());
+  wingman0336_.set("midiLearn", midiLearn);
+
+  // F16 MIDI out per track + PC sequence select (default Ch 1)
+  Json midiOut = Json::makeObject();
+  midiOut.set("pcSequenceChannel", Json::makeNumber(1));
+  midiOut.set("trackChannels", Json::makeObject());
+  wingman0336_.set("midiOut", midiOut);
+
+  // F33 Fader functions
+  Json faderFn = Json::makeObject();
+  faderFn.set("mode", Json::makeString("volume"));  // volume|filter|pad-fx|midi-cc|none
+  faderFn.set("target", Json::makeString("master"));
+  faderFn.set("cc", Json::makeNumber(20));
+  faderFn.set("min", Json::makeNumber(0));
+  faderFn.set("max", Json::makeNumber(127));
+  faderFn.set("slots", Json::makeArray());
+  wingman0336_.set("faderFunctions", faderFn);
 }
 
 Json StateModel::wingman0336ToJsonUnlocked() const { return wingman0336_; }
@@ -1110,6 +1149,200 @@ bool StateModel::applyWingman0336Command(const Json& cmd, const std::string& nam
     result.set("stockProjectOverwritten", Json::makeBool(false));
     hasResult = true;
     reason = "Wingman sidecar/model reset to defaults after safety snapshot (stock .xpj untouched)";
+    return true;
+  }
+
+  // ---- 0.3.68 Phase 5: F14 KEYS/Scale/Chord/Arp ----
+  if (name == "set_keys_scale") {
+    Json ks = wingman0336_.has("keysScale") && wingman0336_.find("keysScale")->isObject()
+        ? *wingman0336_.find("keysScale") : Json::makeObject();
+    if (cmd.has("enabled")) ks.set("enabled", Json::makeBool(cmd.getBool("enabled", false)));
+    if (cmd.has("mode")) {
+      std::string m = cmd.getString("mode", "scale");
+      if (m != "scale" && m != "chord" && m != "arp") {
+        ok = false; error = "mode must be scale, chord, or arp"; return true;
+      }
+      ks.set("mode", Json::makeString(m));
+    }
+    if (cmd.has("rootNote")) {
+      int rn = std::max(0, std::min(127, static_cast<int>(cmd.getNumber("rootNote", 60))));
+      ks.set("rootNote", Json::makeNumber(rn));
+    }
+    if (cmd.has("scale")) ks.set("scale", Json::makeString(cmd.getString("scale", "major")));
+    if (cmd.has("chordType")) ks.set("chordType", Json::makeString(cmd.getString("chordType", "triad")));
+    if (cmd.has("arpEnabled")) ks.set("arpEnabled", Json::makeBool(cmd.getBool("arpEnabled", false)));
+    if (cmd.has("arpRate")) ks.set("arpRate", Json::makeString(cmd.getString("arpRate", "1/16")));
+    if (cmd.has("midiChannel")) {
+      int ch = std::max(1, std::min(16, static_cast<int>(cmd.getNumber("midiChannel", 1))));
+      ks.set("midiChannel", Json::makeNumber(ch));
+    }
+    wingman0336_.set("keysScale", ks);
+    modelUpdated = true;
+    markSongDirtyUnlocked("set_keys_scale");
+    result = Json::makeObject();
+    result.set("keysScale", ks);
+    result.set("status", Json::makeString("sidecar-only"));
+    result.set("routeStatus", Json::makeString("stock-pad-intercept-unpinned"));
+    hasResult = true;
+    reason = "KEYS/Scale/Chord/Arp saved in sidecar (Companion MIDI trigger live; stock pad intercept unpinned)";
+    return true;
+  }
+  if (name == "play_scale_note" || name == "stop_scale_note") {
+    bool isOn = (name == "play_scale_note");
+    Json ks = wingman0336_.has("keysScale") && wingman0336_.find("keysScale")->isObject()
+        ? *wingman0336_.find("keysScale") : Json::makeObject();
+    int ch = std::max(1, std::min(16, static_cast<int>(cmd.getNumber("channel", ks.getNumber("midiChannel", 1)))));
+    int vel = isOn ? std::max(1, std::min(127, static_cast<int>(cmd.getNumber("velocity", 100)))) : 0;
+    std::vector<int> notes;
+    if (const Json* arr = cmd.find("notes"); arr && arr->isArray()) {
+      for (const Json& n : arr->arr) {
+        if (n.isNumber()) notes.push_back(std::max(0, std::min(127, static_cast<int>(n.number))));
+      }
+    } else if (cmd.has("note")) {
+      notes.push_back(std::max(0, std::min(127, static_cast<int>(cmd.getNumber("note", 60)))));
+    }
+    if (notes.empty()) {
+      ok = false; error = "note or notes[] required"; return true;
+    }
+    int sentCount = 0;
+    std::string lastErr;
+    for (int note : notes) {
+      MidiEvent ev;
+      ev.kind = isOn ? MidiEvent::Kind::NoteOn : MidiEvent::Kind::NoteOff;
+      ev.channel = ch - 1;
+      ev.data1 = note;
+      ev.data2 = vel;
+      std::string merr;
+      if (sendMidiUnlocked(ev, merr)) ++sentCount;
+      else lastErr = merr;
+    }
+    Json arrOut = Json::makeArray();
+    for (int n : notes) arrOut.arr.push_back(Json::makeNumber(n));
+    ks.set("lastNotes", arrOut);
+    wingman0336_.set("keysScale", ks);
+    applied = (sentCount > 0);
+    modelUpdated = true;
+    result = Json::makeObject();
+    result.set("channel", Json::makeNumber(ch));
+    result.set("notes", arrOut);
+    result.set("sent", Json::makeNumber(sentCount));
+    result.set("routeStatus", Json::makeString(applied ? "alsa-midi-sent" : "midi-unavailable"));
+    if (!lastErr.empty()) result.set("midiError", Json::makeString(lastErr));
+    hasResult = true;
+    reason = applied
+        ? (isOn ? "ALSA MIDI NoteOn sent for Scale/Chord trigger (stock pad intercept unpinned)"
+                : "ALSA MIDI NoteOff sent for Scale/Chord trigger")
+        : ("ALSA MIDI not sent: " + (lastErr.empty() ? "no backend" : lastErr));
+    return true;
+  }
+
+  // ---- 0.3.68 Phase 5: F15 MIDI Learn (64 slots, default pickup) ----
+  if (name == "set_midi_learn_slot" || name == "clear_midi_learn_slot") {
+    Json ml = wingman0336_.has("midiLearn") && wingman0336_.find("midiLearn")->isObject()
+        ? *wingman0336_.find("midiLearn") : Json::makeObject();
+    int slotIdx = static_cast<int>(cmd.getNumber("slot", -1));
+    if (slotIdx < 0 || slotIdx >= 64) {
+      ok = false; error = "slot must be 0-63 (64 slots)"; return true;
+    }
+    Json slots = ml.has("slots") && ml.find("slots")->isArray() ? *ml.find("slots") : Json::makeArray();
+    // Remove any existing entry for slotIdx.
+    Json nextSlots = Json::makeArray();
+    for (const Json& s : slots.arr) {
+      if (s.isObject() && static_cast<int>(s.getNumber("slot", -1)) == slotIdx) continue;
+      nextSlots.arr.push_back(s);
+    }
+    if (name == "set_midi_learn_slot") {
+      std::string takeover = cmd.getString("takeover", ml.getString("defaultTakeover", "pickup"));
+      if (takeover != "jump" && takeover != "pickup" && takeover != "scale") {
+        ok = false; error = "takeover must be jump, pickup, or scale"; return true;
+      }
+      double speed = std::max(0.1, std::min(4.0, cmd.getNumber("knobSpeed", 1.0)));
+      Json entry = Json::makeObject();
+      entry.set("slot", Json::makeNumber(slotIdx));
+      entry.set("channel", Json::makeNumber(std::max(1, std::min(16, static_cast<int>(cmd.getNumber("channel", 1))))));
+      entry.set("cc", Json::makeNumber(std::max(0, std::min(127, static_cast<int>(cmd.getNumber("cc", 0))))));
+      entry.set("target", Json::makeString(cmd.getString("target", "")));
+      entry.set("takeover", Json::makeString(takeover));
+      entry.set("knobSpeed", Json::makeNumber(speed));
+      entry.set("enabled", Json::makeBool(cmd.getBool("enabled", true)));
+      nextSlots.arr.push_back(entry);
+    }
+    std::sort(nextSlots.arr.begin(), nextSlots.arr.end(), [](const Json& a, const Json& b) {
+      return a.getNumber("slot", 0) < b.getNumber("slot", 0);
+    });
+    ml.set("maxSlots", Json::makeNumber(64));
+    ml.set("slots", nextSlots);
+    if (cmd.has("learningSlot")) ml.set("learningSlot", Json::makeNumber(cmd.getNumber("learningSlot", -1)));
+    wingman0336_.set("midiLearn", ml);
+    modelUpdated = true;
+    markSongDirtyUnlocked(name);
+    result = Json::makeObject();
+    result.set("midiLearn", ml);
+    result.set("status", Json::makeString("sidecar-only"));
+    hasResult = true;
+    reason = name == "set_midi_learn_slot"
+        ? "MIDI Learn slot saved (64 slots, default pickup)"
+        : "MIDI Learn slot cleared";
+    return true;
+  }
+
+  // ---- 0.3.68 Phase 5: F16 MIDI out per track + PC sequence select ----
+  if (name == "set_midi_out_channel") {
+    Json mo = wingman0336_.has("midiOut") && wingman0336_.find("midiOut")->isObject()
+        ? *wingman0336_.find("midiOut") : Json::makeObject();
+    if (cmd.has("pcSequenceChannel")) {
+      int pcCh = static_cast<int>(cmd.getNumber("pcSequenceChannel", 1));
+      if (pcCh < 1 || pcCh > 16) {
+        ok = false; error = "pcSequenceChannel must be 1-16"; return true;
+      }
+      mo.set("pcSequenceChannel", Json::makeNumber(pcCh));
+    }
+    if (cmd.has("track")) {
+      int tid = static_cast<int>(cmd.getNumber("track", 0));
+      int ch = static_cast<int>(cmd.getNumber("channel", 0));
+      if (tid < 1 || tid > kMaxTracks || ch < 0 || ch > 16) {
+        ok = false; error = "track 1-64 and channel 0 (Off) or 1-16 required"; return true;
+      }
+      Json tc = mo.has("trackChannels") && mo.find("trackChannels")->isObject()
+          ? *mo.find("trackChannels") : Json::makeObject();
+      tc.set(std::to_string(tid), Json::makeNumber(ch));
+      mo.set("trackChannels", tc);
+    }
+    wingman0336_.set("midiOut", mo);
+    modelUpdated = true;
+    markSongDirtyUnlocked("set_midi_out_channel");
+    result = Json::makeObject();
+    result.set("midiOut", mo);
+    result.set("status", Json::makeString("sidecar-only"));
+    hasResult = true;
+    reason = "MIDI out channel assignment saved (PC select default Ch 1)";
+    return true;
+  }
+
+  // ---- 0.3.68 Phase 5: F33 Fader functions ----
+  if (name == "set_fader_function") {
+    Json ff = wingman0336_.has("faderFunctions") && wingman0336_.find("faderFunctions")->isObject()
+        ? *wingman0336_.find("faderFunctions") : Json::makeObject();
+    if (cmd.has("mode")) {
+      std::string m = cmd.getString("mode", "volume");
+      if (m != "volume" && m != "filter" && m != "pad-fx" && m != "midi-cc" && m != "none") {
+        ok = false; error = "mode must be volume, filter, pad-fx, midi-cc, or none"; return true;
+      }
+      ff.set("mode", Json::makeString(m));
+    }
+    if (cmd.has("target")) ff.set("target", Json::makeString(cmd.getString("target", "master")));
+    if (cmd.has("cc")) ff.set("cc", Json::makeNumber(std::max(0, std::min(127, static_cast<int>(cmd.getNumber("cc", 20))))));
+    if (cmd.has("min")) ff.set("min", Json::makeNumber(std::max(0, std::min(127, static_cast<int>(cmd.getNumber("min", 0))))));
+    if (cmd.has("max")) ff.set("max", Json::makeNumber(std::max(0, std::min(127, static_cast<int>(cmd.getNumber("max", 127))))));
+    wingman0336_.set("faderFunctions", ff);
+    modelUpdated = true;
+    markSongDirtyUnlocked("set_fader_function");
+    result = Json::makeObject();
+    result.set("faderFunctions", ff);
+    result.set("status", Json::makeString("sidecar-only"));
+    result.set("routeStatus", Json::makeString("stock-dsp-hook-unpinned"));
+    hasResult = true;
+    reason = "Fader function saved in sidecar (stock DSP fader hook unpinned)";
     return true;
   }
 

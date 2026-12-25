@@ -28,6 +28,7 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <pthread.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -1922,11 +1923,19 @@ std::string StateModel::computeProjectFingerprintUnlocked() const {
   return std::string(buf);
 }
 
+int StateModel::effectiveStepBarsUnlocked(const SongStep& st) const {
+  const SequenceState* q = findSequence(st.sequence);
+  int fullBars = q ? q->bars : 0;
+  if (fullBars <= 0) return 0;
+  if (st.overrideBars > 0 && st.overrideBars < fullBars) return st.overrideBars;
+  return fullBars;
+}
+
 int StateModel::computeSongTotalBarsUnlocked() const {
   int total = 0;
   for (const SongStep& st : song_) {
-    const SequenceState* q = findSequence(st.sequence);
-    if (q) total += q->bars * std::max(1, st.repeats);
+    int eff = effectiveStepBarsUnlocked(st);
+    if (eff > 0) total += eff * std::max(1, st.repeats);
   }
   return total;
 }
@@ -1938,8 +1947,7 @@ bool StateModel::resolveSongBarUnlocked(int bar, int& stepIdx, int& stepId,
   int offset = 0;
   for (size_t i = 0; i < song_.size(); ++i) {
     const SongStep& st = song_[i];
-    const SequenceState* q = findSequence(st.sequence);
-    int bars = (q ? q->bars : 0) * std::max(1, st.repeats);
+    int bars = effectiveStepBarsUnlocked(st) * std::max(1, st.repeats);
     if (bars > 0 && clamped < offset + bars) {
       stepIdx = static_cast<int>(i);
       stepId = st.id;
@@ -2181,6 +2189,7 @@ void StateModel::writeSongOverlayStateUnlocked() const {
     os.id = st.id;
     os.sequence = st.sequence;
     os.bars = q ? q->bars : 0;
+    os.overrideBars = st.overrideBars;
     os.repeats = st.repeats;
     os.tempoBpm = st.tempoBpm;
     os.color = st.color;
@@ -2191,7 +2200,9 @@ void StateModel::writeSongOverlayStateUnlocked() const {
     os.cellPartColors = st.cellPartColors;
     if (st.id == songSelectedStepId_) ost.selectedStepIdx = static_cast<int>(i);
     if (offset <= songBraceStartBar_) braceStartStep = static_cast<int>(i);
-    int stepBars = os.bars * os.repeats;
+    int effBars = (os.bars > 0 && os.overrideBars > 0 && os.overrideBars < os.bars)
+                      ? os.overrideBars : os.bars;
+    int stepBars = effBars * std::max(1, os.repeats);
     if (songBraceLengthBars_ > 0 &&
         offset + stepBars > songBraceStartBar_ &&
         offset < songBraceStartBar_ + songBraceLengthBars_) {
@@ -2291,9 +2302,35 @@ void StateModel::writeSongOverlayStateUnlocked() const {
     }
   }
 
+  const std::string serialized = wingman::overlay::serializeOverlayState(ost);
+  if (overlayWriteRun_.load()) {
+    std::lock_guard<std::mutex> wlk(overlayWriteMutex_);
+    pendingOverlayStateText_ = serialized;
+    pendingOverlayStateDirty_.store(true);
+    return;
+  }
   const char* env = std::getenv("WINGMAN_SONG_OVERLAY_STATE_PATH");
   std::string outPath = (env && *env) ? env : "/tmp/wingman-song-overlay-state";
-  writeFileAtomic(outPath, wingman::overlay::serializeOverlayState(ost));
+  writeFileAtomic(outPath, serialized);
+}
+
+void StateModel::queueSongOverlayStateWriteUnlocked() const {
+  // Always enqueue for the background writer thread when clock is active
+  // (never calls writeFileAtomic directly on the clock thread).
+  writeSongOverlayStateUnlocked();
+}
+
+void StateModel::flushSongOverlayStateNow() const {
+  std::string text;
+  {
+    std::lock_guard<std::mutex> wlk(overlayWriteMutex_);
+    if (!pendingOverlayStateDirty_.exchange(false)) return;
+    text = pendingOverlayStateText_;
+  }
+  if (text.empty()) return;
+  const char* env = std::getenv("WINGMAN_SONG_OVERLAY_STATE_PATH");
+  std::string outPath = (env && *env) ? env : "/tmp/wingman-song-overlay-state";
+  writeFileAtomic(outPath, text);
 }
 
 bool StateModel::songOverlayOpen() const {
@@ -2335,6 +2372,7 @@ std::string StateModel::buildSongOverlayMirrorBatch(uint64_t since,
       os.id = st.id;
       os.sequence = st.sequence;
       os.bars = q ? q->bars : 0;
+      os.overrideBars = st.overrideBars;
       os.repeats = st.repeats;
       os.tempoBpm = st.tempoBpm;
       os.color = st.color;
@@ -2345,7 +2383,9 @@ std::string StateModel::buildSongOverlayMirrorBatch(uint64_t since,
       os.cellPartColors = st.cellPartColors;
       if (st.id == songSelectedStepId_) ost.selectedStepIdx = static_cast<int>(i);
       if (offset <= songBraceStartBar_) braceStartStep = static_cast<int>(i);
-      int stepBars = os.bars * os.repeats;
+      int effBars = (os.bars > 0 && os.overrideBars > 0 && os.overrideBars < os.bars)
+                        ? os.overrideBars : os.bars;
+      int stepBars = effBars * std::max(1, os.repeats);
       if (songBraceLengthBars_ > 0 &&
           offset + stepBars > songBraceStartBar_ &&
           offset < songBraceStartBar_ + songBraceLengthBars_) {
@@ -2687,8 +2727,8 @@ bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
   auto stepStartBar = [&](int idx) -> int {
     int b = 0;
     for (int i = 0; i < idx && i < static_cast<int>(song_.size()); ++i) {
-      const SequenceState* q = findSequence(song_[i].sequence);
-      b += (q ? q->bars : 4) * std::max(1, song_[i].repeats);
+      int eff = effectiveStepBarsUnlocked(song_[i]);
+      b += (eff > 0 ? eff : 4) * std::max(1, song_[i].repeats);
     }
     return b;
   };
@@ -2914,13 +2954,13 @@ bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
     int acc = 0;
     for (size_t i = 0; i < song_.size(); ++i) {
       if (acc >= songBraceStartBar_) { startIdx = static_cast<int>(i); break; }
-      const SequenceState* q = findSequence(song_[i].sequence);
-      acc += (q ? q->bars : 4) * std::max(1, song_[i].repeats);
+      int eff = effectiveStepBarsUnlocked(song_[i]);
+      acc += (eff > 0 ? eff : 4) * std::max(1, song_[i].repeats);
     }
     int lenBars = 0;
     for (int i = startIdx; i < std::min(static_cast<int>(song_.size()), startIdx + stepsCount); ++i) {
-      const SequenceState* q = findSequence(song_[i].sequence);
-      lenBars += (q ? q->bars : 4) * std::max(1, song_[i].repeats);
+      int eff = effectiveStepBarsUnlocked(song_[i]);
+      lenBars += (eff > 0 ? eff : 4) * std::max(1, song_[i].repeats);
     }
     songBraceLengthBars_ = std::max(1, lenBars);
     return true;
@@ -2947,7 +2987,12 @@ bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
     songPlayheadPos_ = static_cast<double>(songPlayheadBar_);
     lastPlaybackTrigger_ = "song";
     loadSequenceUnlocked(seqId);
+    // 0.3.68 Item 4 & 8: apply desired mutes BEFORE Program Change + Start/Continue,
+    // and send a clean Stop reset first so ringing voices do not spill into the start.
+    applyDesiredStockMutesUnlocked();
     std::string merr;
+    MidiEvent stopEv; stopEv.kind = MidiEvent::Kind::Stop;
+    sendMidiUnlocked(stopEv, merr);
     MidiEvent pc; pc.kind = MidiEvent::Kind::ProgramChange; pc.channel = 0; pc.data1 = seqId - 1;
     bool sent = sendMidiUnlocked(pc, merr);
     if (sppSixteenths > 0) {
@@ -2963,7 +3008,6 @@ bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
       clockBpm_ = stepBpm > 0 ? stepBpm : bpm_;
       startClockUnlocked(true);
     }
-    applyDesiredStockMutesUnlocked();
     return true;
   }
   if (cmd == "transport_stop") {
@@ -3229,11 +3273,15 @@ bool StateModel::loadProjectFromFileUnlocked(const std::string& path) {
               std::string relWav = absWav.generic_string();
               if (!cardRootPrefix.empty() && relWav.rfind(cardRootPrefix, 0) == 0) {
                 relWav = relWav.substr(cardRootPrefix.size());
+              } else if (relWav.rfind("/data/", 0) == 0) {
+                relWav = relWav.substr(6);
               } else if (fs::is_regular_file(absWav, ec) && !ec) {
                 relWav = absWav.generic_string();
               } else {
                 relWav = dataDirRel + "/" + sf;
               }
+              while (!relWav.empty() && relWav.front() == '/' && relWav.rfind("/media/", 0) != 0 && relWav.rfind("/mnt/", 0) != 0)
+                relWav.erase(relWav.begin());
               ts->noteSamples[midiNote] = relWav;
               if (isMusicalDrum) {
                 mti.sampleFileForNote[midiNote] = relWav;
@@ -3504,15 +3552,32 @@ void StateModel::startClockUnlocked(bool songMode) {
     }
     songPlayheadPos_ = static_cast<double>(songPlayheadBar_);
   }
+  // 0.3.68 Item 8: start background overlay state writer so the 24 PPQN
+  // clock thread never performs blocking writeFileAtomic() disk I/O.
+  overlayWriteRun_ = true;
+  overlayWriteThread_ = new std::thread([this]() {
+    while (overlayWriteRun_) {
+      flushSongOverlayStateNow();
+      std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+    flushSongOverlayStateNow();
+  });
   clockRun_ = true;
   auto* th = new std::thread([this]() {
+    // Best-effort realtime priority for steady 24 PPQN MIDI clock ticks;
+    // falls back silently when unprivileged.
+#if defined(__linux__)
+    sched_param sp{};
+    sp.sched_priority = 10;
+    (void)::pthread_setschedparam(::pthread_self(), SCHED_FIFO, &sp);
+#endif
     // 24 PPQN MIDI clock (96 pulses per 4/4 bar). When songClockActive_
     // is true, tracks bars and emits ALSA MIDI Program Change at step
     // boundaries, updates clockBpm_ per step, and obeys loop brace / Play Once.
-    auto next = std::chrono::steady_clock::now();
     int currentBar = 0;
     int pulseInBar = 0;
     int lastSentSeq = -1;
+    int lastSentStepId = -1;
     if (songClockActive_) {
       std::unique_lock<std::mutex> lk(mutex_, std::defer_lock);
       while (clockRun_ && !lk.try_lock())
@@ -3523,9 +3588,13 @@ void StateModel::startClockUnlocked(bool songMode) {
         double stepBpm = bpm_;
         if (resolveSongBarUnlocked(currentBar, idx, stepId, seqId, stepBpm)) {
           lastSentSeq = seqId;
+          lastSentStepId = stepId;
         }
       }
     }
+    // 0.3.68 Item 8: capture `next` AFTER initial lock acquisition so
+    // lock wait never creates an initial 0xF8 catch-up burst.
+    auto next = std::chrono::steady_clock::now();
     while (clockRun_) {
       if (songClockActive_) {
         int seekBar = songSeekTargetBar_.exchange(-1);
@@ -3545,14 +3614,16 @@ void StateModel::startClockUnlocked(bool songMode) {
               songPlayheadBar_ = currentBar;
               songPlayheadPos_ = static_cast<double>(currentBar);
               songCurrentStepId_ = stepId;
-              loadSequenceUnlocked(seqId);
-              applyDesiredStockMutesUnlocked();
-              clockBpm_ = stepBpm > 0 ? stepBpm : bpm_;
-              if (seqId != lastSentSeq) {
+              bool stepChanged = (seqId != lastSentSeq || stepId != lastSentStepId);
+              if (stepChanged) {
+                loadSequenceUnlocked(seqId);
                 nextSeqToSend = seqId;
                 lastSentSeq = seqId;
+                lastSentStepId = stepId;
               }
-              writeSongOverlayStateUnlocked();
+              applyDesiredStockMutesUnlocked();
+              clockBpm_ = stepBpm > 0 ? stepBpm : bpm_;
+              queueSongOverlayStateWriteUnlocked();
               dirtyForBroadcast_.store(true);
             }
           }
@@ -3578,7 +3649,7 @@ void StateModel::startClockUnlocked(bool songMode) {
           std::unique_lock<std::mutex> lk(mutex_, std::defer_lock);
           if (lk.try_lock()) {
             songPlayheadPos_ = static_cast<double>(currentBar) + static_cast<double>(pulseInBar) / 96.0;
-            writeSongOverlayStateUnlocked();
+            queueSongOverlayStateWriteUnlocked();
             dirtyForBroadcast_.store(true);
           }
         }
@@ -3624,7 +3695,7 @@ void StateModel::startClockUnlocked(bool songMode) {
               applyDesiredStockMutesUnlocked();
               songPlayheadBar_ = 0;
               songPlayheadPos_ = 0.0;
-              writeSongOverlayStateUnlocked();
+              queueSongOverlayStateWriteUnlocked();
               dirtyForBroadcast_.store(true);
               clockRun_ = false;
             } else {
@@ -3634,14 +3705,19 @@ void StateModel::startClockUnlocked(bool songMode) {
                 songPlayheadBar_ = currentBar;
                 songPlayheadPos_ = static_cast<double>(currentBar);
                 songCurrentStepId_ = stepId;
-                loadSequenceUnlocked(seqId);
-                applyDesiredStockMutesUnlocked();
-                clockBpm_ = stepBpm > 0 ? stepBpm : bpm_;
-                if (seqId != lastSentSeq) {
+                // 0.3.68 Item 3 & 8: check stepId alongside seqId so adjacent
+                // same-sequence steps trigger cleanly, while looping inside
+                // the same step skips redundant loadSequenceUnlocked().
+                bool stepChanged = (seqId != lastSentSeq || stepId != lastSentStepId);
+                if (stepChanged) {
+                  loadSequenceUnlocked(seqId);
                   nextSeqToSend = seqId;
                   lastSentSeq = seqId;
+                  lastSentStepId = stepId;
                 }
-                writeSongOverlayStateUnlocked();
+                applyDesiredStockMutesUnlocked();
+                clockBpm_ = stepBpm > 0 ? stepBpm : bpm_;
+                queueSongOverlayStateWriteUnlocked();
                 dirtyForBroadcast_.store(true);
               }
             }
@@ -3670,7 +3746,7 @@ void StateModel::startClockUnlocked(bool songMode) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
           if (lk.owns_lock()) {
             songPlayheadPos_ = static_cast<double>(currentBar) + (pulseInBar / 96.0);
-            writeSongOverlayStateUnlocked();
+            queueSongOverlayStateWriteUnlocked();
             dirtyForBroadcast_.store(true);
           }
         }
@@ -3678,8 +3754,12 @@ void StateModel::startClockUnlocked(bool songMode) {
 
       double bpm = clockBpm_.load();
       if (bpm < 20) bpm = 20;
-      next += std::chrono::microseconds(
+      auto period = std::chrono::microseconds(
           static_cast<int64_t>(60.0e6 / (bpm * 24.0)));
+      next += period;
+      auto now = std::chrono::steady_clock::now();
+      // 0.3.68 Item 8: clamp when behind instead of blasting 0xF8 catch-up ticks.
+      if (now > next + period) next = now;
       std::this_thread::sleep_until(next);
     }
   });
@@ -3693,6 +3773,13 @@ void StateModel::stopClockUnlocked() {
     if (th->joinable()) th->join();
     delete th;
     clockThread_ = nullptr;
+  }
+  overlayWriteRun_ = false;
+  if (overlayWriteThread_) {
+    auto* wt = static_cast<std::thread*>(overlayWriteThread_);
+    if (wt->joinable()) wt->join();
+    delete wt;
+    overlayWriteThread_ = nullptr;
   }
 }
 

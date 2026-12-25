@@ -420,6 +420,7 @@ export function SamplePanel() {
   );
   const [warpBpm, setWarpBpm] = useState<number>(Math.round(state.transport.bpm || 120));
   const [peaksByPath, setPeaksByPath] = useState<Record<string, number[]>>({});
+  const [peakErrByPath, setPeakErrByPath] = useState<Record<string, string>>({});
   const [showMarkers, setShowMarkers] = useState<boolean>(true);
   const [warpEditorOpen, setWarpEditorOpen] = useState<boolean>(false);
   const [warpError, setWarpError] = useState<string>('');
@@ -493,15 +494,42 @@ export function SamplePanel() {
     const worker = async () => {
       while (alive && next < todo.length) {
         const p = todo[next++];
+        const isInternal = p.startsWith('content/') || p.startsWith('/data/');
+        const reqPath = p.startsWith('/data/') ? p.slice('/data/'.length).replace(/^\/+/, '') : p;
+        const rootKind: 'card' | 'internal' = isInternal ? 'internal' : 'card';
         try {
-          const res = await probeSampleFile(unitUrl, 'card', p);
+          const res = await probeSampleFile(unitUrl, rootKind, reqPath);
           if (!alive) return;
-          const arr = Array.isArray((res as Record<string, unknown>)?.peaks)
-            ? ((res as Record<string, unknown>).peaks as unknown[]).map((n) => Number(n) || 0)
+          const rObj = (res && typeof res === 'object' ? res : {}) as Record<string, unknown>;
+          if (rObj.ok === false) {
+            const msg = typeof rObj.error === 'string' && rObj.error ? rObj.error : 'sample-info failed';
+            setPeakErrByPath((prev) => ({ ...prev, [p]: msg }));
+            continue;
+          }
+          const arr = Array.isArray(rObj.peaks)
+            ? (rObj.peaks as unknown[]).map((n) => Number(n) || 0)
             : [];
-          setPeaksByPath((prev) => ({ ...prev, [p]: arr }));
-        } catch {
-          if (alive) setPeaksByPath((prev) => ({ ...prev, [p]: [] }));
+          if (arr.length > 0) {
+            setPeaksByPath((prev) => ({ ...prev, [p]: arr }));
+            setPeakErrByPath((prev) => {
+              if (!prev[p]) return prev;
+              const n = { ...prev };
+              delete n[p];
+              return n;
+            });
+          } else {
+            const detail = typeof rObj.detail === 'string' && rObj.detail
+              ? rObj.detail
+              : 'No waveform peaks available for this format on unit.';
+            setPeakErrByPath((prev) => ({ ...prev, [p]: detail }));
+          }
+        } catch (e) {
+          if (alive) {
+            setPeakErrByPath((prev) => ({
+              ...prev,
+              [p]: e instanceof Error ? e.message : 'Failed to fetch sample waveform.',
+            }));
+          }
         }
       }
     };
@@ -650,6 +678,9 @@ export function SamplePanel() {
             {[1, 2, 3, 4, 5, 6, 7, 8].map((b) => <span key={b}>{b}</span>)}
           </div>
           <canvas ref={mainWaveRef} width={720} height={118} className="pad-sample-wave-canvas" />
+          {pad.path && activePeaks.length === 0 && peakErrByPath[pad.path] && (
+            <div className="pad-sample-wave-err" role="alert">{peakErrByPath[pad.path]}</div>
+          )}
           <div
             className="pad-sample-trim-shade"
             style={{

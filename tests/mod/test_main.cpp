@@ -835,8 +835,8 @@ int main() {
   {
     StateModel state;
     Json s = state.toJson();
-    CHECK(s.getString("companionPage") == "tracks" &&
-              s.getString("mpcPage") == "tracks" &&
+    CHECK(s.getString("companionPage") == "song" &&
+              s.getString("mpcPage") == "song" &&
               s.find("page")->find("pages")->arr.size() == 15 &&
               !s.find("page")->getBool("syncApplied"),
           "page state: 15 sidebar pages, sync applied:false");
@@ -846,7 +846,7 @@ int main() {
               resp.getBool("modelUpdated") &&
               resp.getString("reason").find("stock page dispatch not wired") != std::string::npos &&
               state.toJson().getString("companionPage") == "mixer" &&
-              state.toJson().getString("mpcPage") == "tracks",
+              state.toJson().getString("mpcPage") == "song",
           "companion page select updates model, MPC sync applied:false");
     resp = runCmd(state, "{\"command\":\"set_mpc_page\",\"page\":\"chop\"}");
     s = state.toJson();
@@ -2528,8 +2528,8 @@ int main() {
 
   // Current version + HTTPS-only transport (http 7411 removed).
   {
-    CHECK(std::string(kModVersion) == "0.3.62",
-          "version is 0.3.62");
+    CHECK(std::string(kModVersion) == "0.3.68",
+          "version is 0.3.68");
     StateModel versionState;
     CHECK(versionState.toJson().find("unit")->getString("modVersion") ==
               std::string(kModVersion),
@@ -3182,7 +3182,7 @@ int main() {
 
   // ---- 0.3.36 consolidated features: File Trash, Kits, Overdub, F43, BlackBox
   {
-    CHECK(std::string(kModVersion) == "0.3.62", "version is 0.3.62");
+    CHECK(std::string(kModVersion) == "0.3.68", "version is 0.3.68");
     fs::path card = fs::temp_directory_path() / "wingman-0336-test";
     fs::remove_all(card);
     fs::create_directories(card / "WingmanQOL" / "logs" / "crashes");
@@ -3407,7 +3407,7 @@ int main() {
       CHECK(oh.feedOverlayControl(b2, 3, cmds) && cmds[0] == "b2_toggle_loop", "overlay: B2 toggles loop");
       CHECK(oh.feedOverlayControl(encFwd, 3, cmds) && cmds[0] == "encoder_step 1", "overlay: encoder steps");
       CHECK(oh.feedOverlayControl(encPush, 3, cmds) && cmds[0] == "encoder_push", "overlay: encoder push edits");
-      CHECK(oh.feedOverlayControl(minusBtn, 3, cmds) && cmds[0] == "track_nav -1", "overlay: minus navigates tracks");
+      CHECK(oh.feedOverlayControl(minusBtn, 3, cmds) && cmds[0] == "move_selected_step -1", "overlay: minus moves selected step left");
       CHECK(oh.feedOverlayControl(pad6, 3, cmds) && cmds[0] == "select_track 6", "overlay: PAD 6 selects track 6");
       CHECK(oh.feedOverlayControl(muteBtn, 3, cmds) && cmds[0] == "mute_cell", "overlay: MUTE toggles cell mute");
       CHECK(oh.feedOverlayControl(b3, 3, cmds) && !oh.songOverlayOpen() && cmds[0] == "overlay_exit b3",
@@ -3874,8 +3874,8 @@ int main() {
         runCmd(sm2, "{\"command\":\"create_sequence\",\"name\":\"Sequence 2\",\"bars\":4}");
         Json resp = runCmd(sm2, "{\"command\":\"set_mutes\",\"mutes\":{\"3\":true}}");
         std::ifstream tin(trig); std::string ttext((std::istreambuf_iterator<char>(tin)), std::istreambuf_iterator<char>());
-        CHECK(resp.getBool("applied") && ttext.find("mute_tracks 3")!=std::string::npos,
-              "0355: companion M sends stock mute trigger");
+        CHECK(resp.getBool("applied") && ttext.find("mute_tracks A 3")!=std::string::npos,
+              "0355: companion M sends bank-aware stock mute trigger");
         runCmd(sm2, "{\"command\":\"select_sequence\",\"sequence\":2}");
         bool stillMuted=false;
         Json sm2State = sm2.toJson();
@@ -4881,7 +4881,7 @@ int main() {
               sr->has("readOnlyDemoProject") && sr->has("sidecarPathAttempted") &&
               sr->has("sidecarWriteSucceeded") && sr->has("sidecarWriteError") &&
               sr->has("stockSaveTriggered") && !sr->getBool("stockSaveTriggered", true) &&
-              sr->getString("stockSaveCompletionSignal") == "none" &&
+              sr->getString("stockSaveCompletionSignal") == "sidecar-only" &&
               sr->has("helperProjectCloseWriteObserved") &&
               sr->has("lastHelperProjectEventTime") &&
               sr->has("songAutosaveDirty") && sr->has("songSaveFailed") &&
@@ -4900,8 +4900,8 @@ int main() {
     (void)svc61.state().applyCommand(pj(
         "{\"type\":\"set_companion_page\",\"page\":\"song\",\"origin\":\"companion\",\"followUnit\":true}"));
     std::string mSong = svc61.handleRequest("GET /api/mirror/frame?since=0 HTTP/1.1\r\n\r\n");
-    CHECK(mSong.find("X-Wingman-Mirror-Source: song-overlay") != std::string::npos,
-          "0361 mirror frame header reports song-overlay source when open");
+    CHECK(mSong.find("X-Wingman-Mirror-Source: stock") != std::string::npos,
+          "0361 mirror frame header stays on stock until helper confirms overlay open");
 
     // Item 11: overlay state serializes/parses barsAcross=64 and padBank.
     wingman::overlay::SongOverlayState ost;
@@ -5043,7 +5043,7 @@ int main() {
       wingman::helper::Helper dh(hc);
       std::vector<std::string> cmds;
       uint8_t sDown[3] = {0x90, 49, 127}, sUp[3] = {0x80, 49, 0};
-      uint8_t open12[3] = {0x99, 48, 100};
+      uint8_t open12[3] = {0x99, 43, 100};
       uint8_t stopBtn[3] = {0x90, 81, 127};
       uint8_t minusBtn[3] = {0x90, 55, 127}, plusBtn[3] = {0x90, 54, 127};
       dh.feedOverlayControl(sDown, 3, cmds, nullptr, 100);

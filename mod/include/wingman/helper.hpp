@@ -862,6 +862,14 @@ class Helper {
         else keep.push_back(s);
       }
       pendingMuteSteps_ = keep;
+      if (pendingMuteSteps_.empty() && hasQueuedMute_) {
+        std::vector<int> nextPads = std::move(queuedMutePads_);
+        char nextBank = queuedMuteBank_;
+        hasQueuedMute_ = false;
+        queuedMutePads_.clear();
+        queuedMuteBank_ = 0;
+        if (!nextPads.empty()) enqueueMuteStepsLocked(nextPads, nowMs + 80, nextBank);
+      }
     }
     if (pendingDoubleStopMs_ >= 0 && heartbeatFresh(nowMs) &&
         nowMs >= pendingDoubleStopMs_) {
@@ -993,8 +1001,23 @@ class Helper {
     if (!gate.applied) return gate;
     if (pads.empty() || pads.size() > 16) return {false, "mute tracks must be 1-16 pads"};
     for (int pad : pads) if (measuredPadNote(pad) < 0) return {false, "pad must be 1-16"};
-    if (!held_.empty() || !pendingMuteSteps_.empty())
+    if (!held_.empty())
       return {false, "synthetic press already held; one action only"};
+    if (!pendingMuteSteps_.empty()) {
+      // 0.3.68: coalesce/replace latest mute update instead of dropping it,
+      // while letting the active atomic MUTE-press/release pair finish cleanly.
+      queuedMutePads_ = pads;
+      queuedMuteBank_ = bankLetter;
+      hasQueuedMute_ = true;
+      return {true, "mute update coalesced behind active stock mute sequence (" +
+                        std::to_string(pads.size()) + " track(s))"};
+    }
+    enqueueMuteStepsLocked(pads, nowMs, bankLetter);
+    return {true, "synthetic stock mute sequence queued for " +
+                      std::to_string(pads.size()) + " track(s)"};
+  }
+  void enqueueMuteStepsLocked(const std::vector<int>& pads, int64_t nowMs,
+                              char bankLetter) {
     int64_t at = nowMs;
     auto step = [&](uint8_t status, int note, int vel) {
       pendingMuteSteps_.push_back({at, status, note, vel}); at += 160;
@@ -1017,10 +1040,8 @@ class Helper {
       step(0x99, note, 100); step(0x89, note, 0);
     }
     step(0x90, mute, 127); step(0x80, mute, 0);
-    return {true, "synthetic stock mute sequence queued for " +
-                      std::to_string(pads.size()) + " track(s)"};
   }
-  bool muteSequencePending() const { return !pendingMuteSteps_.empty(); }
+  bool muteSequencePending() const { return !pendingMuteSteps_.empty() || hasQueuedMute_; }
   // Double STOP (0.12.0): STOP note 81 and the 230 ms interval
   // between press starts were measured on hardware. First press
   // queues now; tick() queues the second press 230 ms after the
@@ -1441,6 +1462,9 @@ class Helper {
   int64_t lastOverlayStopMs_ = 0;
   struct MuteStep { int64_t dueMs; uint8_t status; int note; int vel; };
   std::vector<MuteStep> pendingMuteSteps_;
+  bool hasQueuedMute_ = false;
+  std::vector<int> queuedMutePads_;
+  char queuedMuteBank_ = 0;
   bool shiftHeld_ = false;
   int64_t shiftLeaseUntilMs_ = -1;
   bool shiftWatchdogReleased_ = false;

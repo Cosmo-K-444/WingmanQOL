@@ -65,9 +65,6 @@ function Transport() {
         Stale companion tab: this page is {COMPANION_VERSION}, unit is {unitVersion}.
         Hard-reload (Ctrl+F5) before testing.
       </span>)}
-    <div className="row">
-      <button className={s.shiftHeld ? 'toggle on' : 'toggle'} aria-pressed={s.shiftHeld} onClick={() => s.setShift(!s.shiftHeld)} title="SHIFT latch (or hold keyboard Shift)">SHIFT</button>
-    </div>
     <Knob label="BPM" size="small" value={t.bpm} min={30} max={300} step={1}
       defaultValue={92} format={(v) => String(Math.round(v))}
       ariaLabel="BPM" onChange={(v) => s.setBpm(Math.round(v))} />
@@ -91,13 +88,14 @@ function Sidebar() {
       <span>Wingman<span className="brand-qol">QOL</span></span>
     </div>
     <button type="button"
-      className={`sidebar-page${autoFollow ? ' active' : ''}`}
+      className={`sidebar-page sidebar-follow-btn${autoFollow ? ' active' : ''}`}
       aria-pressed={autoFollow}
       onClick={() => setAutoFollow(!autoFollow)}
       title="Automatically follow unit mode/screen changes in the companion">
       <span>Follow unit</span>
       <small>{autoFollow ? 'on' : 'off'}</small>
     </button>
+    <div className="sidebar-nav-list">
     {PAGES.filter((p) => p.id !== 'tracks').map((p) => (
       <button key={p.id} type="button"
         className={`sidebar-page${p.id === page ? ' active' : ''}`}
@@ -118,6 +116,7 @@ function Sidebar() {
         {p.id === mpcPage && <small className="mpc-dot" aria-label="unit page">●</small>}
       </button>
     ))}
+    </div>
   </nav>;
 }
 

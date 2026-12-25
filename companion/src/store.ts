@@ -14,7 +14,7 @@ export type Mode = 'disconnected' | 'connected';
 /** This companion build. Shown right of "Companion" in the
  * header and compared with the unit mod version: a mismatch
  * means this tab is stale and must be hard-reloaded. */
-export const COMPANION_VERSION = '0.3.67';
+export const COMPANION_VERSION = '0.3.68';
 
 /** Last command verdict, shown in the result banner. */
 export interface LastResult extends CommandResult { at: number; }
@@ -176,7 +176,7 @@ interface Store {
   removeSongStep: (stepId: number) => void;
   moveSongStep: (stepId: number, toIndex: number) => void;
   updateSongStep: (stepId: number,
-    patch: { repeats?: number; tempoBpm?: number; sequence?: number; cellMutes?: number[]; color?: string }) => void;
+    patch: { repeats?: number; overrideBars?: number; tempoBpm?: number; sequence?: number; cellMutes?: number[]; color?: string }) => void;
   toggleCellMute: (stepId: number, trackId: number) => void;
   fileInspector: FileInspectorBridge;
   setFileInspector: (patch: Partial<FileInspectorBridge>) => void;

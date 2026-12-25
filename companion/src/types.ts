@@ -116,6 +116,7 @@ export interface SequenceInfo {
 }
 export interface SongStep {
   id: number; sequence: number; repeats: number;
+  overrideBars?: number;
   /** F17 per-step tempo; 0 = follow the transport BPM. */
   tempoBpm: number;
   /** Per-step colour (#rrggbb from fixed 70-colour palette; empty = default). */
@@ -908,6 +909,7 @@ export function normalizeState(raw: unknown, fallback?: UnitState): UnitState {
           id: Math.max(1, Math.round(num(st.id, i + 1))),
           sequence: Math.max(1, Math.round(num(st.sequence, 1))),
           repeats: clamp(Math.round(num(st.repeats, 1)), 1, 64),
+          overrideBars: Math.max(0, Math.round(num(st.overrideBars, 0))),
           tempoBpm: clamp(Math.round(num(st.tempoBpm, 0)), 0, 300),
           color: typeof st.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(st.color) ? st.color : '',
           cellMutes: Array.from(new Set(cm)).sort((a, b) => a - b),

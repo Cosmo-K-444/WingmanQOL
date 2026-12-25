@@ -203,6 +203,13 @@ int64_t spreadTick(int index, int count, int64_t startTick, int64_t endTick) {
 bool songStepExtras(const Json& cmd, SongStep& step, std::string& error) {
   int64_t v = 0;
   if (cmd.has("hold")) step.hold = cmd.getBool("hold", false);
+  if (cmd.has("overrideBars")) {
+    if (!intField(cmd, "overrideBars", v) || v < 0 || v > 256) {
+      error = "overrideBars must be 0 (full sequence) or 1-256";
+      return false;
+    }
+    step.overrideBars = static_cast<int>(v);
+  }
   if (cmd.has("tempoBpm")) {
     if (!intField(cmd, "tempoBpm", v) ||
         (v != 0 && (v < 20 || v > 300))) {
@@ -417,6 +424,7 @@ Json StateModel::songToJsonUnlocked() const {
     j.set("name", Json::makeString(seq ? seq->name : ("Missing Seq " + std::to_string(step.sequence))));
     j.set("missingSequence", Json::makeBool(seq == nullptr));
     j.set("bars", Json::makeNumber(seq ? seq->bars : 0));
+    j.set("overrideBars", Json::makeNumber(step.overrideBars));
     j.set("repeats", Json::makeNumber(step.repeats));
     j.set("hold", Json::makeBool(step.hold));
     j.set("tempoBpm", Json::makeNumber(step.tempoBpm));
@@ -435,7 +443,7 @@ Json StateModel::songToJsonUnlocked() const {
       currentId = step.id;
       if (i + 1 < song_.size()) nextId = song_[i + 1].id;
     }
-    if (seq) totalBars += seq->bars * step.repeats;
+    if (seq) totalBars += effectiveStepBarsUnlocked(step) * std::max(1, step.repeats);
     steps.arr.push_back(j);
   }
   song.set("steps", steps);
@@ -2355,8 +2363,8 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
       resolveSongBarUnlocked(startBar, idx, stepId, seqId, stepBpm);
       int stepStartBarVal = 0;
       for (int i = 0; i < idx && i < static_cast<int>(song_.size()); ++i) {
-        const SequenceState* q = findSequence(song_[i].sequence);
-        stepStartBarVal += (q ? q->bars : 4) * std::max(1, song_[i].repeats);
+        int eff = effectiveStepBarsUnlocked(song_[i]);
+        stepStartBarVal += (eff > 0 ? eff : 4) * std::max(1, song_[i].repeats);
       }
       int intraSixteenths = std::max(0, (startBar - stepStartBarVal) * 16 +
                                             static_cast<int>(std::llround(startFrac * 16.0)));
@@ -2367,7 +2375,11 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
       lastPlaybackTrigger_ = "song";
       {
         loadSequenceUnlocked(seqId);
+        // 0.3.68 Item 4 & 8: apply desired mutes BEFORE clean Stop + Program Change + Start/Continue
+        applyDesiredStockMutesUnlocked();
         std::string merr;
+        MidiEvent stopEv; stopEv.kind = MidiEvent::Kind::Stop;
+        (void)sendMidiUnlocked(stopEv, merr);
         MidiEvent pc; pc.kind = MidiEvent::Kind::ProgramChange;
         pc.channel = 0; pc.data1 = seqId - 1;
         bool pcSent = sendMidiUnlocked(pc, merr);
@@ -2414,8 +2426,8 @@ bool StateModel::applyPhase3Command(const Json& cmd, const std::string& name,
       if (metronomeOn_ && metronomeGlobal_ && metronomeOnSong_) {
         int bars = 0;
         for (const SongStep& step : song_) {
-          const SequenceState* seq = findSequence(step.sequence);
-          if (seq) bars += seq->bars * step.repeats;
+          int eff = effectiveStepBarsUnlocked(step);
+          if (eff > 0) bars += eff * std::max(1, step.repeats);
         }
         result.set("metronomeSchedule",
                    scheduleToJson(buildMetronomeSchedule(

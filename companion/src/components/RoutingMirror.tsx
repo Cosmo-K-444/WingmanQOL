@@ -44,6 +44,7 @@ const hub = {
   unitUrl: '',
   abort: null as AbortController | null,
   epoch: 0,
+  consecutiveMisses: 0,
 };
 
 export function invalidateMirrorHub() {
@@ -66,12 +67,13 @@ function hubPoll() {
   const epoch = hub.epoch;
   const ctrl = new AbortController();
   hub.abort = ctrl;
-  const timeout = window.setTimeout(() => ctrl.abort(), 2500);
+  const timeout = window.setTimeout(() => ctrl.abort(), 4500);
   fetchMirrorFrame(hub.unitUrl, 'viewer-shared', hub.since, ctrl.signal)
     .then((batch) => {
       if (epoch !== hub.epoch) return; // superseded by stop/restart
       window.clearTimeout(timeout);
       hub.running = false;
+      hub.consecutiveMisses = 0;
       const src = batch.source ?? 'unknown';
       const sourceChanged = Boolean(hub.current.source && src && hub.current.source !== src);
       if (sourceChanged) {
@@ -111,11 +113,16 @@ function hubPoll() {
       if (epoch !== hub.epoch) return;
       window.clearTimeout(timeout);
       hub.running = false;
-      hub.current = { ...hub.current, state: 'unreachable', lastFull: null };
-      hub.since = 0;
-      hubNotify(null);
+      hub.consecutiveMisses += 1;
+      // 0.3.68 Item 7: debounce 3 consecutive poll misses before dropping
+      // the mirror to unreachable / clearing lastFull.
+      if (hub.consecutiveMisses >= 3) {
+        hub.current = { ...hub.current, state: 'unreachable', lastFull: null };
+        hub.since = 0;
+        hubNotify(null);
+      }
       if (hub.listeners.size)
-        hub.timer = window.setTimeout(hubPoll, 600);
+        hub.timer = window.setTimeout(hubPoll, hub.consecutiveMisses >= 3 ? 600 : 250);
     });
 }
 
@@ -205,8 +212,6 @@ function drawBatch(canvas: HTMLCanvasElement, bytesIn: ArrayBuffer): boolean {
 function MirrorCanvas({ expanded = false }: { expanded?: boolean }) {
   const mode = useStore((s) => s.mode);
   const unitUrl = useStore((s) => s.unitUrl);
-  const companionPage = useStore((s) => s.state.companionPage);
-  const autoFollowMpc = useStore((s) => s.autoFollowMpc);
   const songOverlayOpen = useStore((s) => s.state.songOverlayOpen);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [live, setLive] = useState(false);
@@ -214,7 +219,7 @@ function MirrorCanvas({ expanded = false }: { expanded?: boolean }) {
 
   useEffect(() => {
     invalidateMirrorHub();
-  }, [companionPage, autoFollowMpc, songOverlayOpen]);
+  }, [songOverlayOpen]);
 
   useEffect(() => {
     const clear = (message: string) => {
@@ -277,7 +282,7 @@ function MirrorCanvas({ expanded = false }: { expanded?: boolean }) {
     // hang) the frame is cleared instead of freezing as if live.
     const watchdog = window.setInterval(() => {
       if (hub.current.state !== 'live' ||
-          Date.now() - hub.current.lastOkAt > 3000) {
+          Date.now() - hub.current.lastOkAt > 6000) {
         hasFrame = false;
         clear(hub.current.state === 'live'
           ? 'Disconnected — mirror frames stopped. ' +
@@ -989,6 +994,121 @@ export function RoutingPanel() {
         <p className="muted">Selected input: {browserAudio.selectedInput}</p>)}
       <p className="muted" aria-live="polite">{browserAudio.message}</p>
     </div>
+    <Phase5MidiControls />
     </div>
   </section>;
+}
+
+function Phase5MidiControls() {
+  const state = useStore((s) => s.state);
+  const command = useStore((s) => s.command);
+  const w = state.wingman0336;
+  const obj = (v: unknown): Record<string, unknown> =>
+    v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+  const ks = obj(w.keysScale);
+  const ml = obj(w.midiLearn);
+  const mo = obj(w.midiOut);
+  const ff = obj(w.faderFunctions);
+  const tc = obj(mo.trackChannels);
+  const mlSlots = Array.isArray(ml.slots) ? (ml.slots as Record<string, unknown>[]) : [];
+
+  const [learnSlot, setLearnSlot] = useState(0);
+  const [learnCc, setLearnCc] = useState(1);
+  const [learnCh, setLearnCh] = useState(1);
+  const [learnTarget, setLearnTarget] = useState('track.1.volume');
+  const [learnTakeover, setLearnTakeover] = useState<'jump' | 'pickup' | 'scale'>('pickup');
+  const [learnSpeed, setLearnSpeed] = useState(1);
+  const [outTrack, setOutTrack] = useState(1);
+  const [outCh, setOutCh] = useState(0);
+
+  return (
+    <div className="callout" aria-label="Phase 5 MIDI and Performance">
+      <h3>Phase 5 — KEYS / MIDI Learn (64) / MIDI Out / Fader</h3>
+      <div className="row wrap">
+        <strong>F14 KEYS / Scale / Chord / Arp</strong>
+        <span className="badge">Companion ALSA MIDI live · stock pad intercept unpinned</span>
+      </div>
+      <div className="row wrap">
+        <label className="inline">Mode
+          <select value={String(ks.mode ?? 'scale')}
+            onChange={(e) => void command({ type: 'set_keys_scale', mode: e.target.value }, (s) => s)}>
+            <option value="scale">Scale</option>
+            <option value="chord">Chord</option>
+            <option value="arp">Arp</option>
+          </select></label>
+        <label className="inline">Scale
+          <select value={String(ks.scale ?? 'major')}
+            onChange={(e) => void command({ type: 'set_keys_scale', scale: e.target.value }, (s) => s)}>
+            {['major', 'minor', 'dorian', 'phrygian', 'pentatonic', 'chromatic'].map((sc) => (
+              <option key={sc} value={sc}>{sc}</option>
+            ))}
+          </select></label>
+        <label className="inline">Root MIDI
+          <input type="number" min={0} max={127} value={Number(ks.rootNote ?? 60)} style={{ width: '4.5rem' }}
+            onChange={(e) => void command({ type: 'set_keys_scale', rootNote: Number(e.target.value) || 60 }, (s) => s)} /></label>
+        <label className="inline">Ch
+          <input type="number" min={1} max={16} value={Number(ks.midiChannel ?? 1)} style={{ width: '3.5rem' }}
+            onChange={(e) => void command({ type: 'set_keys_scale', midiChannel: Number(e.target.value) || 1 }, (s) => s)} /></label>
+        <button type="button" onClick={() => {
+          const root = Number(ks.rootNote ?? 60);
+          const notes = String(ks.mode ?? 'scale') === 'chord' ? [root, root + 4, root + 7] : [root];
+          void command({ type: 'play_scale_note', notes, channel: Number(ks.midiChannel ?? 1), velocity: 100 }, (s) => s);
+        }}>Trigger Note/Chord</button>
+        <button type="button" onClick={() => {
+          const root = Number(ks.rootNote ?? 60);
+          void command({ type: 'stop_scale_note', notes: [root, root + 4, root + 7], channel: Number(ks.midiChannel ?? 1) }, (s) => s);
+        }}>All Notes Off</button>
+      </div>
+
+      <div className="row wrap" style={{ marginTop: '.5rem' }}>
+        <strong>F15 MIDI Learn (64 slots, default pickup)</strong>
+        <span className="badge">{mlSlots.length}/64 mapped</span>
+      </div>
+      <div className="row wrap">
+        <label className="inline">Slot <input type="number" min={0} max={63} value={learnSlot} style={{ width: '3.5rem' }} onChange={(e) => setLearnSlot(Number(e.target.value) || 0)} /></label>
+        <label className="inline">Ch <input type="number" min={1} max={16} value={learnCh} style={{ width: '3.5rem' }} onChange={(e) => setLearnCh(Number(e.target.value) || 1)} /></label>
+        <label className="inline">CC <input type="number" min={0} max={127} value={learnCc} style={{ width: '3.5rem' }} onChange={(e) => setLearnCc(Number(e.target.value) || 0)} /></label>
+        <label className="inline">Takeover
+          <select value={learnTakeover} onChange={(e) => setLearnTakeover(e.target.value as 'jump' | 'pickup' | 'scale')}>
+            <option value="pickup">pickup (default)</option>
+            <option value="jump">jump</option>
+            <option value="scale">scale</option>
+          </select></label>
+        <label className="inline">Speed <input type="number" min={0.1} max={4} step={0.1} value={learnSpeed} style={{ width: '4rem' }} onChange={(e) => setLearnSpeed(Number(e.target.value) || 1)} /></label>
+        <input aria-label="MIDI learn target" value={learnTarget} onChange={(e) => setLearnTarget(e.target.value)} placeholder="target param" style={{ width: '9rem' }} />
+        <button type="button" onClick={() => void command({ type: 'set_midi_learn_slot', slot: learnSlot, channel: learnCh, cc: learnCc, takeover: learnTakeover, knobSpeed: learnSpeed, target: learnTarget }, (s) => s)}>Save Slot</button>
+        <button type="button" onClick={() => void command({ type: 'clear_midi_learn_slot', slot: learnSlot }, (s) => s)}>Clear Slot</button>
+      </div>
+
+      <div className="row wrap" style={{ marginTop: '.5rem' }}>
+        <strong>F16 MIDI Out per track (PC sequence Ch {String(mo.pcSequenceChannel ?? 1)})</strong>
+        <label className="inline">Track <input type="number" min={1} max={16} value={outTrack} style={{ width: '3.5rem' }} onChange={(e) => {
+          const t = Math.max(1, Math.min(16, Number(e.target.value) || 1));
+          setOutTrack(t);
+          setOutCh(Number(tc[String(t)] ?? 0));
+        }} /></label>
+        <label className="inline">Out Ch
+          <select value={outCh} onChange={(e) => setOutCh(Number(e.target.value))}>
+            <option value={0}>Off</option>
+            {Array.from({ length: 16 }, (_, i) => <option key={i + 1} value={i + 1}>Ch {i + 1}</option>)}
+          </select></label>
+        <button type="button" onClick={() => void command({ type: 'set_midi_out_channel', track: outTrack, channel: outCh }, (s) => s)}>Assign</button>
+      </div>
+
+      <div className="row wrap" style={{ marginTop: '.5rem' }}>
+        <strong>F33 Fader function</strong>
+        <span className="badge">Sidecar only — stock DSP hook unpinned</span>
+        <select aria-label="Fader function mode" value={String(ff.mode ?? 'volume')}
+          onChange={(e) => void command({ type: 'set_fader_function', mode: e.target.value }, (s) => s)}>
+          <option value="volume">Volume</option>
+          <option value="filter">Filter</option>
+          <option value="pad-fx">Pad FX</option>
+          <option value="midi-cc">MIDI CC</option>
+          <option value="none">None</option>
+        </select>
+        <label className="inline">CC <input type="number" min={0} max={127} value={Number(ff.cc ?? 20)} style={{ width: '3.5rem' }}
+          onChange={(e) => void command({ type: 'set_fader_function', cc: Number(e.target.value) || 20 }, (s) => s)} /></label>
+      </div>
+    </div>
+  );
 }

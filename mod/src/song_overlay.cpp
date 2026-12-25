@@ -674,7 +674,7 @@ std::string serializeOverlayState(const SongOverlayState& st) {
       firstColor = false;
       os << kv.first << "=" << kv.second;
     }
-    os << "\n";
+    os << "|" << sp.overrideBars << "\n";
   }
   for (const auto& tr : st.tracks) {
     os << "track=" << tr.id << "|" << (tr.mute ? 1 : 0) << "|"
@@ -757,6 +757,9 @@ bool parseOverlayState(const std::string& text, SongOverlayState& out) {
               sp.cellPartColors[tok.substr(0, eqp)] = tok.substr(eqp + 1);
             }
           }
+        }
+        if (parts.size() >= 14 && !parts[13].empty()) {
+          sp.overrideBars = std::max(0, std::atoi(parts[13].c_str()));
         }
         next.steps.push_back(std::move(sp));
       }
