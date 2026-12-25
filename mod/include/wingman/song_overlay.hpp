@@ -60,6 +60,7 @@ struct SongOverlayState {
   int editField = 0;                 // 0=sequence, 1=repeats, 2=tempoBpm
   double bpm = 120.0;
   bool shiftHeld = false;
+  bool helpOpen = false;
   std::vector<OverlayStep> steps;
   std::vector<OverlayTrack> tracks;
 };

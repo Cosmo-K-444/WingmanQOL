@@ -2186,6 +2186,7 @@ void StateModel::writeSongOverlayStateUnlocked() const {
   ost.editField = songOverlayEditField_;
   ost.bpm = bpm_;
   ost.shiftHeld = songOverlayShiftHeld_;
+  ost.helpOpen = songOverlayHelpOpen_;
   ost.selectedStepIdx = 0;
 
   int braceStartStep = 0;
@@ -2369,6 +2370,7 @@ std::string StateModel::buildSongOverlayMirrorBatch(uint64_t since,
     ost.editField = songOverlayEditField_;
     ost.bpm = bpm_;
     ost.shiftHeld = songOverlayShiftHeld_;
+    ost.helpOpen = songOverlayHelpOpen_;
     ost.selectedStepIdx = 0;
 
     int braceStartStep = 0;
@@ -2770,7 +2772,16 @@ bool StateModel::applyOverlayCommandUnlocked(const std::string& cmdLine) {
   if (cmd == "overlay_exit" || cmd == "b3_back") {
     std::string exitArg;
     is >> exitArg;
+    songOverlayHelpOpen_ = false;
     exitSongOverlayUnlocked(exitArg);
+    return true;
+  }
+  if (cmd == "help_toggle") {
+    songOverlayHelpOpen_ = !songOverlayHelpOpen_;
+    return true;
+  }
+  if (cmd == "help_close") {
+    songOverlayHelpOpen_ = false;
     return true;
   }
   if (cmd == "shift_held") {

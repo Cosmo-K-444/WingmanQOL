@@ -14,7 +14,7 @@ export type Mode = 'disconnected' | 'connected';
 /** This companion build. Shown right of "Companion" in the
  * header and compared with the unit mod version: a mismatch
  * means this tab is stale and must be hard-reloaded. */
-export const COMPANION_VERSION = '0.3.70';
+export const COMPANION_VERSION = '0.3.71';
 
 /** Last command verdict, shown in the result banner. */
 export interface LastResult extends CommandResult { at: number; }
@@ -231,6 +231,7 @@ function identityWarn(kind: string, id: number, exists: boolean,
 }
 let commandSeq = 0;
 let pollTimer: number | null = null;
+let pollBusy = false;
 let bankPollTimer: number | null = null;
 let bankPollBusy = false;
 let reconnectTimer: number | null = null;
@@ -259,6 +260,7 @@ function goDisconnected(status: string) {
   // connection; the helper watchdog releases the unit-side lease.
   useStore.setState({ mode: 'disconnected', status, playheadBeat: 0, shiftHeld: false });
   bankPollBusy = false;
+  pollBusy = false;
   scheduleReconnect();
 }
 
@@ -1766,9 +1768,10 @@ export const useStore = create<Store>((set, get) => ({
       if (pollTimer) window.clearInterval(pollTimer);
       let pollMisses = 0;
       pollTimer = window.setInterval(() => {
-        if (get().mode !== 'connected') return;
+        if (get().mode !== 'connected' || pollBusy) return;
+        pollBusy = true;
         const ctrl = new AbortController();
-        const abortTimer = window.setTimeout(() => ctrl.abort(), 3500);
+        const abortTimer = window.setTimeout(() => ctrl.abort(), 5000);
         fetch(`${get().unitUrl.replace(/\/+$/, '')}/api/state`, { signal: ctrl.signal })
           .then((r) => {
             if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -1781,17 +1784,17 @@ export const useStore = create<Store>((set, get) => ({
           })
           .catch(() => {
             pollMisses += 1;
-            // 0.3.70 Item 3: debounce 3 consecutive poll misses before disconnecting.
-            if (pollMisses >= 3) {
+            // 0.3.71 Item 2: debounce 4 consecutive non-overlapping misses (5s abort).
+            if (pollMisses >= 4) {
               goDisconnected('Unit unreachable (reboot/replug?). Auto-reconnecting every 4 s.');
             }
           })
-          .finally(() => { window.clearTimeout(abortTimer); });
-      }, 1000);
-      // 0.3.26 bank-lag fix: API truth updates in ~73 ms, but the
-      // old 5 s full-state poll made the screen lag for seconds.
-      // Poll only the lightweight bank truth every 250 ms and
-      // update only that field; full state remains 1 s.
+          .finally(() => {
+            window.clearTimeout(abortTimer);
+            pollBusy = false;
+          });
+      }, 1500);
+      // 0.3.71 Item 2: relax lightweight bank poll to 500 ms to halve TLS handshake churn.
       if (bankPollTimer) window.clearInterval(bankPollTimer);
       bankPollTimer = window.setInterval(() => {
         if (get().mode !== 'connected' || bankPollBusy) return;
@@ -1821,7 +1824,7 @@ export const useStore = create<Store>((set, get) => ({
           })
           .catch(() => { /* full-state poll owns disconnect handling */ })
           .finally(() => { bankPollBusy = false; });
-      }, 250);
+      }, 500);
       get().note('Connected. Commands now go to the unit; the banner reports sent status.');
     } catch (e) {
       goDisconnected(`Could not connect (${e instanceof Error ? e.message : 'network error'}). Auto-reconnecting every 4 s.`);

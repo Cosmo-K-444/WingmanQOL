@@ -1276,7 +1276,7 @@ bool Service::startTls() {
   addr.sin_port = htons(static_cast<uint16_t>(config_.httpsPort));
   if (::inet_pton(AF_INET, config_.bindAddress.c_str(), &addr.sin_addr) != 1 ||
       ::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
-      ::listen(fd, 16) != 0) {
+      ::listen(fd, 32) != 0) {
     ::close(fd);
     a.ctxFree(ctx);
     tlsDetail_ = "https bind/listen failed on port " +

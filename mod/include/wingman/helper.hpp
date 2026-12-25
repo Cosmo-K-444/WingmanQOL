@@ -1209,7 +1209,16 @@ class Helper {
     return (overlayPadBank_ >= 'A' && overlayPadBank_ <= 'H') ? overlayPadBank_ : 'A';
   }
   uint8_t lastPadRgbChannel() const { return lastPadRgbCh_; }
-  void setSongOverlayOpen(bool v) { songOverlayOpen_ = v; if (!v) overlayPadBankHeld_ = false; }
+  void setSongOverlayOpen(bool v) {
+    songOverlayOpen_ = v;
+    if (!v) {
+      overlayPadBankHeld_ = false;
+      overlayHelpOpen_ = false;
+      overlayShiftUsed_ = false;
+      overlayShiftDownMs_ = 0;
+      lastOverlayShiftTapMs_ = 0;
+    }
+  }
   bool powerShutdownPromptPending() const { return powerShutdownPromptPending_; }
   void setPowerShutdownPromptPending(bool v) { powerShutdownPromptPending_ = v; }
 
@@ -1234,9 +1243,50 @@ class Helper {
         int note = static_cast<int>(e.data1);
         if (ch == 0 && note == kShiftNote) {
           surface_.shiftHeldSurface = pressed;
-          if (songOverlayOpen_) outCmds.push_back(pressed ? "shift_held 1" : "shift_held 0");
+          if (songOverlayOpen_) {
+            outCmds.push_back(pressed ? "shift_held 1" : "shift_held 0");
+            // 0.3.71 Item 1: double-click physical SHIFT toggles context help popup.
+            // Guard against synthetic SHIFT (!shiftHeld_ && held_.empty() && !muteSequencePending()).
+            if (pressed) {
+              if (!shiftHeld_ && held_.empty() && !muteSequencePending()) {
+                overlayShiftUsed_ = false;
+                overlayShiftDownMs_ = nowMsArg;
+              } else {
+                overlayShiftUsed_ = true;
+              }
+            } else {
+              bool eligible = !shiftHeld_ && !overlayShiftUsed_ &&
+                              overlayShiftDownMs_ > 0 && nowMsArg >= overlayShiftDownMs_ &&
+                              (nowMsArg - overlayShiftDownMs_) < 350;
+              overlayShiftDownMs_ = 0;
+              if (eligible) {
+                if (lastOverlayShiftTapMs_ > 0 &&
+                    (nowMsArg - lastOverlayShiftTapMs_) <= 450) {
+                  lastOverlayShiftTapMs_ = 0;
+                  overlayHelpOpen_ = !overlayHelpOpen_;
+                  outCmds.push_back("help_toggle");
+                } else {
+                  lastOverlayShiftTapMs_ = nowMsArg;
+                }
+              }
+            }
+          }
           // Never swallow SHIFT release so stock exits SHIFT LED mode back to white.
           if (!pressed) passThis = true;
+          { passEvents.push_back(passThis); continue; }
+        }
+        // Any non-SHIFT button/pad firing while SHIFT is held marks the chord used.
+        if (songOverlayOpen_ && surface_.shiftHeldSurface && pressed) {
+          overlayShiftUsed_ = true;
+        }
+        // 0.3.71 Item 1: while context help modal is open, swallow the next
+        // non-SHIFT press to close it without triggering underlying actions.
+        if (songOverlayOpen_ && overlayHelpOpen_) {
+          passThis = false;
+          if (pressed) {
+            overlayHelpOpen_ = false;
+            outCmds.push_back("help_close");
+          }
           { passEvents.push_back(passThis); continue; }
         }
         if (songOverlayOpen_ && ch == 0 && note == kPadBankNote) {
@@ -1387,6 +1437,7 @@ class Helper {
           }
         }
       } else if (kind == 0xB0 && songOverlayOpen_ && ch == 0) {
+        if (surface_.shiftHeldSurface) overlayShiftUsed_ = true;
         passThis = false;
         int cc = static_cast<int>(e.data1);
         int val = static_cast<int>(e.data2);
@@ -1452,6 +1503,10 @@ class Helper {
 
  private:
   bool songOverlayOpen_ = false;
+  bool overlayHelpOpen_ = false;
+  bool overlayShiftUsed_ = false;
+  int64_t overlayShiftDownMs_ = 0;
+  int64_t lastOverlayShiftTapMs_ = 0;
   bool overlayPadBankHeld_ = false;
   bool overlayPadBankUsedJump_ = false;
   char overlayPadBank_ = 'A';

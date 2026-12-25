@@ -60,7 +60,7 @@ fi
 export WINGMAN_CARD_ROOT="$CARD_ROOT"
 export WINGMAN_MOD_DIR="$MOD_DIR"
 mkdir -p "$MOD_DIR/logs"
-printf '%s autorun: Developer Mode Yes path taken version=0.3.70 card_root=%s mod_dir=%s (ask-once should skip second prompt; if it appears answer No, duplicate guard refuses a second launch)\n' \
+printf '%s autorun: Developer Mode Yes path taken version=0.3.71 card_root=%s mod_dir=%s (ask-once should skip second prompt; if it appears answer No, duplicate guard refuses a second launch)\n' \
   "$(date '+%Y-%m-%dT%H:%M:%S' 2>/dev/null)" "$CARD_ROOT" "$MOD_DIR" \
   >> "$MOD_DIR/logs/supervisor.log"
 if [ "$MOD_DIR" = "$AUTO_MOD" ] && [ -d "$ROOT_MOD" ] && \

@@ -32,17 +32,25 @@ h2 { font-size:1rem; margin:0; } h3 { font-size:.92rem; margin:.9rem 0 .4rem; }
 .toggle.on { background:var(--toggle-bg); border-color:var(--danger); color:var(--toggle-text); }
 .toggle.on.solo { background:var(--ok-bg); border-color:var(--ok); color:var(--ok-text); }
 .app { display:grid; grid-template-rows:auto minmax(0,1fr) auto; gap:.6rem; min-height:100dvh; padding:.6rem; }
-.transport { display:flex; flex-wrap:wrap; align-items:center; gap:.55rem 1.1rem; background:#0b0b0c; color:#d62839; border:1px solid #4a171a; border-radius:12px; padding:.55rem .95rem; }
-.transport .brand-stack { display:flex; flex-direction:column; gap:2px; min-width:0; }
-.transport .brand-wordmark { display:inline-flex; align-items:baseline; gap:.35rem; font-size:clamp(1.25rem, 2.4vw, 1.95rem); line-height:1; color:#d62839; letter-spacing:.04em; white-space:nowrap; }
+.transport { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.55rem 1.2rem; background:#0b0b0c; color:#d62839; border:1px solid #4a171a; border-radius:12px; padding:.5rem 1rem; }
+.transport .brand { flex:1 1 auto; display:flex; align-items:center; gap:.8rem; min-width:0; }
+.transport .brand-logo-lg { width:44px; height:44px; object-fit:contain; flex:none; }
+.transport .brand-stack { display:flex; flex-direction:column; gap:3px; min-width:0; flex:1 1 auto; }
+.transport .brand-wordmark { display:inline-flex; align-items:baseline; gap:.45rem; font-size:clamp(1.7rem, 3.6vw, 2.75rem); line-height:0.95; color:#d62839; letter-spacing:.05em; white-space:nowrap; }
 .transport .brand-wordmark .wm-font-inline,
 .transport .brand-wordmark .wm-font-solid { color:#d62839; }
 .transport .brand strong { color:#d62839; }
 .transport .brand span { color:#b0202e; }
 .transport .brand .companion-version { color:#e63946; }
+.transport-right { display:flex; align-items:center; gap:.85rem; flex:none; }
 .transport button { background:#181113; color:#d62839; border:1px solid #591d21; border-radius:7px; }
 .transport button.toggle.on { background:#3d1417; color:#ff6a70; border-color:#d62839; }
 .transport .knob-label { color:#d62839; }
+@media (max-width: 720px) {
+  .transport .brand-logo-lg { width:34px; height:34px; }
+  .transport .brand-wordmark { font-size:clamp(1.35rem, 6vw, 1.9rem); }
+  .transport-right { width:100%; justify-content:flex-end; }
+}
 .brand { display:flex; align-items:center; gap:.55rem; line-height:1.1; } .brand-logo-sm { width:22px; height:22px; object-fit:contain; flex:none; } .brand strong { color:var(--text); letter-spacing:.02em; } .brand-qol { color:var(--brand-red-bright); } .brand span { color:var(--muted); font-size:.78rem; } .brand .companion-line { display:flex; gap:.35rem; align-items:baseline; } .brand .companion-version { color:var(--accent); font-weight:700; } .version-warning { white-space:normal; }
 .play { background:var(--play-bg); border-color:var(--ok); min-width:2.6rem; }
 .workspace { display:grid; gap:0; align-items:start; min-height:0; }

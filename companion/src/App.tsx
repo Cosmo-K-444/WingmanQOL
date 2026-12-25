@@ -46,6 +46,7 @@ function Transport() {
         : 'Autosave: sidecar saved';
   return <header className="transport">
     <div className="brand">
+      <img src={logoMark} alt="" className="brand-logo-lg" />
       <div className="brand-stack">
         <strong className="brand-wordmark" aria-label="WingmanQOL">
           <span className="wm-font-inline">WINGMAN</span>{' '}
@@ -67,13 +68,15 @@ function Transport() {
         Stale companion tab: this page is {COMPANION_VERSION}, unit is {unitVersion}.
         Hard-reload (Ctrl+F5) before testing.
       </span>)}
-    <Knob label="BPM" size="small" value={t.bpm} min={30} max={300} step={1}
-      defaultValue={92} format={(v) => String(Math.round(v))}
-      ariaLabel="BPM" onChange={(v) => s.setBpm(Math.round(v))} />
-    <button className={m.on ? 'toggle on' : 'toggle'} aria-pressed={m.on}
-      onClick={metroTap}>
-      Metronome {m.on ? 'on' : 'off'}
-    </button>
+    <div className="transport-right">
+      <Knob label="BPM" size="small" value={t.bpm} min={30} max={300} step={1}
+        defaultValue={92} format={(v) => String(Math.round(v))}
+        ariaLabel="BPM" onChange={(v) => s.setBpm(Math.round(v))} />
+      <button className={m.on ? 'toggle on' : 'toggle'} aria-pressed={m.on}
+        onClick={metroTap}>
+        Metronome {m.on ? 'on' : 'off'}
+      </button>
+    </div>
   </header>;
 }
 

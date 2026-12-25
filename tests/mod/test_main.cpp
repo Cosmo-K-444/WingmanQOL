@@ -2528,8 +2528,8 @@ int main() {
 
   // Current version + HTTPS-only transport (http 7411 removed).
   {
-    CHECK(std::string(kModVersion) == "0.3.70",
-          "version is 0.3.70");
+    CHECK(std::string(kModVersion) == "0.3.71",
+          "version is 0.3.71");
     StateModel versionState;
     CHECK(versionState.toJson().find("unit")->getString("modVersion") ==
               std::string(kModVersion),
@@ -3182,7 +3182,7 @@ int main() {
 
   // ---- 0.3.36 consolidated features: File Trash, Kits, Overdub, F43, BlackBox
   {
-    CHECK(std::string(kModVersion) == "0.3.70", "version is 0.3.70");
+    CHECK(std::string(kModVersion) == "0.3.71", "version is 0.3.71");
     fs::path card = fs::temp_directory_path() / "wingman-0336-test";
     fs::remove_all(card);
     fs::create_directories(card / "WingmanQOL" / "logs" / "crashes");
@@ -5195,6 +5195,48 @@ int main() {
                 pr->getString("midiStartDiag").find("F2 08 00 FB") != std::string::npos,
             "0370 mid-step play_song computes exact SPP 16ths, pulseInBar, and F2 08 00 FB diag");
       svc62.state().applyCommand(pj62("{\"type\":\"stop\"}"));
+    }
+    // 0.3.71: double-click physical SHIFT toggles help modal; chord cancels; release passes through; press closes.
+    {
+      wingman::helper::Config hc;
+      hc.enabled = true;
+      hc.syntheticSurface = true;
+      wingman::helper::Helper hh(hc);
+      std::vector<std::string> cmds;
+      uint8_t sDown[3] = {0x90, 49, 127}, sUp[3] = {0x80, 49, 0};
+      uint8_t open12[3] = {0x99, 43, 100};
+      uint8_t b1[3] = {0x90, 12, 127};
+      hh.feedOverlayControl(sDown, 3, cmds, nullptr, 1000);
+      hh.feedOverlayControl(open12, 3, cmds, nullptr, 1020);
+      hh.feedOverlayControl(sUp, 3, cmds, nullptr, 1040);
+      // Two quick SHIFT taps (< 350ms hold, <= 450ms apart) -> help_toggle, release never swallowed.
+      hh.feedOverlayControl(sDown, 3, cmds, nullptr, 2000);
+      bool relSw1 = hh.feedOverlayControl(sUp, 3, cmds, nullptr, 2100);
+      hh.feedOverlayControl(sDown, 3, cmds, nullptr, 2300);
+      bool relSw2 = hh.feedOverlayControl(sUp, 3, cmds, nullptr, 2400);
+      bool sawToggle = std::find(cmds.begin(), cmds.end(), "help_toggle") != cmds.end();
+      CHECK(!relSw1 && !relSw2 && sawToggle,
+            "0371 double-click SHIFT emits help_toggle and passes SHIFT release through");
+      // Next button press closes help modal without firing b1_toggle_view.
+      hh.feedOverlayControl(b1, 3, cmds, nullptr, 2600);
+      CHECK(cmds.size() == 1 && cmds[0] == "help_close",
+            "0371 next button press emits help_close and swallows underlying action");
+      // Chord (SHIFT + B1) must NOT count as a help tap.
+      hh.feedOverlayControl(sDown, 3, cmds, nullptr, 3000);
+      hh.feedOverlayControl(b1, 3, cmds, nullptr, 3050);
+      hh.feedOverlayControl(sUp, 3, cmds, nullptr, 3100);
+      hh.feedOverlayControl(sDown, 3, cmds, nullptr, 3250);
+      hh.feedOverlayControl(sUp, 3, cmds, nullptr, 3350);
+      bool falseToggle = std::find(cmds.begin(), cmds.end(), "help_toggle") != cmds.end();
+      CHECK(!falseToggle, "0371 SHIFT chord does not trigger help_toggle");
+      // helpOpen serializes & parses in overlay state.
+      wingman::overlay::SongOverlayState ost;
+      ost.open = true;
+      ost.helpOpen = true;
+      wingman::overlay::SongOverlayState parsed;
+      CHECK(wingman::overlay::parseOverlayState(wingman::overlay::serializeOverlayState(ost), parsed) &&
+                parsed.helpOpen,
+            "0371 overlay state serializes and parses helpOpen");
     }
     fs::remove_all(tmp62);
   }

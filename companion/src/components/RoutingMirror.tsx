@@ -107,7 +107,7 @@ function hubPoll() {
       }
       hubNotify(batch);
       if (hub.listeners.size)
-        hub.timer = window.setTimeout(hubPoll, 100);
+        hub.timer = window.setTimeout(hubPoll, 180);
     })
     .catch(() => {
       if (epoch !== hub.epoch) return;

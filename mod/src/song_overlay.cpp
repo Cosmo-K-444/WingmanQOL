@@ -440,6 +440,26 @@ void renderSongOverlayRgba(const SongOverlayState& st, uint8_t* rgbaOut) {
                          " (MINUS/PLUS OR K1-K3)";
       drawText(rgbaOut, 12, 179, eTxt, yellow, 1);
     }
+    if (st.helpOpen) {
+      fillRect(rgbaOut, 18, 22, 284, 196, {16, 18, 24, 248});
+      strokeRect(rgbaOut, 18, 22, 284, 196, {242, 140, 40, 255});
+      fillRect(rgbaOut, 19, 23, 282, 16, {34, 38, 48, 255});
+      drawText(rgbaOut, 26, 27, "HELP - SONG LIST / EDIT", yellow, 1, true);
+      int hy = 46;
+      const char* lines[] = {
+        "B1: ARRANGE   B2: LOOP   B3: BACK",
+        "SHIFT+B1: ADD  +B2: DUP  +B3: DEL",
+        "MINUS/PLUS: MOVE STEP L/R",
+        "SHIFT+MINUS/PLUS: UNDO / REDO",
+        "ENC: STEP/EDIT  PUSH: FIELD",
+        "K1: START  K2: STEPS  K3: ZOOM",
+        "MUTE: CELL  SHIFT+MUTE: TRACK",
+        "PLAY/STOP (2X STOP): ALL OFF",
+      };
+      for (const char* ln : lines) { drawText(rgbaOut, 26, hy, ln, white, 1); hy += 14; }
+      fillRect(rgbaOut, 19, 198, 282, 19, {28, 32, 40, 255});
+      drawText(rgbaOut, 82, 204, "Press any button to close", yellow, 1);
+    }
     return;
   }
 
@@ -640,6 +660,29 @@ void renderSongOverlayRgba(const SongOverlayState& st, uint8_t* rgbaOut) {
     int thumbX = gx + (winStartBar * (gw - thumbW)) / std::max(1, totalBars - barsAcross);
     fillRect(rgbaOut, thumbX, 187, thumbW, 3, muted);
   }
+
+  // 0.3.71 Item 1: centered context help modal on double-SHIFT.
+  if (st.helpOpen) {
+    fillRect(rgbaOut, 18, 22, 284, 196, {16, 18, 24, 248});
+    strokeRect(rgbaOut, 18, 22, 284, 196, {242, 140, 40, 255});
+    fillRect(rgbaOut, 19, 23, 282, 16, {34, 38, 48, 255});
+    drawText(rgbaOut, 26, 27, "HELP - SONG ARRANGE", yellow, 1, true);
+    int hy = 46;
+    const char* lines[] = {
+      "B1: LIST   B2: LOOP   B3: EXIT",
+      "SHIFT+B1: ADD  +B2: DUP  +B3: DEL",
+      "MINUS/PLUS: MOVE STEP L/R",
+      "SHIFT+MINUS/PLUS: UNDO / REDO",
+      "PAD 1-16: TRACK  BANK: A-H",
+      "MUTE: CELL  SHIFT+MUTE: TRACK",
+      "ENC: STEP  SHIFT+ENC: TRACK",
+      "K1: START  K2: STEPS  K3: ZOOM",
+      "STOP X2: STOP ALL  2X SHIFT: HELP",
+    };
+    for (const char* ln : lines) { drawText(rgbaOut, 26, hy, ln, white, 1); hy += 14; }
+    fillRect(rgbaOut, 19, 198, 282, 19, {28, 32, 40, 255});
+    drawText(rgbaOut, 82, 204, "Press any button to close", yellow, 1);
+  }
 }
 
 std::string serializeOverlayState(const SongOverlayState& st) {
@@ -659,7 +702,8 @@ std::string serializeOverlayState(const SongOverlayState& st) {
      << "totalBars=" << st.totalBars << "\n"
      << "editField=" << st.editField << "\n"
      << "bpm=" << st.bpm << "\n"
-     << "shiftHeld=" << (st.shiftHeld ? 1 : 0) << "\n";
+     << "shiftHeld=" << (st.shiftHeld ? 1 : 0) << "\n"
+     << "helpOpen=" << (st.helpOpen ? 1 : 0) << "\n";
   for (const auto& sp : st.steps) {
     os << "step=" << sp.id << "|" << sp.sequence << "|" << sp.bars << "|"
        << sp.repeats << "|" << sp.tempoBpm << "|" << sp.name << "|";
@@ -716,6 +760,7 @@ bool parseOverlayState(const std::string& text, SongOverlayState& out) {
     else if (k == "editField") next.editField = std::atoi(v.c_str());
     else if (k == "bpm") next.bpm = std::atof(v.c_str());
     else if (k == "shiftHeld") next.shiftHeld = (std::atoi(v.c_str()) != 0);
+    else if (k == "helpOpen") next.helpOpen = (std::atoi(v.c_str()) != 0);
     else if (k == "step") {
       std::vector<std::string> parts;
       size_t pos = 0;

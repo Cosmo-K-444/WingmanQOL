@@ -17,7 +17,7 @@
 
 namespace wingman {
 
-inline const char* kModVersion = "0.3.70";
+inline const char* kModVersion = "0.3.71";
 inline const char* kTargetFirmware = "1.4.0.8";
 inline const char* kModFolderName = "WingmanQOL";
 inline const char* kSidecarExtension = ".wmqol";
@@ -753,6 +753,7 @@ class StateModel {
   int songOverlaySelectedTrack_ = 1;
   int songOverlayEditField_ = 0;
   bool songOverlayShiftHeld_ = false;
+  bool songOverlayHelpOpen_ = false;
   std::vector<int> wholeTrackMutes_;  // legacy song-wide track mutes (kept for downgrade)
   std::vector<int> appliedStockMutes_;  // assumed stock mute set (legacy single-bank mirror)
   char appliedStockMuteBank_ = 'A';

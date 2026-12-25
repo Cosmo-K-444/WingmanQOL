@@ -498,6 +498,34 @@ export function SongPanel() {
   const noSongAndNoSeqs = song.length === 0 && state.sequences.length === 0;
   const activeKitName = activeMusicalTrack?.name || tracks[0]?.name || '';
 
+  // 0.3.71 Item 3: Space bar toggles Song Arrange play/stop at current playhead.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' && e.key !== ' ') return;
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      if (noSongAndNoSeqs) return;
+      if (state.songPlaying) {
+        stopCellPreview();
+        stopSong();
+      } else if (song.length > 0) {
+        playSongFromPlayhead();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [noSongAndNoSeqs, state.songPlaying, song.length, stopSong, playSongFromPlayhead]);
+
   return (
     <div className="song-page song-arrange-panel">
       <KitCard ariaLabel="Song Arrange">
