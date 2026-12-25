@@ -1,0 +1,52 @@
+/* Wingman Display — Original Two-Style Geometric Hardware-Sampler Font Set */
+
+@font-face {
+  font-family: "WingmanDisplay-Inline";
+  src: url("./WingmanDisplay-Inline.woff2") format("woff2"),
+       url("./WingmanDisplay-Inline.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "WingmanDisplay-Solid";
+  src: url("./WingmanDisplay-Solid.woff2") format("woff2"),
+       url("./WingmanDisplay-Solid.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+.wm-font-inline {
+  font-family: "WingmanDisplay-Inline", sans-serif;
+  font-weight: 400;
+  font-style: normal;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.wm-font-solid {
+  font-family: "WingmanDisplay-Solid", sans-serif;
+  font-weight: 700;
+  font-style: normal;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Optional mixed-case small-caps utilities */
+.wm-font-inline-sc {
+  font-family: "WingmanDisplay-Inline", sans-serif;
+  font-weight: 400;
+  letter-spacing: 0.04em;
+}
+
+.wm-font-solid-sc {
+  font-family: "WingmanDisplay-Solid", sans-serif;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
