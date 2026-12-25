@@ -275,6 +275,8 @@ function AppInner() {
   // Disconnected: the companion is disabled totally except the
   // Connect button at the top; auto-retry runs every 4 s behind
   // this screen (store.scheduleReconnect).
+  const [recoveryDismissedSession, setRecoveryDismissedSession] = useState(false);
+  const recoveryFiles = useStore((s) => s.state.recoveryFiles ?? []);
   if (mode === 'disconnected') {
     return <div className="app disconnected-app">
       <div className="disconnected-screen" role="alert">
@@ -287,8 +289,6 @@ function AppInner() {
       </div>
     </div>;
   }
-  const [recoveryDismissedSession, setRecoveryDismissedSession] = useState(false);
-  const recoveryFiles = useStore((s) => s.state.recoveryFiles ?? []);
   const latestRecovery = !recoveryDismissedSession && recoveryFiles.length > 0 ? recoveryFiles[0] : null;
   return <div className="app">
     <Transport />
